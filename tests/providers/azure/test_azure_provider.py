@@ -13,8 +13,10 @@ from anvil.execution_context import ExecutionContext
 from anvil.providers.azure.provider import (
     AzureExecutionTargetData,
     AzureProvider,
+    AzureSession,
     AzureSubscription,
     AzureSessionFactory,
+    closing_azure_resource,
 )
 from anvil.providers.base import ProviderRegion
 from anvil.results import ExecutionStatus
@@ -578,6 +580,61 @@ def test_azure_runtime_uses_injected_session_factory():
     ]
 
 
+def test_azure_session_closes_credential_once():
+    class FakeCredential:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    credential = FakeCredential()
+    session = AzureSession(
+        subscription_id="sub-a", location="eastus", credential=credential
+    )
+
+    session.close()
+    session.close()
+
+    assert credential.close_calls == 1
+
+
+def test_closing_azure_resource_preserves_operation_error_when_close_fails():
+    class FailingResource:
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    with pytest.raises(ValueError, match="operation failed") as error_info:
+        with closing_azure_resource(FailingResource()):
+            raise ValueError("operation failed")
+
+    assert error_info.value.__notes__ == [
+        "Azure resource cleanup also failed: RuntimeError: close failed"
+    ]
+
+
+def test_azure_session_factory_validate_auth_closes_temporary_credential(monkeypatch):
+    class FakeCredential:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def get_token(self, scope: str) -> None:
+            assert scope == "https://management.azure.com/.default"
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    credential = FakeCredential()
+    session_factory = AzureSessionFactory()
+    monkeypatch.setattr(
+        session_factory, "_build_credential", lambda **kwargs: credential
+    )
+
+    session_factory.validate_auth()
+
+    assert credential.close_calls == 1
+
+
 def test_azure_session_factory_imports_sdk_only_when_session_is_built(monkeypatch):
     real_import = builtins.__import__
 
@@ -731,6 +788,7 @@ def test_azure_session_factory_list_locations_uses_subscription_sdk(monkeypatch)
     credential = object()
     credential_calls: list[dict[str, str]] = []
     client_credentials: list[object] = []
+    client_close_calls: list[None] = []
 
     class FakeDefaultAzureCredential:
         def __init__(self, **kwargs):
@@ -748,6 +806,9 @@ def test_azure_session_factory_list_locations_uses_subscription_sdk(monkeypatch)
         def __init__(self, credential):
             client_credentials.append(credential)
             self.subscriptions = FakeSubscriptionOperations()
+
+        def close(self) -> None:
+            client_close_calls.append(None)
 
     identity_module = ModuleType("azure.identity")
     identity_module.ClientSecretCredential = lambda **kwargs: (_ for _ in ()).throw(
@@ -774,6 +835,7 @@ def test_azure_session_factory_list_locations_uses_subscription_sdk(monkeypatch)
     assert all(location.available for location in locations)
     assert [location.status for location in locations] == ["available", "available"]
     assert client_credentials == [credential]
+    assert client_close_calls == [None]
     assert credential_calls == []
 
 

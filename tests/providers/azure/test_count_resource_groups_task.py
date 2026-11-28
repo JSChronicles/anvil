@@ -40,12 +40,16 @@ class FakeResourceGroups:
 class FakeResourceManagementClient:
     calls: list[dict[str, object]] = []
     resource_groups: list[object] = []
+    close_calls = 0
 
     def __init__(self, credential: object, subscription_id: str) -> None:
         self.calls.append(
             {"credential": credential, "subscription_id": subscription_id}
         )
         self.resource_groups = FakeResourceGroups(type(self).resource_groups)
+
+    def close(self) -> None:
+        type(self).close_calls += 1
 
 
 @pytest.fixture
@@ -61,6 +65,7 @@ def fake_azure_resource_sdk(monkeypatch):
 
     FakeResourceManagementClient.calls = []
     FakeResourceManagementClient.resource_groups = []
+    FakeResourceManagementClient.close_calls = 0
     return FakeResourceManagementClient
 
 
@@ -105,6 +110,7 @@ def test_count_resource_groups_counts_and_lists_small_subscriptions(
     assert fake_azure_resource_sdk.calls == [
         {"credential": session.credential, "subscription_id": "sub-a"}
     ]
+    assert fake_azure_resource_sdk.close_calls == 1
     assert result == {
         "region": "eastus",
         "resource_group_count": 2,
@@ -138,6 +144,7 @@ def test_count_resource_groups_omits_large_resource_group_list(fake_azure_resour
     assert actions == [
         "Counted 101 Azure resource group(s) in subscription sub-a region eastus"
     ]
+    assert fake_azure_resource_sdk.close_calls == 1
 
 
 def test_count_resource_groups_imports_azure_sdk_lazily(monkeypatch):
