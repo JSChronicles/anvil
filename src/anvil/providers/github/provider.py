@@ -271,6 +271,7 @@ class CachedGitHubClient:
         self._rate_gate = rate_gate
         self._repositories: dict[str, object] = {}
         self._organizations: dict[str, object] = {}
+        self._closed = False
 
     @property
     def raw_client(self) -> object:
@@ -364,6 +365,9 @@ class CachedGitHubClient:
     def close(self) -> None:
         """Clear cached SDK objects and close the wrapped PyGithub client."""
 
+        if self._closed:
+            return
+        self._closed = True
         self._repositories.clear()
         self._organizations.clear()
         _close_github_client(self._client)
@@ -402,7 +406,7 @@ class GitHubAuthSettings:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class GitHubSession:
     """GitHub runtime session for one configured org or repository target."""
 
@@ -413,6 +417,17 @@ class GitHubSession:
     api_url: str | None
     api_version: str
     auth_source: str
+    _owns_client: bool = field(default=True, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
+
+    def close(self) -> None:
+        """Close a coordinate-owned client and leave shared App clients intact."""
+
+        if self._closed:
+            return
+        self._closed = True
+        if self._owns_client:
+            self.client.close()
 
 
 @dataclass(slots=True)
@@ -470,6 +485,7 @@ class GitHubSessionFactory:
             api_url=settings.api_url,
             api_version=settings.api_version,
             auth_source=settings.source,
+            _owns_client=settings.app_id is None,
         )
 
     def list_owner_repositories(
@@ -546,6 +562,41 @@ class GitHubSessionFactory:
         return self.resolve_auth_settings(
             provider_options=provider_options
         ).cache_identity()
+
+    def close(self) -> None:
+        """Close and forget every shared GitHub App installation client.
+
+        Raises:
+            RuntimeError: If one or more PyGithub clients cannot be closed.
+        """
+
+        with self._installation_lock:
+            clients = list(
+                {
+                    id(client): client for client in self._installation_clients.values()
+                }.values()
+            )
+            self._installation_clients.clear()
+            self._installation_ids.clear()
+            self._installation_flights.clear()
+            self._installation_client_flights.clear()
+        with self._profile_lock:
+            self._profile_cache = None
+
+        cleanup_errors: list[Exception] = []
+        for client in clients:
+            try:
+                client.close()
+            except Exception as error:
+                cleanup_errors.append(error)
+        if cleanup_errors:
+            error_types = ", ".join(
+                sorted({type(error).__name__ for error in cleanup_errors})
+            )
+            raise RuntimeError(
+                "GitHub session factory could not close "
+                f"{len(cleanup_errors)} installation client(s): {error_types}."
+            ) from cleanup_errors[0]
 
     def _build_session_client(
         self,
@@ -1190,6 +1241,13 @@ class GithubProvider:
 
     def __init__(self, *, session_factory: GitHubSessionFactory | None = None) -> None:
         self._session_factory = session_factory or GitHubSessionFactory()
+
+    def close(self) -> None:
+        """Release provider-wide GitHub App installation clients."""
+
+        close = getattr(self._session_factory, "close", None)
+        if callable(close):
+            close()
 
     def validate_target(self, target: TargetDescriptor) -> None:
         """Validate GitHub's first schema v2 target modes."""

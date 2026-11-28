@@ -88,6 +88,21 @@ def _load_provider(provider_name: str) -> Provider:
     return load_provider(provider_name)
 
 
+def _close_provider(provider: Provider) -> None:
+    """Close optional provider-wide resources after target execution."""
+
+    close = getattr(provider, "close", None)
+    if not callable(close):
+        return
+    try:
+        close()
+    except Exception as error:
+        __LOGGER__.warning(
+            f"Provider {provider.metadata.name} cleanup failed: "
+            f"{type(error).__name__}: {error}"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedTarget:
     index: int
@@ -1893,7 +1908,7 @@ def _record_entity_execution_metrics(
     )
 
 
-def run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionOutcome:
+def _run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionOutcome:
     if prepared_target.context is None:
         raise ValueError("Prepared target is not runnable.")
 
@@ -1986,6 +2001,15 @@ def run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionOu
     return TargetExecutionOutcome(
         index=prepared_target.index, target_result=target_result, cancelled=cancelled
     )
+
+
+def run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionOutcome:
+    """Execute one prepared target and release provider-wide resources."""
+
+    try:
+        return _run_prepared_target(prepared_target=prepared_target)
+    finally:
+        _close_provider(prepared_target.provider)
 
 
 def _next_eligible_target(
@@ -2163,6 +2187,8 @@ def _run_target_pipeline(
                                     ProgressPhase.QUEUED
                                 )
                             ready_targets.append(prepared_target)
+                        else:
+                            _close_provider(prepared_target.provider)
                         continue
 
                     prepared_target = execution_futures.pop(future)
