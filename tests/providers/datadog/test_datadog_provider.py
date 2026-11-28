@@ -659,6 +659,29 @@ def test_runtime_closes_all_created_sessions_and_is_idempotent() -> None:
     assert [client.closed for client in session_factory.clients] == [True, True]
 
 
+def test_session_close_is_idempotent() -> None:
+    class CountingClient:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    client = CountingClient()
+    session = DatadogSession(
+        target_id="production-observability",
+        region_name="global",
+        site="datadoghq.com",
+        auth_source="environment:test",
+        client=client,
+    )
+
+    session.close()
+    session.close()
+
+    assert client.close_calls == 1
+
+
 def test_session_cleanup_redacts_original_credentials_after_rotation(
     monkeypatch,
 ) -> None:
