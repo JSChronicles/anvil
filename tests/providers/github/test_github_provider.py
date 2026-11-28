@@ -24,6 +24,7 @@ from anvil.providers.github.provider import (
     GithubRepository,
     GithubExecutionTargetData,
     GithubProvider,
+    closing_github_client,
 )
 from anvil.results import ExecutionStatus
 
@@ -144,6 +145,7 @@ class FakeGithubClient:
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
+        self.closed = False
         self.repo_calls: list[str] = []
         self.organization_calls: list[str] = []
         self.user_calls: list[str] = []
@@ -153,6 +155,9 @@ class FakeGithubClient:
         self.rest_responses = dict(FakeGithubClient.rest_responses)
         self.requester = FakeRequester(self)
         FakeGithubClient.instances.append(self)
+
+    def close(self) -> None:
+        self.closed = True
 
     def get_repo(self, full_name_or_id):
         self.repo_calls.append(full_name_or_id)
@@ -905,6 +910,8 @@ def test_github_session_factory_uses_app_auth_private_key_env(monkeypatch):
     assert FakeGithubClient.instances[0].rest_calls == [
         ("GET", "/orgs/octo-org/installation")
     ]
+    assert FakeGithubClient.instances[0].closed is True
+    assert FakeGithubClient.instances[1].closed is False
 
 
 def test_github_session_factory_uses_app_auth_private_key_path(monkeypatch, tmp_path):
@@ -1258,6 +1265,21 @@ def test_github_session_factory_lists_org_and_user_repositories(monkeypatch):
     raw_client = FakeGithubClient.instances[0]
     assert raw_client.organization_calls == ["octo-org", "personal-user"]
     assert raw_client.user_calls == ["personal-user"]
+    assert raw_client.closed is True
+
+
+def test_closing_github_client_preserves_operation_error_when_close_fails():
+    class FailingClient:
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    with pytest.raises(ValueError, match="operation failed") as error_info:
+        with closing_github_client(FailingClient()):
+            raise ValueError("operation failed")
+
+    assert error_info.value.__notes__ == [
+        "GitHub client cleanup also failed: RuntimeError: close failed"
+    ]
 
 
 def test_repository_discovery_cache_key_uses_resolved_token_value(monkeypatch):
