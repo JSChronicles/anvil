@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import ModuleType
 
 from anvil.providers.pagerduty.auth import PagerDutyAuthSettings
@@ -27,10 +27,14 @@ class PagerDutySession:
     api_url: str
     auth_source: str
     auth_type: str
+    _closed: bool = field(default=False, init=False, repr=False)
 
     def close(self) -> None:
         """Close the underlying persistent HTTP client."""
 
+        if self._closed:
+            return
+        self._closed = True
         close = getattr(self.client, "close", None)
         if callable(close):
             try:
