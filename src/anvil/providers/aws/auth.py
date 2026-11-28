@@ -17,6 +17,7 @@ from botocore.exceptions import (
     UnauthorizedSSOTokenError,
 )
 
+from anvil.providers.aws.session import closing_aws_client
 from anvil.results import AuthResult, ExecutionStatus
 
 __LOGGER__ = logging.getLogger(__name__)
@@ -113,7 +114,8 @@ def auth_check(
 
     try:
         session = boto3.Session(profile_name=profile)
-        session.client("sts").get_caller_identity()
+        with closing_aws_client(session.client("sts")) as sts_client:
+            sts_client.get_caller_identity()
 
         ended_perf: int | float = time.perf_counter()
         ended_at: str = datetime.datetime.now(datetime.UTC).isoformat()

@@ -8,24 +8,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 
 class DummySTSClient:
+    def __init__(self) -> None:
+        self.closed = False
+
     def get_caller_identity(self):
         return {"Account": "123456789012"}
 
+    def close(self) -> None:
+        self.closed = True
+
 
 class DummySession:
-    def __init__(self, *args, **kwargs):
-        pass
+    def __init__(self, client: DummySTSClient) -> None:
+        self._client = client
 
     def client(self, service_name):
         assert service_name == "sts"
-        return DummySTSClient()
+        return self._client
 
 
 @pytest.fixture
 def patch_boto3_success(monkeypatch):
     import boto3
 
-    monkeypatch.setattr(boto3, "Session", lambda *a, **k: DummySession())
+    client = DummySTSClient()
+    monkeypatch.setattr(boto3, "Session", lambda *a, **k: DummySession(client))
+    return client
 
 
 @pytest.fixture

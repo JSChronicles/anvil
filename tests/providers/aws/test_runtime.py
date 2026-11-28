@@ -37,6 +37,7 @@ class WorkerSession:
         self._caller_account_id = caller_account_id
         self.region_name = region_name
         self.client_calls = []
+        self.sts_clients = []
 
     def client(self, service_name, **kwargs):
         self.client_calls.append((service_name, kwargs))
@@ -45,11 +46,17 @@ class WorkerSession:
             class STSClient:
                 def __init__(self, *, account_id: str) -> None:
                     self._account_id = account_id
+                    self.closed = False
 
                 def get_caller_identity(self):
                     return {"Account": self._account_id}
 
-            return STSClient(account_id=self._caller_account_id)
+                def close(self) -> None:
+                    self.closed = True
+
+            client = STSClient(account_id=self._caller_account_id)
+            self.sts_clients.append(client)
+            return client
 
         return object()
 
@@ -67,12 +74,15 @@ class RecordingSessionFactory:
         self.assume_role_calls = []
         self.create_session_from_credentials_calls = []
         self.cached_session_calls = []
+        self.worker_sessions = []
 
     def get_worker_session(self, **kwargs):
         self.worker_session_calls.append(kwargs)
-        return WorkerSession(
+        session = WorkerSession(
             caller_account_id=self.caller_account_id, region_name=kwargs["region_name"]
         )
+        self.worker_sessions.append(session)
+        return session
 
     def assume_role_credentials(self, **kwargs):
         self.assume_role_calls.append(kwargs)
@@ -170,6 +180,7 @@ def test_runtime_validates_direct_profile_once_for_multiple_regions():
         "us-east-1",
         "us-west-2",
     ]
+    assert session_factory.worker_sessions[0].sts_clients[0].closed is True
 
 
 def test_runtime_rejects_direct_profile_for_wrong_account():
@@ -184,6 +195,8 @@ def test_runtime_rejects_direct_profile_for_wrong_account():
             ),
             context=_context(),
         )
+
+    assert session_factory.worker_sessions[0].sts_clients[0].closed is True
 
 
 def test_runtime_assumes_role_once_and_reuses_credentials_across_regions():

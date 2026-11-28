@@ -10,7 +10,7 @@ from anvil.descriptors import TargetDescriptor
 from anvil.execution_context import ExecutionContext
 from anvil.providers.aws.regions import AwsRegionService
 from anvil.providers.aws.config import DEFAULT_ORGANIZATION_ROLE_NAME, aws_option
-from anvil.providers.aws.session import BOTO_CONFIG, SessionFactory
+from anvil.providers.aws.session import BOTO_CONFIG, SessionFactory, closing_aws_client
 
 __LOGGER__ = logging.getLogger(__name__)
 
@@ -104,8 +104,10 @@ class OrganizationResolver:
         """
         Return the AWS account ID backing the base session credentials.
         """
-        sts_client = session.client("sts", config=BOTO_CONFIG)
-        return sts_client.get_caller_identity()["Account"]
+        with closing_aws_client(
+            session.client("sts", config=BOTO_CONFIG)
+        ) as sts_client:
+            return sts_client.get_caller_identity()["Account"]
 
     def _build_accounts(
         self,
