@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import logging
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from google.auth.credentials import Credentials
@@ -26,6 +29,10 @@ from anvil.regions import is_region_selector, resolve_location_selectors
 from anvil.results import ExecutionStatus
 from anvil.singleflight import SingleFlightCache
 
+__LOGGER__ = logging.getLogger(__name__)
+
+ClientT = TypeVar("ClientT")
+
 DEFAULT_REGIONS = ("us-central1",)
 MODE_ORGANIZATION = "organization"
 MODE_PROJECTS = "projects"
@@ -35,6 +42,44 @@ SUPPORTED_OPTIONS = frozenset(
 )
 GCP_AVAILABLE_REGION_STATUS = "UP"
 GCP_AVAILABLE_REGION_STATUSES = {GCP_AVAILABLE_REGION_STATUS}
+
+
+@contextmanager
+def closing_gcp_client(client: ClientT) -> Generator[ClientT, None, None]:
+    """Close an operation-owned GCP client without masking failures.
+
+    Args:
+        client: Generated GCP SDK client owned by the current operation.
+
+    Yields:
+        The supplied client.
+    """
+
+    try:
+        yield client
+    except BaseException as operation_error:
+        try:
+            _close_gcp_client(client)
+        except Exception as cleanup_error:
+            operation_error.add_note(
+                "GCP client cleanup also failed: "
+                f"{type(cleanup_error).__name__}: {cleanup_error}"
+            )
+            __LOGGER__.warning(
+                "GCP client cleanup failed while handling an operation error: "
+                f"{type(cleanup_error).__name__}"
+            )
+        raise
+    else:
+        _close_gcp_client(client)
+
+
+def _close_gcp_client(client: object) -> None:
+    """Close a generated GCP client when it exposes cleanup."""
+
+    close = getattr(client, "close", None)
+    if callable(close):
+        close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,19 +193,20 @@ class GcpSessionFactory:
 
         try:
             client = resourcemanager_v3.ProjectsClient(credentials=credentials)
-            projects = []
-            for project in client.search_projects():
-                project_id = getattr(project, "project_id", None)
-                display_name = getattr(project, "display_name", None)
-                if isinstance(project_id, str) and project_id.strip():
-                    projects.append(
-                        GcpProject(
-                            project_id=project_id.strip(),
-                            display_name=display_name
-                            if isinstance(display_name, str)
-                            else None,
+            with closing_gcp_client(client):
+                projects = []
+                for project in client.search_projects():
+                    project_id = getattr(project, "project_id", None)
+                    display_name = getattr(project, "display_name", None)
+                    if isinstance(project_id, str) and project_id.strip():
+                        projects.append(
+                            GcpProject(
+                                project_id=project_id.strip(),
+                                display_name=display_name
+                                if isinstance(display_name, str)
+                                else None,
+                            )
                         )
-                    )
             return sorted(projects, key=lambda item: item.project_id)
         except RuntimeError:
             raise
@@ -193,18 +239,19 @@ class GcpSessionFactory:
 
         try:
             client = compute_v1.RegionsClient(credentials=credentials)
-            regions = []
-            for region in client.list(project=project_id):
-                region_name = getattr(region, "name", None)
-                status = getattr(region, "status", None)
-                if isinstance(region_name, str) and region_name.strip():
-                    regions.append(
-                        ProviderRegion(
-                            name=region_name.strip(),
-                            available=status == GCP_AVAILABLE_REGION_STATUS,
-                            status=status if isinstance(status, str) else "unknown",
+            with closing_gcp_client(client):
+                regions = []
+                for region in client.list(project=project_id):
+                    region_name = getattr(region, "name", None)
+                    status = getattr(region, "status", None)
+                    if isinstance(region_name, str) and region_name.strip():
+                        regions.append(
+                            ProviderRegion(
+                                name=region_name.strip(),
+                                available=status == GCP_AVAILABLE_REGION_STATUS,
+                                status=status if isinstance(status, str) else "unknown",
+                            )
                         )
-                    )
             return sorted(regions, key=lambda item: item.name)
         except RuntimeError:
             raise

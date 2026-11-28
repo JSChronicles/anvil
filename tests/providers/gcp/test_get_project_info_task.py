@@ -29,6 +29,7 @@ class FakeGcpSession:
 
 class FakeProjectsClient:
     calls: list[dict[str, object]] = []
+    close_calls = 0
     project: object = FakeGcpProject(
         project_id="project-a",
         name="projects/project-a",
@@ -43,6 +44,9 @@ class FakeProjectsClient:
     def get_project(self, *, name: str) -> object:
         self.calls.append({"name": name})
         return type(self).project
+
+    def close(self) -> None:
+        type(self).close_calls += 1
 
 
 @pytest.fixture
@@ -59,6 +63,7 @@ def fake_gcp_resource_manager_sdk(monkeypatch):
     )
 
     FakeProjectsClient.calls = []
+    FakeProjectsClient.close_calls = 0
     FakeProjectsClient.project = FakeGcpProject(
         project_id="project-a",
         name="projects/project-a",
@@ -100,6 +105,7 @@ def test_get_project_info_reads_project_metadata(fake_gcp_resource_manager_sdk):
         {"credentials": session.credentials},
         {"name": "projects/project-a"},
     ]
+    assert fake_gcp_resource_manager_sdk.close_calls == 1
     assert result == {
         "project_id": "project-a",
         "region": "us-central1",
