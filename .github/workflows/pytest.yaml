@@ -39,6 +39,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
+      # uv can install Python, but setup-python can reuse GitHub's runner tool cache
+      # instead of downloading an interpreter in every matrix job. Keep this while
+      # we compare matrix timings before deciding whether to use uv alone.
       - name: Set up Python
         uses: actions/setup-python@v7.1.0
         with:
