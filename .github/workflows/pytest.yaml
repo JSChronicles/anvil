@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  pytest:
+  pytest_matrix:
     name: pytest (${{ matrix.platform.name }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.platform.runner }}
     strategy:
@@ -73,3 +73,19 @@ jobs:
       - name: Run tests without coverage
         if: matrix.platform.runner != env.PRIMARY_RUNNER || matrix.python-version != env.PRIMARY_PYTHON_VERSION
         run: uv run pytest -o addopts="-s -v"
+
+  pytest:
+    name: pytest
+    if: ${{ always() }}
+    needs: pytest_matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require pytest matrix success
+        env:
+          MATRIX_RESULT: ${{ needs.pytest_matrix.result }}
+        shell: bash
+        run: |
+          if [[ "$MATRIX_RESULT" != "success" ]]; then
+            echo "::error::pytest matrix result: $MATRIX_RESULT"
+            exit 1
+          fi
