@@ -18,16 +18,23 @@ class FakeBotoSession:
 
 
 class FakeSTSClient:
-    def __init__(self, *, response=None, error=None) -> None:
+    def __init__(self, *, response=None, error=None, close_error=None) -> None:
         self.response = response
         self.error = error
+        self.close_error = close_error
         self.calls = []
+        self.closed = False
 
     def assume_role(self, **kwargs):
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
         return self.response
+
+    def close(self) -> None:
+        self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
 
 
 class FakeSession:
@@ -188,18 +195,42 @@ def test_assume_role_credentials_maps_sts_response():
             "RoleSessionName": "test-session",
         }
     ]
+    assert sts_client.closed is True
 
 
 def test_assume_role_credentials_reraises_client_error():
     error = ClientError(
         {"Error": {"Code": "AccessDenied", "Message": "denied"}}, "AssumeRole"
     )
-    session = FakeSession(sts_client=FakeSTSClient(error=error))
+    sts_client = FakeSTSClient(error=error)
+    session = FakeSession(sts_client=sts_client)
 
     with pytest.raises(ClientError):
         SessionFactory().assume_role_credentials(
             session=session, account_id="123456789012", role_name="TestRole"
         )
+
+    assert sts_client.closed is True
+
+
+def test_assume_role_credentials_preserves_operation_error_when_cleanup_fails():
+    operation_error = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "denied"}}, "AssumeRole"
+    )
+    sts_client = FakeSTSClient(
+        error=operation_error, close_error=RuntimeError("client close failed")
+    )
+
+    with pytest.raises(ClientError) as exc_info:
+        SessionFactory().assume_role_credentials(
+            session=FakeSession(sts_client=sts_client),
+            account_id="123456789012",
+            role_name="TestRole",
+        )
+
+    assert exc_info.value is operation_error
+    assert any("cleanup also failed" in note for note in exc_info.value.__notes__)
+    assert sts_client.closed is True
 
 
 def test_create_session_from_credentials_passes_credentials_to_boto3(monkeypatch):

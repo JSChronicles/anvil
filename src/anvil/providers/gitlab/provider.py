@@ -88,7 +88,7 @@ class GitLabExecutionRuntime:
         """Close every client session created by this execution runtime."""
 
         for session in self._sessions:
-            self._data.session_factory.close_client(session.client)
+            session.close()
         self._sessions.clear()
 
 

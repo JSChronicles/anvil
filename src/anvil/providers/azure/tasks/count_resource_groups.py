@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping
 
 from anvil.actions import ActionRecorder
+from anvil.providers.azure.provider import closing_azure_resource
 
 __LOGGER__ = logging.getLogger(__name__)
 AZURE_EXTRA_REMEDIATION = (
@@ -102,8 +103,10 @@ def run(
             f"'azure-mgmt-resource'. {AZURE_EXTRA_REMEDIATION}"
         ) from error
 
-    client = ResourceManagementClient(credential, subscription_id.strip())
-    resource_groups = list(client.resource_groups.list())
+    with closing_azure_resource(
+        ResourceManagementClient(credential, subscription_id.strip())
+    ) as client:
+        resource_groups = list(client.resource_groups.list())
     resource_group_count = len(resource_groups)
 
     result: dict[str, object] = {

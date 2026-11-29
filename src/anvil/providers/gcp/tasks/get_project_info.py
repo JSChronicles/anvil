@@ -8,6 +8,7 @@ import logging
 from collections.abc import Mapping
 
 from anvil.actions import ActionRecorder
+from anvil.providers.gcp.provider import closing_gcp_client
 
 __LOGGER__ = logging.getLogger(__name__)
 
@@ -124,8 +125,10 @@ def run(
         ) from error
 
     normalized_project_id = project_id.strip()
-    client = resourcemanager_v3.ProjectsClient(credentials=credentials)
-    project = client.get_project(name=f"projects/{normalized_project_id}")
+    with closing_gcp_client(
+        resourcemanager_v3.ProjectsClient(credentials=credentials)
+    ) as client:
+        project = client.get_project(name=f"projects/{normalized_project_id}")
     result = _project_info(project, project_id=normalized_project_id, region=region)
 
     dry_run_suffix = " during dry-run" if dry_run else ""

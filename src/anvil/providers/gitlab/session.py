@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import ModuleType
 
@@ -13,7 +14,7 @@ from anvil.providers.gitlab.config import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class GitLabSession:
     """Runtime session for one GitLab group or project target."""
 
@@ -26,6 +27,10 @@ class GitLabSession:
     _project_cache: dict[int, object] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _close_client: Callable[[object], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _closed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def get_project(self) -> object:
         """Return the target project, loading it at most once per session.
@@ -51,6 +56,21 @@ class GitLabSession:
             project = get_project(self.target_id)
             self._project_cache[self.target_id] = project
         return project
+
+    def close(self) -> None:
+        """Clear cached SDK objects and close the underlying HTTP session once."""
+
+        if self._closed:
+            return
+        self._closed = True
+        self._project_cache.clear()
+        if self._close_client is not None:
+            self._close_client(self.client)
+            return
+        session = getattr(self.client, "session", None)
+        close = getattr(session, "close", None)
+        if callable(close):
+            close()
 
 
 class GitLabSessionFactory:
@@ -126,6 +146,7 @@ class GitLabSessionFactory:
             client=self.create_client(settings=settings),
             url=settings.url,
             auth_source=settings.source,
+            _close_client=self.close_client,
         )
 
     @staticmethod

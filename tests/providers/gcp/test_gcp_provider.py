@@ -15,6 +15,7 @@ from anvil.providers.gcp.provider import (
     GcpProject,
     GcpProvider,
     GcpSessionFactory,
+    closing_gcp_client,
 )
 from anvil.providers.base import ProviderRegion
 
@@ -390,6 +391,7 @@ def test_gcp_session_factory_list_projects_uses_credentials_options(monkeypatch)
     credential = object()
     credential_calls: list[dict[str, object]] = []
     client_credentials: list[object] = []
+    client_close_calls: list[None] = []
 
     def fake_load_credentials_from_file(credentials_path, *, scopes, quota_project_id):
         credential_calls.append(
@@ -410,6 +412,9 @@ def test_gcp_session_factory_list_projects_uses_credentials_options(monkeypatch)
                 SimpleNamespace(project_id="project-b", display_name="Project B"),
                 SimpleNamespace(project_id="project-a", display_name="Project A"),
             ]
+
+        def close(self) -> None:
+            client_close_calls.append(None)
 
     google_module = ModuleType("google")
     auth_module = ModuleType("google.auth")
@@ -437,6 +442,7 @@ def test_gcp_session_factory_list_projects_uses_credentials_options(monkeypatch)
     assert [project.project_id for project in projects] == ["project-a", "project-b"]
     assert [project.display_name for project in projects] == ["Project A", "Project B"]
     assert client_credentials == [credential]
+    assert client_close_calls == [None]
     assert credential_calls == [
         {
             "credentials_path": "credentials.json",
@@ -450,6 +456,7 @@ def test_gcp_session_factory_list_regions_uses_compute_sdk(monkeypatch):
     credential = object()
     credential_calls: list[dict[str, object]] = []
     client_credentials: list[object] = []
+    client_close_calls: list[None] = []
 
     def fake_load_credentials_from_file(credentials_path, *, scopes, quota_project_id):
         credential_calls.append(
@@ -471,6 +478,9 @@ def test_gcp_session_factory_list_regions_uses_compute_sdk(monkeypatch):
                 SimpleNamespace(name="us-east1", status="UP"),
                 SimpleNamespace(name="us-west1", status="DOWN"),
             ]
+
+        def close(self) -> None:
+            client_close_calls.append(None)
 
     google_module = ModuleType("google")
     auth_module = ModuleType("google.auth")
@@ -500,12 +510,27 @@ def test_gcp_session_factory_list_regions_uses_compute_sdk(monkeypatch):
         ("us-west1", False, "DOWN"),
     ]
     assert client_credentials == [credential]
+    assert client_close_calls == [None]
     assert credential_calls == [
         {
             "credentials_path": "credentials.json",
             "scopes": ["https://www.googleapis.com/auth/cloud-platform"],
             "quota_project_id": "billing-project",
         }
+    ]
+
+
+def test_closing_gcp_client_preserves_operation_error_when_close_fails():
+    class FailingClient:
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    with pytest.raises(ValueError, match="operation failed") as error_info:
+        with closing_gcp_client(FailingClient()):
+            raise ValueError("operation failed")
+
+    assert error_info.value.__notes__ == [
+        "GCP client cleanup also failed: RuntimeError: close failed"
     ]
 
 

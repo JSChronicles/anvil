@@ -86,6 +86,7 @@ class FakeSessionFactory:
             client=self.client,
             url=settings.url,
             auth_source=settings.source,
+            _close_client=self.close_client,
         )
 
     def close_client(self, client: object) -> None:
@@ -251,6 +252,8 @@ def test_gitlab_runtime_builds_and_closes_target_session(monkeypatch) -> None:
         target=target, execution_target=execution_target, context=_context()
     )
     session = runtime.build_session(region="global")
+    session.close()
+    runtime.close()
     runtime.close()
 
     assert session.target_id == 42

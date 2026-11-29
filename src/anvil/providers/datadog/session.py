@@ -43,7 +43,7 @@ class DatadogAuthSettings:
         return f"environment:{self.target.api_key_env}+{self.target.app_key_env}"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class DatadogSession:
     """Datadog runtime session for one organization and global coordinate."""
 
@@ -53,10 +53,14 @@ class DatadogSession:
     auth_source: str
     client: object = field(repr=False)
     _redaction_values: tuple[str, ...] = field(default=(), repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
 
     def close(self) -> None:
         """Release resources owned by the generated Datadog API client."""
 
+        if self._closed:
+            return
+        self._closed = True
         close = getattr(self.client, "close", None)
         if not callable(close):
             return

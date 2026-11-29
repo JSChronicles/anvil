@@ -12,6 +12,7 @@ def test_auth_check_success(patch_boto3_success):
     assert result.status is ExecutionStatus.SUCCESS
     assert result.source == "environment"
     assert result.duration_seconds >= 0
+    assert patch_boto3_success.closed is True
 
 
 def test_auth_check_failure_no_credentials(patch_boto3_failure):
@@ -25,10 +26,18 @@ def test_auth_check_failure_no_credentials(patch_boto3_failure):
 
 def test_auth_check_maps_sso_token_retrieval_error(monkeypatch):
     class FailingSTSClient:
+        def __init__(self) -> None:
+            self.closed = False
+
         def get_caller_identity(self):
             raise TokenRetrievalError(
                 provider="sso", error_msg="Token has expired and refresh failed"
             )
+
+        def close(self) -> None:
+            self.closed = True
+
+    client = FailingSTSClient()
 
     class FailingSession:
         def __init__(self, *args, **kwargs):
@@ -36,7 +45,7 @@ def test_auth_check_maps_sso_token_retrieval_error(monkeypatch):
 
         def client(self, service_name):
             assert service_name == "sts"
-            return FailingSTSClient()
+            return client
 
     import boto3
 
@@ -49,3 +58,4 @@ def test_auth_check_maps_sso_token_retrieval_error(monkeypatch):
     assert result.status is ExecutionStatus.ERROR
     assert result.message == "AWS SSO session is invalid or expired."
     assert result.remediation == "aws sso login --profile chronicles"
+    assert client.closed is True

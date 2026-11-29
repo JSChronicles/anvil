@@ -56,6 +56,26 @@ def _target(**kwargs) -> TargetDescriptor:
     )
 
 
+def test_describe_base_session_account_closes_one_shot_sts_client() -> None:
+    class STSClient:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def get_caller_identity(self) -> dict[str, str]:
+            return {"Account": "123456789012"}
+
+        def close(self) -> None:
+            self.closed = True
+
+    sts_client = STSClient()
+    session = FakeSession(clients={"sts": sts_client})
+
+    account_id = OrganizationResolver.describe_base_session_account(session)
+
+    assert account_id == "123456789012"
+    assert sts_client.closed is True
+
+
 def test_discover_accounts_keeps_active_accounts_and_defaults_alias():
     session = FakeSession(
         clients={

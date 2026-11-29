@@ -24,6 +24,7 @@ from anvil.providers.github.provider import (
     GithubRepository,
     GithubExecutionTargetData,
     GithubProvider,
+    closing_github_client,
 )
 from anvil.results import ExecutionStatus
 
@@ -144,6 +145,7 @@ class FakeGithubClient:
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
+        self.closed = False
         self.repo_calls: list[str] = []
         self.organization_calls: list[str] = []
         self.user_calls: list[str] = []
@@ -153,6 +155,9 @@ class FakeGithubClient:
         self.rest_responses = dict(FakeGithubClient.rest_responses)
         self.requester = FakeRequester(self)
         FakeGithubClient.instances.append(self)
+
+    def close(self) -> None:
+        self.closed = True
 
     def get_repo(self, full_name_or_id):
         self.repo_calls.append(full_name_or_id)
@@ -641,6 +646,11 @@ def test_github_session_factory_uses_token_env_api_url_and_default_version(monke
     assert 500 in FakeGithubClient.instances[0].kwargs["retry"].status_forcelist
     assert FakeGithubClient.instances[0].kwargs["auth"].token == "secret-token"
 
+    session.close()
+    session.close()
+
+    assert FakeGithubClient.instances[0].closed is True
+
 
 def test_github_session_factory_uses_custom_api_version(monkeypatch):
     _install_fake_pygithub(monkeypatch)
@@ -905,6 +915,8 @@ def test_github_session_factory_uses_app_auth_private_key_env(monkeypatch):
     assert FakeGithubClient.instances[0].rest_calls == [
         ("GET", "/orgs/octo-org/installation")
     ]
+    assert FakeGithubClient.instances[0].closed is True
+    assert FakeGithubClient.instances[1].closed is False
 
 
 def test_github_session_factory_uses_app_auth_private_key_path(monkeypatch, tmp_path):
@@ -983,6 +995,76 @@ def test_github_session_factory_caches_installation_and_client_by_owner(monkeypa
     assert len(lookup_clients) == 1
     assert len(installation_clients) == 1
     assert first_session.client is second_session.client
+
+
+def test_github_session_factory_closes_and_clears_installation_clients(monkeypatch):
+    _install_fake_pygithub(monkeypatch)
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY", "private-key")
+    FakeGithubClient.rest_responses = {
+        "/orgs/first-org/installation": {"id": 111},
+        "/orgs/second-org/installation": {"id": 222},
+    }
+    session_factory = GitHubSessionFactory()
+    sessions = []
+
+    for owner in ("first-org", "second-org"):
+        sessions.append(
+            session_factory.create_session(
+                target_id=owner,
+                target_type="organization",
+                region_name="global",
+                provider_options={
+                    "app_id": "12345",
+                    "private_key_env": "GITHUB_PRIVATE_KEY",
+                },
+            )
+        )
+
+    installation_clients = [
+        client
+        for client in FakeGithubClient.instances
+        if isinstance(client.kwargs["auth"], FakeInstallationAuth)
+    ]
+    assert len(installation_clients) == 2
+    assert all(client.closed is False for client in installation_clients)
+
+    for session in sessions:
+        session.close()
+    assert all(client.closed is False for client in installation_clients)
+
+    session_factory.close()
+    session_factory.close()
+
+    assert all(client.closed is True for client in installation_clients)
+    assert session_factory._installation_clients == {}
+    assert session_factory._installation_ids == {}
+
+
+def test_github_session_factory_closes_all_clients_when_one_close_fails():
+    class RawClient:
+        def __init__(self, *, fail: bool = False) -> None:
+            self.fail = fail
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+            if self.fail:
+                raise OSError("close failed")
+
+    failing_raw_client = RawClient(fail=True)
+    succeeding_raw_client = RawClient()
+    session_factory = GitHubSessionFactory()
+    session_factory._installation_clients = {
+        "failing": CachedGitHubClient(client=failing_raw_client),
+        "succeeding": CachedGitHubClient(client=succeeding_raw_client),
+    }
+
+    with pytest.raises(RuntimeError, match="1 installation client"):
+        session_factory.close()
+
+    assert failing_raw_client.close_calls == 1
+    assert succeeding_raw_client.close_calls == 1
+    assert session_factory._installation_clients == {}
 
 
 def test_github_session_factory_uses_installation_specific_rate_keys(monkeypatch):
@@ -1258,6 +1340,21 @@ def test_github_session_factory_lists_org_and_user_repositories(monkeypatch):
     raw_client = FakeGithubClient.instances[0]
     assert raw_client.organization_calls == ["octo-org", "personal-user"]
     assert raw_client.user_calls == ["personal-user"]
+    assert raw_client.closed is True
+
+
+def test_closing_github_client_preserves_operation_error_when_close_fails():
+    class FailingClient:
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    with pytest.raises(ValueError, match="operation failed") as error_info:
+        with closing_github_client(FailingClient()):
+            raise ValueError("operation failed")
+
+    assert error_info.value.__notes__ == [
+        "GitHub client cleanup also failed: RuntimeError: close failed"
+    ]
 
 
 def test_repository_discovery_cache_key_uses_resolved_token_value(monkeypatch):

@@ -414,6 +414,30 @@ def test_runtime_builds_task_session_and_closes_client(monkeypatch) -> None:
     assert session.client.closed is True
 
 
+def test_pagerduty_session_close_is_idempotent() -> None:
+    class CountingClient:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    client = CountingClient()
+    session = PagerDutySession(
+        account_id="pagerduty-production",
+        region_name="global",
+        client=client,
+        api_url="https://api.pagerduty.com",
+        auth_source="environment:test",
+        auth_type="token",
+    )
+
+    session.close()
+    session.close()
+
+    assert client.close_calls == 1
+
+
 def test_runtime_rejects_non_global_session_and_closes_every_created_client(
     monkeypatch,
 ) -> None:

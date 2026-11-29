@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from azure.core.credentials import TokenCredential
@@ -30,6 +32,8 @@ from anvil.singleflight import SingleFlightCache
 
 __LOGGER__ = logging.getLogger(__name__)
 
+ResourceT = TypeVar("ResourceT")
+
 DEFAULT_REGIONS = ("eastus",)
 MODE_TENANT = "tenant"
 MODE_SUBSCRIPTIONS = "subscriptions"
@@ -41,6 +45,44 @@ AZURE_EXTRA_REMEDIATION = (
     "Install Azure dependencies with 'uv sync --extra azure' for a source checkout "
     "or 'uv pip install \"anvil[azure]\"' for an installed package."
 )
+
+
+@contextmanager
+def closing_azure_resource(resource: ResourceT) -> Generator[ResourceT, None, None]:
+    """Close an operation-owned Azure resource without masking failures.
+
+    Args:
+        resource: Azure credential or SDK client owned by the current operation.
+
+    Yields:
+        The supplied resource.
+    """
+
+    try:
+        yield resource
+    except BaseException as operation_error:
+        try:
+            _close_azure_resource(resource)
+        except Exception as cleanup_error:
+            operation_error.add_note(
+                "Azure resource cleanup also failed: "
+                f"{type(cleanup_error).__name__}: {cleanup_error}"
+            )
+            __LOGGER__.warning(
+                "Azure resource cleanup failed while handling an operation error: "
+                f"{type(cleanup_error).__name__}"
+            )
+        raise
+    else:
+        _close_azure_resource(resource)
+
+
+def _close_azure_resource(resource: object) -> None:
+    """Close an Azure resource when its runtime type exposes cleanup."""
+
+    close = getattr(resource, "close", None)
+    if callable(close):
+        close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,13 +118,22 @@ class AzurePreflightData:
     location_statuses_by_subscription: dict[str, dict[str, str]]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class AzureSession:
     """Lazy Azure runtime session for one subscription and location."""
 
     subscription_id: str
     location: str
     credential: TokenCredential
+    _closed: bool = field(default=False, init=False, repr=False)
+
+    def close(self) -> None:
+        """Close the coordinate-owned credential once."""
+
+        if self._closed:
+            return
+        self._closed = True
+        _close_azure_resource(self.credential)
 
 
 class AzureSessionFactory:
@@ -158,17 +209,18 @@ class AzureSessionFactory:
         credential = self._build_credential(
             tenant_id=tenant_id, client_id=client_id, client_secret=client_secret
         )
-        get_token = getattr(credential, "get_token", None)
-        if not callable(get_token):
-            raise RuntimeError(
-                "Azure credential does not support token validation with get_token()."
-            )
-        try:
-            get_token("https://management.azure.com/.default")
-        except Exception as error:
-            raise RuntimeError(
-                f"Azure provider could not validate ARM authentication: {error}"
-            ) from error
+        with closing_azure_resource(credential):
+            get_token = getattr(credential, "get_token", None)
+            if not callable(get_token):
+                raise RuntimeError(
+                    "Azure credential does not support token validation with get_token()."
+                )
+            try:
+                get_token("https://management.azure.com/.default")
+            except Exception as error:
+                raise RuntimeError(
+                    f"Azure provider could not validate ARM authentication: {error}"
+                ) from error
 
     def list_subscriptions(
         self,
@@ -182,6 +234,13 @@ class AzureSessionFactory:
         credential = self._build_credential(
             tenant_id=tenant_id, client_id=client_id, client_secret=client_secret
         )
+        with closing_azure_resource(credential):
+            return self._list_subscriptions(credential=credential)
+
+    @staticmethod
+    def _list_subscriptions(*, credential: TokenCredential) -> list[AzureSubscription]:
+        """List subscriptions with a caller-owned credential."""
+
         try:
             from azure.mgmt.subscription import SubscriptionClient
         except ImportError as error:
@@ -192,19 +251,20 @@ class AzureSessionFactory:
 
         try:
             client = SubscriptionClient(credential)
-            subscriptions = []
-            for subscription in client.subscriptions.list():
-                subscription_id = getattr(subscription, "subscription_id", None)
-                display_name = getattr(subscription, "display_name", None)
-                if isinstance(subscription_id, str) and subscription_id.strip():
-                    subscriptions.append(
-                        AzureSubscription(
-                            subscription_id=subscription_id.strip(),
-                            display_name=display_name
-                            if isinstance(display_name, str)
-                            else None,
+            with closing_azure_resource(client):
+                subscriptions = []
+                for subscription in client.subscriptions.list():
+                    subscription_id = getattr(subscription, "subscription_id", None)
+                    display_name = getattr(subscription, "display_name", None)
+                    if isinstance(subscription_id, str) and subscription_id.strip():
+                        subscriptions.append(
+                            AzureSubscription(
+                                subscription_id=subscription_id.strip(),
+                                display_name=display_name
+                                if isinstance(display_name, str)
+                                else None,
+                            )
                         )
-                    )
             return sorted(subscriptions, key=lambda item: item.subscription_id)
         except RuntimeError:
             raise
@@ -226,6 +286,17 @@ class AzureSessionFactory:
         credential = self._build_credential(
             tenant_id=tenant_id, client_id=client_id, client_secret=client_secret
         )
+        with closing_azure_resource(credential):
+            return self._list_locations(
+                credential=credential, subscription_id=subscription_id
+            )
+
+    @staticmethod
+    def _list_locations(
+        *, credential: TokenCredential, subscription_id: str
+    ) -> list[ProviderRegion]:
+        """List locations with a caller-owned credential."""
+
         try:
             try:
                 from azure.mgmt.resource.subscriptions import SubscriptionClient
@@ -239,17 +310,18 @@ class AzureSessionFactory:
 
         try:
             client = SubscriptionClient(credential)
-            locations = []
-            for location in client.subscriptions.list_locations(subscription_id):
-                location_name = getattr(location, "name", None)
-                if isinstance(location_name, str) and location_name.strip():
-                    locations.append(
-                        ProviderRegion(
-                            name=location_name.strip(),
-                            available=True,
-                            status=AZURE_AVAILABLE_LOCATION_STATUS,
+            with closing_azure_resource(client):
+                locations = []
+                for location in client.subscriptions.list_locations(subscription_id):
+                    location_name = getattr(location, "name", None)
+                    if isinstance(location_name, str) and location_name.strip():
+                        locations.append(
+                            ProviderRegion(
+                                name=location_name.strip(),
+                                available=True,
+                                status=AZURE_AVAILABLE_LOCATION_STATUS,
+                            )
                         )
-                    )
             return sorted(locations, key=lambda item: item.name)
         except RuntimeError:
             raise

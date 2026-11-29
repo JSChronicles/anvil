@@ -10,7 +10,11 @@ import boto3
 from boto3.session import Session
 
 from anvil.execution_context import ExecutionContext
-from anvil.providers.aws.session import AssumedRoleCredentials, SessionFactory
+from anvil.providers.aws.session import (
+    AssumedRoleCredentials,
+    SessionFactory,
+    closing_aws_client,
+)
 
 __LOGGER__ = logging.getLogger(__name__)
 
@@ -146,9 +150,8 @@ class Account:
             profile_name=self._base_session.profile_name, region_name=source_region
         )
 
-        caller_account_id = worker_session.client("sts").get_caller_identity()[
-            "Account"
-        ]
+        with closing_aws_client(worker_session.client("sts")) as sts_client:
+            caller_account_id = sts_client.get_caller_identity()["Account"]
         if caller_account_id != self.account_id:
             raise ValueError(
                 f"Direct execution credentials resolve to account '{caller_account_id}', "

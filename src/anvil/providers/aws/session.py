@@ -18,7 +18,10 @@ from __future__ import annotations
 import datetime
 import logging
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import TypeVar
 
 import boto3
 from botocore.config import Config
@@ -26,8 +29,48 @@ from botocore.exceptions import ClientError
 
 __LOGGER__ = logging.getLogger(__name__)
 
+ClientT = TypeVar("ClientT")
+
 # Shared boto3 client configuration
 BOTO_CONFIG = Config(max_pool_connections=40)
+
+
+@contextmanager
+def closing_aws_client(client: ClientT) -> Generator[ClientT, None, None]:
+    """Close a one-shot AWS client without masking an operation failure.
+
+    Args:
+        client: Botocore client owned by the current operation.
+
+    Yields:
+        The supplied client.
+    """
+
+    try:
+        yield client
+    except BaseException as operation_error:
+        try:
+            _close_aws_client(client)
+        except Exception as cleanup_error:
+            operation_error.add_note(
+                "AWS client cleanup also failed: "
+                f"{type(cleanup_error).__name__}: {cleanup_error}"
+            )
+            __LOGGER__.warning(
+                "AWS client cleanup failed while handling an operation error: "
+                f"{type(cleanup_error).__name__}"
+            )
+        raise
+    else:
+        _close_aws_client(client)
+
+
+def _close_aws_client(client: object) -> None:
+    """Close an AWS client when its runtime type exposes cleanup."""
+
+    close = getattr(client, "close", None)
+    if callable(close):
+        close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,24 +247,25 @@ class SessionFactory:
 
         __LOGGER__.debug(f"Assuming role {role_arn}")
 
-        sts_client = session.client("sts", config=self._boto_config)
-
         try:
-            response = sts_client.assume_role(
-                RoleArn=role_arn, RoleSessionName=role_session_name
-            )
+            with closing_aws_client(
+                session.client("sts", config=self._boto_config)
+            ) as sts_client:
+                response = sts_client.assume_role(
+                    RoleArn=role_arn, RoleSessionName=role_session_name
+                )
+                raw_credentials = response["Credentials"]
+                credentials = AssumedRoleCredentials(
+                    access_key_id=raw_credentials["AccessKeyId"],
+                    secret_access_key=raw_credentials["SecretAccessKey"],
+                    session_token=raw_credentials["SessionToken"],
+                    expiration=raw_credentials.get("Expiration"),
+                )
         except ClientError as error:
             __LOGGER__.error(f"Failed to assume role {role_arn}: {error}")
             raise
 
-        raw_credentials = response["Credentials"]
-
-        return AssumedRoleCredentials(
-            access_key_id=raw_credentials["AccessKeyId"],
-            secret_access_key=raw_credentials["SecretAccessKey"],
-            session_token=raw_credentials["SessionToken"],
-            expiration=raw_credentials.get("Expiration"),
-        )
+        return credentials
 
     def create_session_from_credentials(
         self, *, credentials: AssumedRoleCredentials, region_name: str

@@ -79,6 +79,7 @@ class FakeSessionFactory:
             client=self.create_client(settings=settings),
             url=settings.url,
             auth_source=settings.source,
+            _close_client=self.close_client,
         )
 
     def close_client(self, client: object) -> None:

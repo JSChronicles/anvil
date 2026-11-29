@@ -75,6 +75,10 @@ class _Provider:
         self.fail_resolution = fail_resolution
         self.preparation = object()
         self.seen_preparation = None
+        self.close_calls = 0
+
+    def close(self) -> None:
+        self.close_calls += 1
 
     def validate_target(self, target) -> None:
         return None
@@ -145,6 +149,7 @@ def test_auth_failure_short_circuits_target_execution(monkeypatch):
     assert result.state is EngineState.AUTH_FAILED
     assert result.target_results == []
     assert result.auth_results[0].message == "auth failed"
+    assert provider.close_calls == 1
     assert [event.phase for event in events] == [
         ProgressPhase.QUEUED,
         ProgressPhase.PREPARING,
@@ -478,6 +483,7 @@ def test_run_prepared_target_passes_opaque_preflight_to_provider(monkeypatch):
 
     assert outcome.target_result.error is None
     assert provider.seen_preparation is provider.preparation
+    assert provider.close_calls == 1
 
 
 def test_run_prepared_target_converts_provider_resolution_errors():
@@ -497,6 +503,7 @@ def test_run_prepared_target_converts_provider_resolution_errors():
 
     assert outcome.target_result.error == "resolution failed"
     assert outcome.target_result.entities == []
+    assert provider.close_calls == 1
 
 
 def test_scheduler_skips_targets_with_overlapping_provider_keys():
