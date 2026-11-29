@@ -4,6 +4,65 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.39.1 (2026-11-29)
+
+### Bug Fixes
+
+- **aws**: Close temporary STS clients ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- **azure**: Close provider SDK resources ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- **datadog**: Make session cleanup idempotent
+  ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- **gcp**: Close temporary SDK clients ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- **github**: Close shared installation clients
+  ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- **github**: Close temporary discovery clients
+  ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- **gitlab**: Close coordinate sessions promptly
+  ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- **pagerduty**: Make session cleanup idempotent
+  ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+### Build System
+
+- Lock Python 3.14 and 3.15 ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- Support Python 3.15 ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+### Continuous Integration
+
+- Build ARM64 containers natively ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- Document Python setup timing trial ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- Restore stable pytest status check ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- Run Ruff on hosted runner ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+- Test supported Pythons across platforms ([#156](https://github.com/JSChronicles/anvil/pull/156),
+  [`00d224f`](https://github.com/JSChronicles/anvil/commit/00d224fbf56302e89f6cd3fd4a874aa91e2717f7))
+
+
 ## v0.39.0 (2026-11-23)
 
 ### Bug Fixes
