@@ -1,0 +1,14 @@
+schema_version: 2
+max_parallel_targets: 4
+targets:
+- name: root
+  provider:
+    name: aws
+    mode: organization
+    options:
+      profile: root
+  regions:
+    - all
+  tasks:
+    - name: list_non_org_cloudtrail
+  max_workers: 10
