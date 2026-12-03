@@ -98,11 +98,29 @@ anvil = "anvil.cli:main"
 dev = [
   "pytest-cov>=7.1.0,<8.0.0",
   "pytest>=9.1.1,<10.0.0",
-  "prek>=0.5.10,<0.6.0",
+  "prek>=0.6.0,<0.7.0",
   "check-jsonschema>=0.39.0,<0.40.0",
   "ruff>=0.17.4,<0.20.0",
-  "ty>=0.0.99,<0.20.0",
+  "ty>=1.0.0,<2.0.0",
 ]
+
+[[tool.prek.repos]]
+repo = "https://github.com/astral-sh/uv-pre-commit"
+rev = "0.13.12"
+hooks = [{ id = "uv-lock" }]
+
+[[tool.prek.repos]]
+repo = "https://github.com/astral-sh/ruff-pre-commit"
+rev = "v0.17.6"
+hooks = [
+  { id = "ruff-check", args = ["--fix"] },
+  { id = "ruff-format" },
+]
+
+[[tool.prek.repos]]
+repo = "https://github.com/astral-sh/ty-pre-commit"
+rev = "v1.0.0"
+hooks = [{ id = "ty" }]
 
 [tool.pytest.ini_options]
 pythonpath = "."
@@ -182,4 +200,4 @@ invalid-assignment = "ignore"
 
 [tool.uv]
 exclude-newer = "1 week"
-exclude-newer-package = { uv-build = false }
+exclude-newer-package = { uv-build = false, prek = false, ty = false }

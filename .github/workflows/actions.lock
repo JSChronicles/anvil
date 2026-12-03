@@ -38,6 +38,7 @@ workflows:
     '.github/workflows/ruff.yaml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/ruff-action@v4.1.0'
+        - 'astral-sh/setup-uv@v10.3.3'
     '.github/workflows/update-downstreams.yaml':
         - 'actions/create-github-app-token@v3.3.0'
     '.github/workflows/yaml-validation.yaml':
