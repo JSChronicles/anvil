@@ -11,6 +11,7 @@ from anvil.providers.aws.account import (
     MINIMUM_ASSUMED_CREDENTIAL_REFRESH_WINDOW,
     AccountAccessStrategy,
 )
+from anvil.providers.aws.config import DEFAULT_ROLE_SESSION_NAME
 from anvil.descriptors import TargetDescriptor
 from anvil.execution_context import ExecutionContext
 from anvil.providers.aws.provider import (
@@ -136,6 +137,8 @@ def _execution_target(
     access_strategy: AccountAccessStrategy,
     regions: list[str] | None = None,
     target_type: str = "account",
+    role_session_name: str = DEFAULT_ROLE_SESSION_NAME,
+    external_id: str | None = None,
 ) -> ExecutionTarget:
     return ExecutionTarget(
         id="123456789012",
@@ -153,6 +156,8 @@ def _execution_target(
                 if access_strategy is AccountAccessStrategy.ASSUME_ROLE
                 else None
             ),
+            role_session_name=role_session_name,
+            external_id=external_id,
             base_session=BaseSession(),
             regions=regions or ["us-east-1"],
             session_factory=session_factory,
@@ -215,10 +220,33 @@ def test_runtime_assumes_role_once_and_reuses_credentials_across_regions():
     runtime.build_session(region="us-west-2")
 
     assert len(session_factory.assume_role_calls) == 1
+    assert session_factory.assume_role_calls[0]["role_session_name"] == (
+        DEFAULT_ROLE_SESSION_NAME
+    )
     assert [
         call["credentials"].access_key_id
         for call in session_factory.create_session_from_credentials_calls
     ] == ["access-1", "access-1"]
+
+
+def test_runtime_uses_configured_role_session_name_and_external_id():
+    session_factory = RecordingSessionFactory()
+
+    AwsProvider().prepare_execution_runtime(
+        target=_target(),
+        execution_target=_execution_target(
+            session_factory=session_factory,
+            access_strategy=AccountAccessStrategy.ASSUME_ROLE,
+            role_session_name="anvil-security-audit",
+            external_id="customer-92d53c9d",
+        ),
+        context=_context(),
+    )
+
+    assert session_factory.assume_role_calls[0]["role_session_name"] == (
+        "anvil-security-audit"
+    )
+    assert session_factory.assume_role_calls[0]["external_id"] == "customer-92d53c9d"
 
 
 def test_runtime_refreshes_expiring_assume_role_credentials_before_reuse():

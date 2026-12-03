@@ -7,6 +7,7 @@ targets:
       options:
         profile: security-audit
         role_name: OrganizationAccountAccessRole
+        role_session_name: anvil-security-audit
     regions:
       - us-east-1
     dry_run: true

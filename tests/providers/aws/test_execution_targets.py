@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from anvil.descriptors import TargetDescriptor
+from anvil.providers.aws.config import DEFAULT_ROLE_SESSION_NAME
 from anvil.providers.aws.provider import (
     AwsExecutionTargetData,
     AwsPreflightData,
@@ -63,7 +64,12 @@ def test_resolve_execution_targets_maps_explicit_assume_role_accounts(monkeypatc
         name="selected",
         provider="aws",
         mode="accounts",
-        provider_options={"profile": "tooling", "role_name": "SecurityAccessRole"},
+        provider_options={
+            "profile": "tooling",
+            "role_name": "SecurityAccessRole",
+            "role_session_name": "anvil-security-audit",
+            "external_id": "customer-92d53c9d",
+        },
         include=["111111111111", "222222222222"],
     )
 
@@ -86,6 +92,14 @@ def test_resolve_execution_targets_maps_explicit_assume_role_accounts(monkeypatc
         isinstance(execution_target.provider_data, AwsExecutionTargetData)
         for execution_target in plan.execution_targets
     )
+    assert {
+        execution_target.provider_data.role_session_name
+        for execution_target in plan.execution_targets
+    } == {"anvil-security-audit"}
+    assert {
+        execution_target.provider_data.external_id
+        for execution_target in plan.execution_targets
+    } == {"customer-92d53c9d"}
     assert session_factory.base_session_calls == [
         {"profile_name": "tooling", "region_name": "us-east-1"}
     ]
@@ -179,6 +193,11 @@ def test_resolve_execution_targets_maps_organization_accounts_and_execution_key(
         "is_management": False,
         "access_strategy": "assume_role",
     }
+    assert (
+        plan.execution_targets[0].provider_data.role_session_name
+        == DEFAULT_ROLE_SESSION_NAME
+    )
+    assert plan.execution_targets[0].provider_data.external_id is None
     assert session_factory.base_session_calls == []
 
 

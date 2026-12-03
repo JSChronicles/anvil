@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 
 from boto3.session import Session
@@ -14,7 +15,11 @@ from anvil.providers.aws.account import (
 )
 from anvil.providers.aws.account_resolver import AccountResolver
 from anvil.providers.aws.auth import auth_check, infer_auth_source
-from anvil.providers.aws.config import DEFAULT_ORGANIZATION_ROLE_NAME, aws_option
+from anvil.providers.aws.config import (
+    DEFAULT_ORGANIZATION_ROLE_NAME,
+    DEFAULT_ROLE_SESSION_NAME,
+    aws_option,
+)
 from anvil.providers.aws.organization import (
     OrganizationResolver,
     is_management_account_keyword,
@@ -39,7 +44,11 @@ DEFAULT_REGIONS = ("us-east-1",)
 MODE_ORGANIZATION = "organization"
 MODE_ACCOUNTS = "accounts"
 SUPPORTED_MODES = frozenset({MODE_ORGANIZATION, MODE_ACCOUNTS})
-SUPPORTED_OPTIONS = frozenset({"profile", "role_name"})
+SUPPORTED_OPTIONS = frozenset(
+    {"profile", "role_name", "role_session_name", "external_id"}
+)
+ROLE_SESSION_NAME_PATTERN = re.compile(r"[\w+=,.@-]{2,64}", flags=re.ASCII)
+EXTERNAL_ID_PATTERN = re.compile(r"[\w+=,.@:/-]{2,1224}", flags=re.ASCII)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +60,8 @@ class AwsExecutionTargetData:
     is_management: bool
     access_strategy: AccountAccessStrategy
     role_name: str | None
+    role_session_name: str
+    external_id: str | None
     base_session: Session
     regions: list[str]
     session_factory: SessionFactory
@@ -168,6 +179,24 @@ class AwsProvider:
         if target.mode not in SUPPORTED_MODES:
             raise ValueError(f"Unsupported AWS target mode: {target.mode}")
         validate_string_options(target=target, allowed_options=SUPPORTED_OPTIONS)
+        role_session_name = aws_option(target, "role_session_name")
+        if (
+            role_session_name is not None
+            and ROLE_SESSION_NAME_PATTERN.fullmatch(role_session_name) is None
+        ):
+            raise ValueError(
+                "provider.options.role_session_name must be 2-64 characters and "
+                "contain only letters, numbers, underscores, or +=,.@-"
+            )
+        external_id = aws_option(target, "external_id")
+        if (
+            external_id is not None
+            and EXTERNAL_ID_PATTERN.fullmatch(external_id) is None
+        ):
+            raise ValueError(
+                "provider.options.external_id must be 2-1224 characters and "
+                "contain no spaces or unsupported characters"
+            )
         validate_region_selectors(
             target=target, selectors_allowed=target.mode == MODE_ORGANIZATION
         )
@@ -545,6 +574,10 @@ class AwsProvider:
             role_name=(
                 aws_option(target, "role_name") or DEFAULT_ORGANIZATION_ROLE_NAME
             ),
+            role_session_name=(
+                aws_option(target, "role_session_name") or DEFAULT_ROLE_SESSION_NAME
+            ),
+            external_id=aws_option(target, "external_id"),
             base_session=preflight_data.base_session,
             context=context,
             regions=resolved_regions,
@@ -574,6 +607,8 @@ class AwsProvider:
             is_management=data.is_management,
             access_strategy=data.access_strategy,
             role_name=data.role_name,
+            role_session_name=data.role_session_name,
+            external_id=data.external_id,
             base_session=data.base_session,
             context=context,
             regions=list(data.regions),
@@ -590,6 +625,8 @@ def _execution_target_from_account(
         is_management=account.is_management,
         access_strategy=account.access_strategy,
         role_name=account.role_name,
+        role_session_name=account.role_session_name,
+        external_id=account.external_id,
         base_session=account._base_session,
         regions=list(account._regions),
         session_factory=account._session_factory,

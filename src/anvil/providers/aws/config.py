@@ -4,6 +4,7 @@ from anvil.descriptors import TargetDescriptor
 
 
 DEFAULT_ORGANIZATION_ROLE_NAME = "OrganizationAccountAccessRole"
+DEFAULT_ROLE_SESSION_NAME = "org-account-access-role"
 
 
 def aws_option(target: TargetDescriptor, name: str) -> str | None:
