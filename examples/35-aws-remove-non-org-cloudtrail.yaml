@@ -1,0 +1,121 @@
+schema_version: 2
+max_parallel_targets: 2
+
+# remove_non_org_cloudtrail deletes CloudTrail trails and cannot be undone.
+# Every target keeps dry_run: true, so these only plan deletions. Review the
+# planned output before setting dry_run: false.
+#
+# Exactly one selector is required, so a missing config never deletes everything:
+# - trails: exact names of the non-org trails to delete
+# - all_non_org_trails: true deletes every non-org trail in the selected regions
+#
+# Linked resources stay in place unless requested:
+# - delete_linked_resources turns on all five flags below
+# - delete_s3_bucket, delete_sns_topic, delete_log_group, delete_iam_role and
+#   delete_kms_key select individual resources and override
+#   delete_linked_resources
+# - kms_deletion_window_days (7 to 30, default 7) sets the KMS waiting period
+#
+# Organization trails are never touched. A resource still used by a trail that
+# is not being deleted, or owned by another account, is skipped.
+targets:
+  # Delete two named trails and leave everything they use in place.
+  - name: named-trails-only
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+    max_workers: 4
+    dry_run: true
+    metadata:
+      trails:
+        - legacy-trail
+        - team-audit-trail
+    tasks:
+      - name: remove_non_org_cloudtrail
+
+  # Delete every non-org trail in all enabled regions, trails only.
+  - name: all-non-org-trails
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - all
+    max_workers: 4
+    max_parallel_regions: 1
+    dry_run: true
+    metadata:
+      all_non_org_trails: true
+    tasks:
+      - name: remove_non_org_cloudtrail
+
+  # Delete a named trail and all five linked resources. The KMS key is
+  # scheduled for deletion in 14 days and can be restored until then.
+  - name: named-trail-with-linked-resources
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+    max_workers: 4
+    dry_run: true
+    metadata:
+      trails:
+        - legacy-trail
+      delete_linked_resources: true
+      kms_deletion_window_days: 14
+    tasks:
+      - name: remove_non_org_cloudtrail
+
+  # Delete all non-org trails plus only their S3 bucket and log group. The SNS
+  # topic, IAM role and KMS key stay in place.
+  - name: all-trails-bucket-and-log-group
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+      - us-west-2
+    max_workers: 4
+    max_parallel_regions: 2
+    dry_run: true
+    metadata:
+      all_non_org_trails: true
+      delete_s3_bucket: true
+      delete_log_group: true
+    tasks:
+      - name: remove_non_org_cloudtrail
+
+  # Delete everything linked except the KMS key. An explicit flag overrides
+  # delete_linked_resources.
+  - name: linked-resources-except-kms
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+    max_workers: 4
+    dry_run: true
+    metadata:
+      trails:
+        - team-audit-trail
+      delete_linked_resources: true
+      delete_kms_key: false
+    tasks:
+      - name: remove_non_org_cloudtrail
