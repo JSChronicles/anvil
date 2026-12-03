@@ -1,5 +1,6 @@
 """Focused behavior tests for the first Cloudflare, Datadog, GitLab, and PagerDuty tasks."""
 
+from collections.abc import Sequence
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -319,7 +320,7 @@ def test_gitlab_member_list_uses_group_boundary() -> None:
 
 
 class _GitLabManager:
-    def __init__(self, items: list[object]) -> None:
+    def __init__(self, items: Sequence[object]) -> None:
         self.items = items
         self.parameters: dict[str, object] = {}
 

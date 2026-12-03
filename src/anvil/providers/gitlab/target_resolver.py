@@ -192,7 +192,7 @@ class GitLabTargetResolver:
             not isinstance(resource, GitLabResource) for resource in cached
         ):
             raise RuntimeError("GitLab discovery cache returned an unexpected value")
-        return cast(list[GitLabResource], list(cached))
+        return list(cached)
 
     @staticmethod
     def _apply_exclude(

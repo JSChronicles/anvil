@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import ModuleType
@@ -153,7 +153,7 @@ class CloudflareSessionFactory:
         self._close_client(session.client)
 
     @contextmanager
-    def _client(self, *, settings: CloudflareAuthSettings) -> Iterator[object]:
+    def _client(self, *, settings: CloudflareAuthSettings) -> Generator[object]:
         client = self._build_client(settings=settings)
         try:
             yield client
