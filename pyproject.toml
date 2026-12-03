@@ -174,7 +174,7 @@ include = ["tests/**"]
 # Tests intentionally use lightweight structural doubles and heterogeneous
 # dictionaries instead of constructing third-party SDK and runtime objects.
 invalid-argument-type = "ignore"
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
 unsupported-operator = "ignore"
 not-iterable = "ignore"
 not-subscriptable = "ignore"
