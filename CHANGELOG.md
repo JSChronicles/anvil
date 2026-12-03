@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.41.0 (2026-12-03)
+
+### Chores
+
+- **aws**: Fix ty type errors and apply ruff format
+  ([#165](https://github.com/JSChronicles/anvil/pull/165),
+  [`f0cf0ad`](https://github.com/JSChronicles/anvil/commit/f0cf0ad1b59bedc4339f21414ad1a288eacacd29))
+
+- **docker**: Bump astral-sh/uv from 0.13.7 to 0.13.12
+  ([#163](https://github.com/JSChronicles/anvil/pull/163),
+  [`b096461`](https://github.com/JSChronicles/anvil/commit/b0964615c6e000db1fa13c85762a322348568bff))
+
+- **docker**: Bump python from 3.14-slim to 3.15-slim
+  ([#157](https://github.com/JSChronicles/anvil/pull/157),
+  [`920c218`](https://github.com/JSChronicles/anvil/commit/920c21897fa464658d365b9d7e0bca0f4dda9f5c))
+
+- **github-actions**: Bump the github-actions group across 1 directory with 4 updates
+  ([#160](https://github.com/JSChronicles/anvil/pull/160),
+  [`48496d9`](https://github.com/JSChronicles/anvil/commit/48496d9dbda1bbc3bc6a7d2eb66e93d71d392aac))
+
+- **uv**: Bump the uv-dependencies group across 1 directory with 7 updates
+  ([#164](https://github.com/JSChronicles/anvil/pull/164),
+  [`b62b1d1`](https://github.com/JSChronicles/anvil/commit/b62b1d1e4da0e34640df70e0c1f5435552d24162))
+
+### Documentation
+
+- **examples**: Add remove_non_org_cloudtrail example
+  ([#165](https://github.com/JSChronicles/anvil/pull/165),
+  [`f0cf0ad`](https://github.com/JSChronicles/anvil/commit/f0cf0ad1b59bedc4339f21414ad1a288eacacd29))
+
+### Features
+
+- **aws**: Add set_iam_account_alias task ([#165](https://github.com/JSChronicles/anvil/pull/165),
+  [`f0cf0ad`](https://github.com/JSChronicles/anvil/commit/f0cf0ad1b59bedc4339f21414ad1a288eacacd29))
+
+- **aws**: Add tasks to list and remove non-org CloudTrail trails
+  ([#165](https://github.com/JSChronicles/anvil/pull/165),
+  [`f0cf0ad`](https://github.com/JSChronicles/anvil/commit/f0cf0ad1b59bedc4339f21414ad1a288eacacd29))
+
+- **aws**: Support version comparison and exclusion rules for Lambda runtimes
+  ([#165](https://github.com/JSChronicles/anvil/pull/165),
+  [`f0cf0ad`](https://github.com/JSChronicles/anvil/commit/f0cf0ad1b59bedc4339f21414ad1a288eacacd29))
+
+- **processors**: Add non-org CloudTrail HTML report
+  ([#165](https://github.com/JSChronicles/anvil/pull/165),
+  [`f0cf0ad`](https://github.com/JSChronicles/anvil/commit/f0cf0ad1b59bedc4339f21414ad1a288eacacd29))
+
+
 ## v0.40.0 (2026-12-03)
 
 ### Chores
