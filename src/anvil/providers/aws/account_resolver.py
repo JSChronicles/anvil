@@ -7,7 +7,7 @@ from boto3.session import Session
 from anvil.providers.aws.account import Account, AccountAccessStrategy
 from anvil.descriptors import TargetDescriptor
 from anvil.execution_context import ExecutionContext
-from anvil.providers.aws.config import aws_option
+from anvil.providers.aws.config import DEFAULT_ROLE_SESSION_NAME, aws_option
 from anvil.providers.aws.session import SessionFactory
 
 __LOGGER__ = logging.getLogger(__name__)
@@ -56,6 +56,11 @@ class AccountResolver:
                     is_management=False,
                     access_strategy=access_strategy,
                     role_name=aws_option(self.descriptor, "role_name"),
+                    role_session_name=(
+                        aws_option(self.descriptor, "role_session_name")
+                        or DEFAULT_ROLE_SESSION_NAME
+                    ),
+                    external_id=aws_option(self.descriptor, "external_id"),
                     base_session=base_session,
                     context=self.context,
                     regions=list(self.context.regions),

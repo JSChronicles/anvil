@@ -49,6 +49,8 @@ class Account:
         is_management: bool,
         access_strategy: AccountAccessStrategy,
         role_name: str | None,
+        role_session_name: str,
+        external_id: str | None,
         base_session: boto3.Session,
         context: ExecutionContext,
         regions: list[str],
@@ -59,6 +61,8 @@ class Account:
         self.is_management = is_management
         self.access_strategy = access_strategy
         self.role_name = role_name
+        self.role_session_name = role_session_name
+        self.external_id = external_id
         self._base_session: Session = base_session
         self._context = context
         self._regions = regions
@@ -76,7 +80,11 @@ class Account:
             raise ValueError("Assume-role account execution requires role_name")
 
         return self._session_factory.assume_role_credentials(
-            session=worker_session, account_id=self.account_id, role_name=self.role_name
+            session=worker_session,
+            account_id=self.account_id,
+            role_name=self.role_name,
+            role_session_name=self.role_session_name,
+            external_id=self.external_id,
         )
 
     @staticmethod

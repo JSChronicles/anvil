@@ -345,6 +345,7 @@ targets:
       options:
         profile: delegated-admin-security
         role_name: SecurityAuditRole
+        role_session_name: anvil-security-audit
     regions:
       - us-east-1
     include:
@@ -352,6 +353,14 @@ targets:
     tasks:
       - name: noop
 ```
+
+`role_session_name` controls the AWS STS session name used when Anvil assumes
+`role_name`. It defaults to `org-account-access-role` when omitted.
+
+For third-party or multi-customer access, set `external_id` to the value required
+by the target role's `sts:ExternalId` trust-policy condition. Anvil passes it to
+STS only when configured; ordinary access within one AWS Organization generally
+does not require it.
 
 ------------------------------
 

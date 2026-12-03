@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Iterator
 
 
 class BenchmarkRecorder:
@@ -24,7 +24,7 @@ class BenchmarkRecorder:
         return self._data
 
     @contextmanager
-    def phase(self, name: str) -> Iterator[None]:
+    def phase(self, name: str) -> Generator[None]:
         if self._data is None:
             yield
             return

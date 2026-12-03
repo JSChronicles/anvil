@@ -144,7 +144,7 @@ def test_provider_contract_rejects_missing_contract_parameter():
             name="broken", display_name="Broken", supported_task_scopes=frozenset()
         )
 
-        def resolve_execution_targets(  # ty: ignore[invalid-method-override]
+        def resolve_execution_targets(  # ty: ignore[incompatible-method-override]
             self, *, target, regions, include
         ):
             return None
@@ -159,7 +159,7 @@ def test_provider_contract_rejects_missing_preparation_parameter():
             name="broken", display_name="Broken", supported_task_scopes=frozenset()
         )
 
-        def resolve_execution_targets(  # ty: ignore[invalid-method-override]
+        def resolve_execution_targets(  # ty: ignore[incompatible-method-override]
             self, *, target, regions, include, exclude
         ):
             return None

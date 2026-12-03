@@ -6,6 +6,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from anvil.providers.aws import session as session_module
+from anvil.providers.aws.config import DEFAULT_ROLE_SESSION_NAME
 from anvil.providers.aws.session import AssumedRoleCredentials, SessionFactory
 
 
@@ -181,6 +182,7 @@ def test_assume_role_credentials_maps_sts_response():
         account_id="123456789012",
         role_name="TestRole",
         role_session_name="test-session",
+        external_id="customer-92d53c9d",
     )
 
     assert credentials == AssumedRoleCredentials(
@@ -193,6 +195,7 @@ def test_assume_role_credentials_maps_sts_response():
         {
             "RoleArn": "arn:aws:iam::123456789012:role/TestRole",
             "RoleSessionName": "test-session",
+            "ExternalId": "customer-92d53c9d",
         }
     ]
     assert sts_client.closed is True
@@ -210,6 +213,12 @@ def test_assume_role_credentials_reraises_client_error():
             session=session, account_id="123456789012", role_name="TestRole"
         )
 
+    assert sts_client.calls == [
+        {
+            "RoleArn": "arn:aws:iam::123456789012:role/TestRole",
+            "RoleSessionName": DEFAULT_ROLE_SESSION_NAME,
+        }
+    ]
     assert sts_client.closed is True
 
 
