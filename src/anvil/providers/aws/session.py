@@ -27,6 +27,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from anvil.providers.aws.config import DEFAULT_ROLE_SESSION_NAME
+
 __LOGGER__ = logging.getLogger(__name__)
 
 ClientT = TypeVar("ClientT")
@@ -234,7 +236,8 @@ class SessionFactory:
         session: boto3.Session,
         account_id: str,
         role_name: str,
-        role_session_name: str = "multi-org-account-access",
+        role_session_name: str = DEFAULT_ROLE_SESSION_NAME,
+        external_id: str | None = None,
     ) -> AssumedRoleCredentials:
         """
         Assume an IAM role in a target AWS account and return temporary credentials.
@@ -251,9 +254,13 @@ class SessionFactory:
             with closing_aws_client(
                 session.client("sts", config=self._boto_config)
             ) as sts_client:
-                response = sts_client.assume_role(
-                    RoleArn=role_arn, RoleSessionName=role_session_name
-                )
+                assume_role_arguments = {
+                    "RoleArn": role_arn,
+                    "RoleSessionName": role_session_name,
+                }
+                if external_id is not None:
+                    assume_role_arguments["ExternalId"] = external_id
+                response = sts_client.assume_role(**assume_role_arguments)
                 raw_credentials = response["Credentials"]
                 credentials = AssumedRoleCredentials(
                     access_key_id=raw_credentials["AccessKeyId"],

@@ -8,6 +8,8 @@ targets:
       options:
         profile: security-audit
         role_name: OrganizationAccountAccessRole
+        # Required only when the target role trust policy checks sts:ExternalId.
+        external_id: customer-92d53c9d
     regions:
       - us-*
       - ca-central-1

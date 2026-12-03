@@ -9,7 +9,11 @@ from anvil.providers.aws.account import Account, AccountAccessStrategy
 from anvil.descriptors import TargetDescriptor
 from anvil.execution_context import ExecutionContext
 from anvil.providers.aws.regions import AwsRegionService
-from anvil.providers.aws.config import DEFAULT_ORGANIZATION_ROLE_NAME, aws_option
+from anvil.providers.aws.config import (
+    DEFAULT_ORGANIZATION_ROLE_NAME,
+    DEFAULT_ROLE_SESSION_NAME,
+    aws_option,
+)
 from anvil.providers.aws.session import BOTO_CONFIG, SessionFactory, closing_aws_client
 
 __LOGGER__ = logging.getLogger(__name__)
@@ -146,6 +150,11 @@ class OrganizationResolver:
                         aws_option(self.descriptor, "role_name")
                         or DEFAULT_ORGANIZATION_ROLE_NAME
                     ),
+                    role_session_name=(
+                        aws_option(self.descriptor, "role_session_name")
+                        or DEFAULT_ROLE_SESSION_NAME
+                    ),
+                    external_id=aws_option(self.descriptor, "external_id"),
                     base_session=base_session,
                     context=self.context,
                     regions=effective_regions,
