@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.40.0 (2026-12-03)
+
+### Chores
+
+- **tooling**: Migrate hooks to pyproject ([#162](https://github.com/JSChronicles/anvil/pull/162),
+  [`226cafb`](https://github.com/JSChronicles/anvil/commit/226cafb18c39089c8614755d5ae565e947fdef2b))
+
+- **types**: Fix ty diagnostics ([#162](https://github.com/JSChronicles/anvil/pull/162),
+  [`226cafb`](https://github.com/JSChronicles/anvil/commit/226cafb18c39089c8614755d5ae565e947fdef2b))
+
+### Features
+
+- **aws**: Configure assume-role sessions ([#162](https://github.com/JSChronicles/anvil/pull/162),
+  [`226cafb`](https://github.com/JSChronicles/anvil/commit/226cafb18c39089c8614755d5ae565e947fdef2b))
+
+
 ## v0.39.1 (2026-11-29)
 
 ### Bug Fixes

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14, <3.16"
 
 [options]
@@ -8,8 +8,8 @@ exclude-newer-span = "P1W"
 
 [options.exclude-newer-package]
 prek = false
-uv-build = false
 ty = false
+uv-build = false
 
 [[package]]
 name = "annotated-types"
@@ -22,7 +22,7 @@ wheels = [
 
 [[package]]
 name = "anvil"
-version = "0.39.1"
+version = "0.40.0"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
