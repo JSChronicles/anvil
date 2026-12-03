@@ -25,7 +25,9 @@ def _last_full_month(today: date | None = None) -> tuple[str, str, str]:
     return start.isoformat(), end.isoformat(), start.strftime("%Y-%m")
 
 
-def _region_cloudtrail_cost(session, region: str, start: str, end: str) -> dict[str, float]:
+def _region_cloudtrail_cost(
+    session, region: str, start: str, end: str
+) -> dict[str, float]:
     """Fetch the account's CloudTrail cost in one region, by usage type.
 
     Returns:
@@ -119,7 +121,9 @@ def run(
     """
     include_cost = metadata.get("include_cost", True)
     if not isinstance(include_cost, bool):
-        raise RuntimeError("list_non_org_cloudtrail metadata.include_cost must be a boolean")
+        raise RuntimeError(
+            "list_non_org_cloudtrail metadata.include_cost must be a boolean"
+        )
 
     client = session.client("cloudtrail")
     response = client.describe_trails(includeShadowTrails=False)
@@ -166,7 +170,9 @@ def run(
 
     for trail in trails:
         cost = trail["estimated_monthly_cost_usd"]
-        cost_text = f", est. ${cost:.2f}/month ({cost_month})" if cost is not None else ""
+        cost_text = (
+            f", est. ${cost:.2f}/month ({cost_month})" if cost is not None else ""
+        )
         __LOGGER__.info(
             f"Non-org trail '{trail['trail_name']}' in account "
             f"{execution_target_name} ({execution_target_id}), region={region}"

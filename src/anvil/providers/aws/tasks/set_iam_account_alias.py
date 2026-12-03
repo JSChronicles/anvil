@@ -176,7 +176,6 @@ def run(
         TaskExecutionError: If the alias is already taken by another account.
         botocore.exceptions.ClientError: If an unexpected AWS API error occurs.
     """
-    from botocore.exceptions import ClientError
 
     iam_client = session.client("iam")
     existing = _existing_aliases(iam_client)

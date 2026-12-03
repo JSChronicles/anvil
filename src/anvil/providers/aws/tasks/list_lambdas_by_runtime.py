@@ -118,9 +118,7 @@ def _first_match(rules: list[_RuntimeRule], runtime: str) -> _RuntimeRule | None
 
 
 def _list_matching_functions(
-    lambda_client,
-    include_rules: list[_RuntimeRule],
-    exclude_rules: list[_RuntimeRule],
+    lambda_client, include_rules: list[_RuntimeRule], exclude_rules: list[_RuntimeRule]
 ) -> tuple[list[dict[str, object]], int, int]:
     matched: list[dict[str, object]] = []
     total_scanned = 0

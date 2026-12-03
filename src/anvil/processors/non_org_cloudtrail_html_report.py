@@ -58,9 +58,7 @@ def run(
     output_path = Path(output) if output is not None else _default_output_path(context)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
-        _build_html(
-            title=title, rows=rows, summary=summary, generated_at=generated_at
-        ),
+        _build_html(title=title, rows=rows, summary=summary, generated_at=generated_at),
         encoding="utf-8",
     )
 

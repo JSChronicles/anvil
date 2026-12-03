@@ -6,7 +6,9 @@ import functools
 import logging
 import re
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 from anvil.actions import ActionRecorder
 from anvil.task_errors import TaskExecutionError
@@ -45,7 +47,9 @@ _SNAPSHOT_GUARD = threading.Lock()
 def _bool_option(metadata: dict[str, object], key: str, default: bool) -> bool:
     value = metadata.get(key, default)
     if not isinstance(value, bool):
-        raise RuntimeError(f"remove_non_org_cloudtrail metadata.{key} must be a boolean")
+        raise RuntimeError(
+            f"remove_non_org_cloudtrail metadata.{key} must be a boolean"
+        )
     return value
 
 
@@ -100,7 +104,9 @@ def _parse_metadata(
     return (set(trails) if trails is not None else None), flags, window
 
 
-def _outcome(action: str, name: str | None, reason: str | None = None) -> dict[str, object]:
+def _outcome(
+    action: str, name: str | None, reason: str | None = None
+) -> dict[str, object]:
     """Build a linked-resource outcome record."""
     return {"action": action, "name": name, "reason": reason}
 
@@ -139,11 +145,13 @@ def _snapshot_trails(session) -> list[dict[str, object]]:
 
     config = Config(connect_timeout=5, read_timeout=20, retries={"max_attempts": 2})
     clients = {
-        region_name: session.client("cloudtrail", region_name=region_name, config=config)
+        region_name: session.client(
+            "cloudtrail", region_name=region_name, config=config
+        )
         for region_name in regions
     }
 
-    def list_region(item: tuple[str, object]) -> list[dict[str, object]]:
+    def list_region(item: tuple[str, Any]) -> list[dict[str, object]]:
         region_name, client = item
         try:
             return client.describe_trails(includeShadowTrails=True).get("trailList", [])
@@ -151,15 +159,20 @@ def _snapshot_trails(session) -> list[dict[str, object]]:
             code = error.response["Error"]["Code"]
             if code in DISABLED_REGION_CODES:
                 return []
-            raise RuntimeError(f"cannot list trails in {region_name}: {code}") from error
+            raise RuntimeError(
+                f"cannot list trails in {region_name}: {code}"
+            ) from error
         except BotoCoreError as error:
-            raise RuntimeError(f"cannot list trails in {region_name}: {error}") from error
+            raise RuntimeError(
+                f"cannot list trails in {region_name}: {error}"
+            ) from error
 
     trails: dict[str, dict[str, object]] = {}
     with ThreadPoolExecutor(max_workers=SNAPSHOT_WORKERS) as pool:
         for region_trails in pool.map(list_region, clients.items()):
             for trail in region_trails:
-                trails.setdefault(trail.get("TrailARN", trail.get("Name", "")), trail)
+                key = str(trail.get("TrailARN", trail.get("Name", "")))
+                trails.setdefault(key, trail)
     return list(trails.values())
 
 
@@ -210,7 +223,9 @@ def _bucket_sharing_note(*, s3, bucket: str, account_id: str) -> str | None:
     return None
 
 
-def _delete_s3_bucket(*, session, bucket: str, account_id: str, dry_run: bool) -> dict[str, object]:
+def _delete_s3_bucket(
+    *, session, bucket: str, account_id: str, dry_run: bool
+) -> dict[str, object]:
     """Empty (all versions and delete markers) and delete a bucket owned by the account."""
     from botocore.exceptions import ClientError
 
@@ -223,7 +238,9 @@ def _delete_s3_bucket(*, session, bucket: str, account_id: str, dry_run: bool) -
             return _outcome("already_gone", bucket)
         if code in ("403", "301", "400"):
             return _outcome(
-                "skipped", bucket, "bucket is not owned by this account or is not accessible"
+                "skipped",
+                bucket,
+                "bucket is not owned by this account or is not accessible",
             )
         raise
     note = _bucket_sharing_note(s3=s3, bucket=bucket, account_id=account_id)
@@ -239,7 +256,10 @@ def _delete_s3_bucket(*, session, bucket: str, account_id: str, dry_run: bool) -
         for start in range(0, len(objects), S3_DELETE_BATCH):
             result = s3.delete_objects(
                 Bucket=bucket,
-                Delete={"Objects": objects[start : start + S3_DELETE_BATCH], "Quiet": True},
+                Delete={
+                    "Objects": objects[start : start + S3_DELETE_BATCH],
+                    "Quiet": True,
+                },
             )
             if result.get("Errors"):
                 first = result["Errors"][0]
@@ -262,7 +282,9 @@ def _delete_kms_key(
 
     parts = key_arn.split(":")
     if len(parts) < 6 or not parts[5].startswith("key/") or parts[4] != account_id:
-        return _outcome("skipped", key_arn, "key is not a KMS key ARN owned by this account")
+        return _outcome(
+            "skipped", key_arn, "key is not a KMS key ARN owned by this account"
+        )
     kms = session.client("kms", region_name=parts[3])
     try:
         key = kms.describe_key(KeyId=key_arn)["KeyMetadata"]
@@ -275,12 +297,16 @@ def _delete_kms_key(
     if key.get("KeyState") in ("PendingDeletion", "PendingReplicaDeletion"):
         return _outcome("already_gone", key_arn, "already scheduled for deletion")
     if dry_run:
-        return _outcome("planned", key_arn, f"deletion scheduled after {window_days} days")
+        return _outcome(
+            "planned", key_arn, f"deletion scheduled after {window_days} days"
+        )
     kms.schedule_key_deletion(KeyId=key_arn, PendingWindowInDays=window_days)
     return _outcome("deleted", key_arn, f"scheduled for deletion in {window_days} days")
 
 
-def _delete_sns_topic(*, session, topic_arn: str, account_id: str, dry_run: bool) -> dict[str, object]:
+def _delete_sns_topic(
+    *, session, topic_arn: str, account_id: str, dry_run: bool
+) -> dict[str, object]:
     """Delete an SNS topic owned by the account."""
     parts = topic_arn.split(":")
     if len(parts) < 6 or parts[4] != account_id:
@@ -291,7 +317,9 @@ def _delete_sns_topic(*, session, topic_arn: str, account_id: str, dry_run: bool
     return _outcome("deleted", topic_arn)
 
 
-def _delete_log_group(*, session, group_arn: str, account_id: str, dry_run: bool) -> dict[str, object]:
+def _delete_log_group(
+    *, session, group_arn: str, account_id: str, dry_run: bool
+) -> dict[str, object]:
     """Delete a CloudWatch Logs log group owned by the account."""
     from botocore.exceptions import ClientError
 
@@ -312,12 +340,15 @@ def _delete_log_group(*, session, group_arn: str, account_id: str, dry_run: bool
 
 def _trusts_only_cloudtrail(document: dict[str, object]) -> bool:
     """Return whether every statement of a trust policy allows only CloudTrail."""
-    statements = document.get("Statement", [])
-    if isinstance(statements, dict):
-        statements = [statements]
-    if not statements:
+    raw_statements = document.get("Statement", [])
+    statements = (
+        [raw_statements] if isinstance(raw_statements, dict) else raw_statements
+    )
+    if not isinstance(statements, list) or not statements:
         return False
     for statement in statements:
+        if not isinstance(statement, dict):
+            return False
         principal = statement.get("Principal", {})
         services = principal.get("Service") if isinstance(principal, dict) else None
         services = [services] if isinstance(services, str) else services
@@ -326,7 +357,9 @@ def _trusts_only_cloudtrail(document: dict[str, object]) -> bool:
     return True
 
 
-def _delete_iam_role(*, session, role_arn: str, account_id: str, dry_run: bool) -> dict[str, object]:
+def _delete_iam_role(
+    *, session, role_arn: str, account_id: str, dry_run: bool
+) -> dict[str, object]:
     """Delete a CloudTrail-to-CloudWatch role, but only if it trusts just CloudTrail."""
     from botocore.exceptions import ClientError
 
@@ -342,11 +375,15 @@ def _delete_iam_role(*, session, role_arn: str, account_id: str, dry_run: bool) 
             return _outcome("already_gone", name)
         raise
     if not _trusts_only_cloudtrail(role.get("AssumeRolePolicyDocument", {})):
-        return _outcome("skipped", name, "role trust policy allows more than CloudTrail")
+        return _outcome(
+            "skipped", name, "role trust policy allows more than CloudTrail"
+        )
     if dry_run:
         return _outcome("planned", name)
 
-    for page in iam.get_paginator("list_attached_role_policies").paginate(RoleName=name):
+    for page in iam.get_paginator("list_attached_role_policies").paginate(
+        RoleName=name
+    ):
         for policy in page.get("AttachedPolicies", []):
             iam.detach_role_policy(RoleName=name, PolicyArn=policy["PolicyArn"])
     for page in iam.get_paginator("list_role_policies").paginate(RoleName=name):
@@ -385,10 +422,16 @@ def _cleanup_linked_resources(
     """
     from botocore.exceptions import ClientError
 
-    # (flag, result key, trail key holding the resource, deleter)
-    plan = (
+    # (flag, result key, trail key holding the resource, deleter, deleter argument)
+    plan: tuple[tuple[str, str, str, Callable[..., dict[str, object]], str], ...] = (
         ("delete_s3_bucket", "s3_bucket", "S3BucketName", _delete_s3_bucket, "bucket"),
-        ("delete_sns_topic", "sns_topic", "SnsTopicARN", _delete_sns_topic, "topic_arn"),
+        (
+            "delete_sns_topic",
+            "sns_topic",
+            "SnsTopicARN",
+            _delete_sns_topic,
+            "topic_arn",
+        ),
         (
             "delete_log_group",
             "log_group",
@@ -396,7 +439,13 @@ def _cleanup_linked_resources(
             _delete_log_group,
             "group_arn",
         ),
-        ("delete_iam_role", "iam_role", "CloudWatchLogsRoleArn", _delete_iam_role, "role_arn"),
+        (
+            "delete_iam_role",
+            "iam_role",
+            "CloudWatchLogsRoleArn",
+            _delete_iam_role,
+            "role_arn",
+        ),
         (
             "delete_kms_key",
             "kms_key",
@@ -411,24 +460,32 @@ def _cleanup_linked_resources(
         if not value:
             continue
         if not flags[flag]:
-            outcomes[result_key] = _outcome("left_in_place", str(value), f"{flag} not enabled")
+            outcomes[result_key] = _outcome(
+                "left_in_place", str(value), f"{flag} not enabled"
+            )
             continue
         used_by = blockers(trail_key, value)
         if used_by:
             outcomes[result_key] = _outcome(
-                "skipped", str(value), f"still used by trail(s): {', '.join(sorted(used_by))}"
+                "skipped",
+                str(value),
+                f"still used by trail(s): {', '.join(sorted(used_by))}",
             )
             continue
+        # Deleters name their resource argument differently, so call them by keyword.
+        deleter_kwargs: dict[str, Any] = {
+            argument: value,
+            "session": session,
+            "account_id": account_id,
+            "dry_run": dry_run,
+        }
         try:
-            outcomes[result_key] = deleter(
-                **{argument: value},
-                session=session,
-                account_id=account_id,
-                dry_run=dry_run,
-            )
+            outcomes[result_key] = deleter(**deleter_kwargs)
         except (ClientError, RuntimeError) as error:
             code = (
-                error.response["Error"]["Code"] if isinstance(error, ClientError) else str(error)
+                error.response["Error"]["Code"]
+                if isinstance(error, ClientError)
+                else str(error)
             )
             outcomes[result_key] = _outcome("failed", str(value), code)
             errors.append(f"{result_key} {value} (trail {trail['Name']}): {code}")
@@ -618,12 +675,15 @@ def run(
     found_names = {trail["Name"] for trail in candidates}
     not_matched = sorted(selected_names - found_names) if selected_names else []
 
-    linked_count = sum(
-        1
-        for entry in deleted
-        for outcome in entry.get("linked_resources", {}).values()
-        if outcome["action"] in ("planned", "deleted")
-    )
+    linked_count = 0
+    for entry in deleted:
+        linked = entry.get("linked_resources")
+        if isinstance(linked, dict):
+            linked_count += sum(
+                1
+                for outcome in linked.values()
+                if outcome["action"] in ("planned", "deleted")
+            )
     summary = (
         f"{len(deleted)} non-organization CloudTrail trail(s) and {linked_count} "
         f"linked resource(s) in account {execution_target_id} region {region}"
