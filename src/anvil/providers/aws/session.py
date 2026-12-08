@@ -377,23 +377,27 @@ class _AssumedRoleSession:
         self.region_name = region_name
         self._factory = factory
         self._credentials = credentials
-        self._thread_local = threading.local()
+        self._scoped_session: boto3.Session | None = None
+        self._scoped_session_lock = threading.RLock()
 
     def client(self, service_name: str, *args: object, **kwargs: object) -> object:
         """Build a client on the current worker with this account's credentials."""
 
-        scoped_session = getattr(self._thread_local, "scoped_session", None)
-        if scoped_session is not None:
-            return scoped_session.client(service_name, *args, **kwargs)
-        # Preserve Boto3's full positional and credential-override behavior
-        # on an account-scoped session, including defaults for explicit None.
-        if args or {
-            "aws_access_key_id",
-            "aws_secret_access_key",
-            "aws_session_token",
-            "aws_account_id",
-        }.intersection(kwargs):
-            return self._get_scoped_session().client(service_name, *args, **kwargs)
+        # Once a task accesses the full session API, all workers must use the
+        # same fallback so session customizations apply to later clients.
+        # The fallback also preserves Boto3's credential-override behavior.
+        if (
+            self._scoped_session is not None
+            or args
+            or {
+                "aws_access_key_id",
+                "aws_secret_access_key",
+                "aws_session_token",
+                "aws_account_id",
+            }.intersection(kwargs)
+        ):
+            with self._scoped_session_lock:
+                return self._get_scoped_session().client(service_name, *args, **kwargs)
 
         builder = self._factory._get_client_builder(region_name=self.region_name)
         return builder.client(
@@ -405,15 +409,14 @@ class _AssumedRoleSession:
         )
 
     def _get_scoped_session(self) -> boto3.Session:
-        """Provide the full Boto3 session API without exposing the builder."""
+        """Get the shared fallback while holding the scoped session lock."""
 
-        session = getattr(self._thread_local, "scoped_session", None)
-        if session is None:
-            session = self._factory.create_session_from_credentials(
+        if self._scoped_session is None:
+            self._scoped_session = self._factory.create_session_from_credentials(
                 credentials=self._credentials, region_name=self.region_name
             )
-            self._thread_local.scoped_session = session
-        return session
+        return self._scoped_session
 
     def __getattr__(self, name: str) -> object:
-        return getattr(self._get_scoped_session(), name)
+        with self._scoped_session_lock:
+            return getattr(self._get_scoped_session(), name)

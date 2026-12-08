@@ -333,6 +333,36 @@ def test_assumed_session_keeps_plugin_access_scoped_to_member_credentials():
         session.close()
 
 
+def test_assumed_session_preserves_event_hooks_across_workers() -> None:
+    factory = SessionFactory()
+    session = factory.create_assumed_role_client_session(
+        credentials=AssumedRoleCredentials(
+            "member-key", "member-secret", "member-token"
+        ),
+        region_name="us-east-1",
+    )
+    other_session = factory.create_assumed_role_client_session(
+        credentials=AssumedRoleCredentials("other-key", "other-secret", "other-token"),
+        region_name="us-east-1",
+    )
+    hook_calls: list[int] = []
+
+    def record_client_creation(**_kwargs: object) -> None:
+        hook_calls.append(threading.get_ident())
+
+    try:
+        session.events.register("creating-client-class.sts", record_client_creation)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker_id = worker.submit(threading.get_ident).result()
+            worker.submit(session.client, "sts").result()
+            worker.submit(other_session.client, "sts").result()
+
+        assert hook_calls == [worker_id]
+    finally:
+        session.close()
+        other_session.close()
+
+
 @pytest.mark.parametrize(
     "credentials",
     [("", "secret", "token"), ("key", "", "token"), ("key", "secret", "")],
