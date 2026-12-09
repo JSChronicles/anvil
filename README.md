@@ -139,7 +139,7 @@ Anvil writes run output beneath `/workspace/results`. The mounted directory must
 be writable by the image's non-root user (UID and GID `10001`). Supply cloud and
 service credentials at runtime through environment variables, workload identity,
 managed identity, or read-only credential mounts; never add credentials to an
-image. Provider profiles can be mounted at `/home/anvil/.anvil/config.toml` or
+image. Provider profiles can be mounted at `/home/anvil/.anvil/anvil.toml` or
 selected with `ANVIL_CONFIG`.
 
 Stable releases publish exact and minor tags plus `latest`. Starting with Anvil
@@ -207,10 +207,18 @@ provider.
 
 ### Provider profiles
 
-Anvil provider profiles are optional. Cloudflare, Datadog, GitHub, GitLab, and
-PagerDuty can load reusable settings from `~/.anvil/config.toml`; set
-`ANVIL_CONFIG` to use a different file. AWS, Azure, and GCP continue to use
-their provider-native credential configuration instead.
+Anvil provider profiles are optional for Cloudflare, Datadog, GitHub, GitLab,
+and PagerDuty. Anvil checks these sources in order and uses the first match.
+
+1. The path set by `ANVIL_CONFIG`.
+2. `./pyproject.toml` when it defines `[tool.anvil.providers]` or a subtable.
+3. `./anvil.toml` when it exists.
+4. `./.anvil/anvil.toml` when it exists.
+5. `~/.anvil/anvil.toml` when it exists.
+
+Project paths are relative to the current working directory. If you used the
+previous default `~/.anvil/config.toml`, rename it to `~/.anvil/anvil.toml`.
+AWS, Azure, and GCP use their provider-native credential configuration.
 
 When neither a named profile nor inline profile fields are configured, Anvil
 first applies `providers.<provider>.default` when that table exists. If it does
@@ -230,6 +238,9 @@ api_url = "https://api.github.com"
 token_env = "GITLAB_TOKEN"
 url = "https://gitlab.example.com"
 ```
+
+In `pyproject.toml`, use table names such as
+`[tool.anvil.providers.github.work]`.
 
 These fields identify environment variables or provider-native credential
 locations; they do not contain the credentials themselves. Set the referenced

@@ -16,18 +16,99 @@ def test_provider_profile_config_uses_anvil_config_environment_override(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     config_path = tmp_path / "profiles.toml"
+    config_path.write_text(
+        '[providers.github.work]\ntoken_env = "OVERRIDE_TOKEN"\n', encoding="utf-8"
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.anvil.providers.github.work]\ntoken_env = "PROJECT_TOKEN"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(ANVIL_CONFIG_ENV, str(config_path))
 
     assert ProviderProfileConfig().path == config_path
+    assert ProviderProfileConfig().load(provider_name="github") == {
+        "work": {"token_env": "OVERRIDE_TOKEN"}
+    }
 
 
 def test_provider_profile_config_defaults_to_anvil_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
     monkeypatch.delenv(ANVIL_CONFIG_ENV, raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
-    assert ProviderProfileConfig().path == tmp_path / ANVIL_CONFIG_PATH
+    assert ProviderProfileConfig().path == tmp_path / ".anvil" / "anvil.toml"
+
+
+def test_provider_profile_config_discovers_project_then_user_profiles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.delenv(ANVIL_CONFIG_ENV, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    root_config = project / "anvil.toml"
+    project_config = project / ANVIL_CONFIG_PATH
+    user_config = tmp_path / ANVIL_CONFIG_PATH
+    for path, token_env in (
+        (root_config, "ROOT_TOKEN"),
+        (project_config, "PROJECT_TOKEN"),
+        (user_config, "USER_TOKEN"),
+    ):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            f'[providers.github.work]\ntoken_env = "{token_env}"\n', encoding="utf-8"
+        )
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(
+        '[tool.anvil.providers.github.work]\ntoken_env = "PYPROJECT_TOKEN"\n',
+        encoding="utf-8",
+    )
+    config = ProviderProfileConfig()
+
+    assert config.path == pyproject
+    assert config.load(provider_name="github") == {
+        "work": {"token_env": "PYPROJECT_TOKEN"}
+    }
+
+    pyproject.write_text('[project]\nname = "example"\n', encoding="utf-8")
+    assert config.path == root_config
+    assert config.load(provider_name="github") == {"work": {"token_env": "ROOT_TOKEN"}}
+
+    root_config.unlink()
+    assert config.path == project_config
+    assert config.load(provider_name="github") == {
+        "work": {"token_env": "PROJECT_TOKEN"}
+    }
+
+    child = project / "child"
+    child.mkdir()
+    monkeypatch.chdir(child)
+    assert config.path == user_config
+    assert config.load(provider_name="github") == {"work": {"token_env": "USER_TOKEN"}}
+
+
+def test_provider_profile_config_ignores_legacy_default_filename(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.delenv(ANVIL_CONFIG_ENV, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    for directory in (project, tmp_path):
+        legacy_path = directory / ".anvil" / "config.toml"
+        legacy_path.parent.mkdir()
+        legacy_path.write_text(
+            '[providers.github.work]\ntoken_env = "OLD_TOKEN"\n', encoding="utf-8"
+        )
+
+    assert ProviderProfileConfig().load(provider_name="github") == {}
 
 
 def test_provider_profile_config_loads_only_requested_provider(
