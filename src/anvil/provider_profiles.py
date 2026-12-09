@@ -7,11 +7,12 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 
 ANVIL_CONFIG_ENV = "ANVIL_CONFIG"
-ANVIL_CONFIG_PATH = Path(".anvil") / "config.toml"
+ANVIL_CONFIG_FILENAME = "anvil.toml"
+ANVIL_CONFIG_PATH = Path(".anvil") / ANVIL_CONFIG_FILENAME
 
 
 class ProviderProfileConfig:
-    """Load provider profiles from Anvil's user configuration file."""
+    """Load provider profiles from an explicit, project, or user configuration."""
 
     def __init__(self, *, path: Path | None = None) -> None:
         self._path = path
@@ -20,12 +21,28 @@ class ProviderProfileConfig:
     def path(self) -> Path:
         """Return the configured Anvil profile file path."""
 
+        path, _ = self._select_source()
+        return path
+
+    def _select_source(self) -> tuple[Path, dict[str, object] | None]:
+        """Select a source and reuse the project settings read during discovery."""
+
         configured_path = os.environ.get(ANVIL_CONFIG_ENV)
         if configured_path:
-            return Path(configured_path).expanduser()
+            return Path(configured_path).expanduser(), None
         if self._path is not None:
-            return self._path.expanduser()
-        return Path.home() / ANVIL_CONFIG_PATH
+            return self._path.expanduser(), None
+
+        cwd = Path.cwd()
+        pyproject_path = cwd / "pyproject.toml"
+        project_config = _read_config(pyproject_path)
+        if "providers" in project_config:
+            return pyproject_path, project_config
+
+        for local_path in (cwd / ANVIL_CONFIG_FILENAME, cwd / ANVIL_CONFIG_PATH):
+            if local_path.exists():
+                return local_path, None
+        return Path.home() / ANVIL_CONFIG_PATH, None
 
     def load(
         self, *, provider_name: str, supported_options: Collection[str] | None = None
@@ -40,18 +57,9 @@ class ProviderProfileConfig:
             RuntimeError: If the file cannot be read or its schema is invalid.
         """
 
-        path = self.path
-        if not path.exists():
-            return {}
-
-        try:
-            config = tomllib.loads(path.read_text(encoding="utf-8"))
-        except tomllib.TOMLDecodeError as error:
-            raise RuntimeError(f"Anvil config '{path}' is invalid: {error}") from error
-        except OSError as error:
-            raise RuntimeError(
-                f"Anvil config '{path}' could not be read: {error}"
-            ) from error
+        path, config = self._select_source()
+        if config is None:
+            config = _read_config(path)
 
         raw_providers = config.get("providers", {})
         if not isinstance(raw_providers, dict):
@@ -90,6 +98,27 @@ class ProviderProfileConfig:
             profiles[profile_name] = profile
 
         return profiles
+
+
+def _read_config(path: Path) -> dict[str, object]:
+    """Read the Anvil settings from a standalone or project TOML file."""
+
+    try:
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (tomllib.TOMLDecodeError, UnicodeError) as error:
+        raise RuntimeError(f"Anvil config '{path}' is invalid: {error}") from error
+    except OSError as error:
+        raise RuntimeError(
+            f"Anvil config '{path}' could not be read: {error}"
+        ) from error
+
+    if path.name == "pyproject.toml":
+        tool = config.get("tool")
+        anvil = tool.get("anvil") if isinstance(tool, dict) else None
+        return anvil if isinstance(anvil, dict) else {}
+    return config
 
 
 class ProviderProfileResolver:
