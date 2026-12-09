@@ -31,6 +31,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+1password = [
+    { name = "onepassword-sdk" },
+]
 all = [
     { name = "azure-identity" },
     { name = "azure-keyvault-secrets" },
@@ -56,6 +59,7 @@ all = [
     { name = "google-cloud-monitoring" },
     { name = "google-cloud-resource-manager" },
     { name = "google-cloud-storage" },
+    { name = "onepassword-sdk" },
     { name = "pagerduty" },
     { name = "pyartifactory2" },
     { name = "pygithub" },
@@ -120,6 +124,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anvil", extras = ["1password"], marker = "extra == 'all'" },
     { name = "anvil", extras = ["aws"], marker = "extra == 'all'" },
     { name = "anvil", extras = ["azure"], marker = "extra == 'all'" },
     { name = "anvil", extras = ["cloudflare"], marker = "extra == 'all'" },
@@ -154,6 +159,7 @@ requires-dist = [
     { name = "google-cloud-resource-manager", marker = "extra == 'gcp'" },
     { name = "google-cloud-storage", marker = "extra == 'gcp'" },
     { name = "jsonschema", specifier = ">=4.26.0,<4.30.0" },
+    { name = "onepassword-sdk", marker = "extra == '1password'", specifier = ">=0.5.0,<0.6.0" },
     { name = "pagerduty", marker = "extra == 'pagerduty'", specifier = ">=7.0.0,<8.0.0" },
     { name = "pyartifactory2", marker = "extra == 'jfrog-artifactory'", specifier = ">=0.2.2,<0.3.0" },
     { name = "pygithub", marker = "extra == 'github'", specifier = ">=2.9.1,<3.0.0" },
@@ -161,7 +167,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0.3,<7.0.0" },
     { name = "rich", specifier = ">=15.0.0,<16.0.0" },
 ]
-provides-extras = ["all", "aws", "azure", "cloudflare", "datadog", "gcp", "github", "gitlab", "jfrog-artifactory", "pagerduty"]
+provides-extras = ["1password", "all", "aws", "azure", "cloudflare", "datadog", "gcp", "github", "gitlab", "jfrog-artifactory", "pagerduty"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1405,6 +1411,15 @@ sdist = { url = "https://files.pythonhosted.org/packages/33/17/2bb072de0b990303c
 wheels = [
     { url = "https://files.pythonhosted.org/packages/df/ef/3b8adde1b32a6f540758bff734d3442c621734c83708e5f02b0ba2f43b84/oauthlib-4.0.1-py3-none-any.whl", hash = "sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61", size = 161934, upload-time = "2026-10-31T09:52:56.206Z" },
 ]
+
+[[package]]
+name = "onepassword-sdk"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8c/71/55b441e391776ca2b9f13b6cfb7aa9bf3786ac5125a498b601efca41a2e5/onepassword_sdk-0.5.0.tar.gz", hash = "sha256:ab99aedc58fba422b4538859f9bffb19a0bb63901f615d7fa5be840860e4feb1", size = 48377647, upload-time = "2026-12-01T21:28:28.824Z" }
 
 [[package]]
 name = "opentelemetry-api"

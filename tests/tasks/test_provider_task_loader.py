@@ -258,6 +258,7 @@ def test_discover_tasks_includes_first_party_provider_list(monkeypatch):
     task_loader.discover_tasks()
 
     assert seen == [
+        "1password",
         "aws",
         "azure",
         "cloudflare",
@@ -290,6 +291,7 @@ def test_discover_tasks_scans_universal_sources_once(monkeypatch):
 
     assert package_sources.count("universal") == 1
     assert sorted(source for source in package_sources if source != "universal") == [
+        "1password",
         "aws",
         "azure",
         "cloudflare",
