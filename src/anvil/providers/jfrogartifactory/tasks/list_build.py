@@ -47,7 +47,7 @@ def run(
     """
     task_name = "list_build"
     require_provider(
-        task_name=task_name, provider=provider, expected="jfrog-artifactory"
+        task_name=task_name, provider=provider, expected="jfrogartifactory"
     )
     requested = metadata_string_array(
         task_name=task_name, metadata=metadata, key="builds"

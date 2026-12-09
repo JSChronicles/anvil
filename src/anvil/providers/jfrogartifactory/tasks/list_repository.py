@@ -41,7 +41,7 @@ def run(
             inaccessible, or the SDK request fails.
     """
     require_provider(
-        task_name="list_repository", provider=provider, expected="jfrog-artifactory"
+        task_name="list_repository", provider=provider, expected="jfrogartifactory"
     )
     try:
         repositories = (

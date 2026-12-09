@@ -13,7 +13,7 @@ class ArtifactoryProvider(GlobalTokenProvider):
     """Run Artifactory tasks once per configured service instance."""
 
     metadata = ProviderMetadata(
-        name="jfrog-artifactory",
+        name="jfrogartifactory",
         display_name="JFrog Artifactory",
         description="JFrog Artifactory repository provider",
         default_regions=("global",),

@@ -266,7 +266,7 @@ def test_discover_tasks_includes_first_party_provider_list(monkeypatch):
         "gcp",
         "github",
         "gitlab",
-        "jfrog-artifactory",
+        "jfrogartifactory",
         "pagerduty",
     ]
 
@@ -299,7 +299,7 @@ def test_discover_tasks_scans_universal_sources_once(monkeypatch):
         "gcp",
         "github",
         "gitlab",
-        "jfrog-artifactory",
+        "jfrogartifactory",
         "pagerduty",
     ]
 
