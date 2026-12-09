@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.43.0 (2026-12-09)
+
+### Chores
+
+- **skill**: Bump Anvil task builder to 0.15
+  ([#168](https://github.com/JSChronicles/anvil/pull/168),
+  [`5f4561b`](https://github.com/JSChronicles/anvil/commit/5f4561b6ece6b29f9da06bcab4fc0f5ea988a566))
+
+### Documentation
+
+- **skill**: Define provider modes and target filters
+  ([#168](https://github.com/JSChronicles/anvil/pull/168),
+  [`5f4561b`](https://github.com/JSChronicles/anvil/commit/5f4561b6ece6b29f9da06bcab4fc0f5ea988a566))
+
+### Features
+
+- **1password**: Add stock provider and vault inventory
+  ([#168](https://github.com/JSChronicles/anvil/pull/168),
+  [`5f4561b`](https://github.com/JSChronicles/anvil/commit/5f4561b6ece6b29f9da06bcab4fc0f5ea988a566))
+
+- **1password**: Add vault filters and item workflows
+  ([#168](https://github.com/JSChronicles/anvil/pull/168),
+  [`5f4561b`](https://github.com/JSChronicles/anvil/commit/5f4561b6ece6b29f9da06bcab4fc0f5ea988a566))
+
+- **jfrog-artifactory**: Add repository filters and inventory tasks
+  ([#168](https://github.com/JSChronicles/anvil/pull/168),
+  [`5f4561b`](https://github.com/JSChronicles/anvil/commit/5f4561b6ece6b29f9da06bcab4fc0f5ea988a566))
+
+- **jfrog-artifactory**: Add stock provider and repository inventory
+  ([#168](https://github.com/JSChronicles/anvil/pull/168),
+  [`5f4561b`](https://github.com/JSChronicles/anvil/commit/5f4561b6ece6b29f9da06bcab4fc0f5ea988a566))
+
+
 ## v0.42.0 (2026-12-09)
 
 ### Features
