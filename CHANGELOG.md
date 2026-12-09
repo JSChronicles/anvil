@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.44.0 (2026-12-09)
+
+### Bug Fixes
+
+- **jfrogartifactory**: Rename the Artifactory provider
+  ([#169](https://github.com/JSChronicles/anvil/pull/169),
+  [`86f826d`](https://github.com/JSChronicles/anvil/commit/86f826d221f26793a2d52325d578a953e2f9b554))
+
+### Breaking Changes
+
+- **jfrogartifactory**: Use jfrogartifactory instead of jfrog-artifactory in provider.name and
+  provider profile tables. The jfrog-artifactory installation extra is unchanged.
+
+
 ## v0.43.0 (2026-12-09)
 
 ### Chores
