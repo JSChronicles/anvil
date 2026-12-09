@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
 
 from anvil.actions import ActionRecorder
-from anvil.providers._global_token import ClientSession
+from anvil.providers._artifactory_session import ArtifactorySession
 from anvil.providers.tasks._task_helpers import require_provider
-
-if TYPE_CHECKING:
-    from pyartifactory import Artifactory
 
 __LOGGER__ = logging.getLogger(__name__)
 TASK_SCOPE = "target"
@@ -23,13 +19,13 @@ def run(
     execution_target_name: str,
     execution_target_type: str,
     region: str,
-    session: ClientSession[Artifactory],
+    session: ArtifactorySession,
     dry_run: bool,
     metadata: dict[str, object],
     dependency_data: dict[str, object],
     actions: ActionRecorder,
 ) -> dict[str, object]:
-    """List repositories visible to the configured Artifactory token.
+    """List visible repositories selected by the instance's include or exclude filter.
 
     Args:
         session: SDK session for the configured Artifactory instance.
@@ -41,17 +37,23 @@ def run(
         package type.
 
     Raises:
-        RuntimeError: If the provider is incorrect or the SDK request fails.
+        RuntimeError: If the provider is incorrect, a filter key is unknown or
+            inaccessible, or the SDK request fails.
     """
     require_provider(
         task_name="list_repository", provider=provider, expected="jfrog-artifactory"
     )
     try:
-        repositories = session.client.repositories.list()
+        repositories = (
+            [] if session.include == () else session.client.repositories.list()
+        )
     except Exception as error:
         raise RuntimeError(
             f"Artifactory repository listing failed ({type(error).__name__})"
         ) from None
+    selected_keys = session.select_repository_keys(
+        repository.key for repository in repositories
+    )
     summaries = [
         {
             "key": repository.key,
@@ -59,6 +61,7 @@ def run(
             "package_type": repository.package_type,
         }
         for repository in repositories
+        if repository.key in selected_keys
     ]
     __LOGGER__.info(
         f"Listed {len(summaries)} Artifactory repositories for {execution_target_name}"

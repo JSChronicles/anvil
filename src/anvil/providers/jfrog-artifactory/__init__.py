@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
-from anvil.providers._global_token import (
-    ClientSession,
-    GlobalTokenProvider,
-    TokenSettings,
-)
+from anvil.providers._artifactory_session import ArtifactorySession
+from anvil.providers._global_token import GlobalTokenProvider, TokenSettings
 from anvil.providers.base import ProviderMetadata
-
-if TYPE_CHECKING:
-    from pyartifactory import Artifactory
 
 
 class ArtifactoryProvider(GlobalTokenProvider):
@@ -27,6 +20,7 @@ class ArtifactoryProvider(GlobalTokenProvider):
         supported_task_scopes=frozenset({"region", "target"}),
     )
     mode = "instance"
+    allows_target_filters = True
     default_token_env = "JFROG_ACCESS_TOKEN"
     auth_success_message = (
         "Artifactory token is configured and the SDK client initialized. "
@@ -63,7 +57,7 @@ class ArtifactoryProvider(GlobalTokenProvider):
             authority = authority.rsplit(":", 1)[0]
         return urlunsplit(("https", authority, parsed.path.rstrip("/"), "", ""))
 
-    def _create_session(self, settings: TokenSettings) -> ClientSession[Artifactory]:
+    def _create_session(self, settings: TokenSettings) -> ArtifactorySession:
         try:
             from pyartifactory import Artifactory
         except ImportError:
@@ -78,7 +72,9 @@ class ArtifactoryProvider(GlobalTokenProvider):
         client = Artifactory(
             url=settings.endpoint, access_token=settings.token, timeout=30
         )
-        return ClientSession(client, client.close)
+        return ArtifactorySession(
+            client, include=settings.include, exclude=settings.exclude
+        )
 
 
 def create_provider_instance() -> ArtifactoryProvider:

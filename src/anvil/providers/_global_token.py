@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 from anvil.descriptors import TargetDescriptor
@@ -20,6 +20,7 @@ from anvil.providers.base import (
     ProviderPreparation,
     ProviderPreparationCache,
     ProviderRegion,
+    narrow_include,
     secret_fingerprint,
     validate_string_options,
 )
@@ -33,6 +34,8 @@ class TokenSettings:
     token_env: str
     token: str = field(repr=False)
     endpoint: str | None = None
+    include: tuple[str, ...] | None = None
+    exclude: tuple[str, ...] = ()
 
 
 class _Session(Protocol):
@@ -99,6 +102,7 @@ class GlobalTokenProvider(ABC):
     default_token_env: str
     auth_success_message: str
     profile_options: frozenset[str] = frozenset({"token_env"})
+    allows_target_filters: bool = False
 
     def __init__(self, *, profile_config: ProviderProfileConfig | None = None) -> None:
         self._profiles = ProviderProfileResolver(
@@ -114,19 +118,23 @@ class GlobalTokenProvider(ABC):
             )
         if target.regions is not None and target.regions != ["global"]:
             raise ValueError(f"{self.metadata.display_name} requires regions: [global]")
-        self._reject_filters(target.include, target.exclude)
+        self._validate_filters(target.include, target.exclude)
         validate_string_options(
             target=target, allowed_options=self.profile_options | {"profile"}
         )
         return self._profiles.resolve(target.provider_options)
 
-    def _reject_filters(
+    def _validate_filters(
         self, include: list[str] | None, exclude: list[str] | None
     ) -> None:
-        if include is not None or exclude is not None:
+        if not self.allows_target_filters and (
+            include is not None or exclude is not None
+        ):
             raise ValueError(
                 f"{self.metadata.display_name} does not support target filters"
             )
+        if include is not None and exclude is not None:
+            raise ValueError("include and exclude cannot both be set")
 
     def _endpoint(self, options: dict[str, object]) -> str | None:
         return None
@@ -166,10 +174,16 @@ class GlobalTokenProvider(ABC):
         include_override: list[str] | None,
         exclude_override: list[str] | None,
     ) -> tuple[list[str] | None, list[str] | None]:
-        """Validate that neither YAML nor CLI selects child targets."""
-        self.validate_target(target)
-        self._reject_filters(include_override, exclude_override)
-        return None, None
+        """Resolve instance filters, including CLI narrowing of explicit includes."""
+        if target.include is not None and exclude_override is not None:
+            raise ValueError(
+                f"{self.metadata.display_name} targets with configured include do not allow --exclude"
+            )
+        include = narrow_include(configured=target.include, override=include_override)
+        exclude = exclude_override if exclude_override is not None else target.exclude
+        effective = replace(target, include=include, exclude=exclude)
+        self.validate_target(effective)
+        return effective.include, effective.exclude
 
     def auth_cache_key(self, target: TargetDescriptor) -> object | None:
         """Identify duplicate authentication checks without retaining raw tokens."""
@@ -218,7 +232,7 @@ class GlobalTokenProvider(ABC):
         benchmark: dict[str, object] | None,
     ) -> ProviderPreparation:
         """Resolve settings and reserve the service or credential identity."""
-        self._reject_filters(include, exclude)
+        self._validate_filters(include, exclude)
         settings = self._settings(target)
         identity = settings.endpoint or secret_fingerprint(settings.token)
         return ProviderPreparation(
@@ -236,7 +250,7 @@ class GlobalTokenProvider(ABC):
     ) -> ProviderExecutionPlan:
         """Build the execution target for the configured service boundary."""
         self.validate_target(target)
-        self._reject_filters(include, exclude)
+        self._validate_filters(include, exclude)
         if regions != ["global"]:
             raise ValueError("Execution requires the single 'global' region")
         if preparation is None:
@@ -251,7 +265,11 @@ class GlobalTokenProvider(ABC):
                     type=self.mode,
                     provider=self.metadata.name,
                     regions=["global"],
-                    provider_data=preparation,
+                    provider_data=replace(
+                        preparation,
+                        include=None if include is None else tuple(include),
+                        exclude=tuple(exclude or ()),
+                    ),
                 )
             ]
         )

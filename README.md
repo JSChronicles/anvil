@@ -212,7 +212,18 @@ Install with `uv sync --extra jfrog-artifactory` from a source checkout or
 Artifactory access token with repository read access. Configure the HTTPS
 Artifactory service URL in `provider.options.url` and use mode `instance`.
 The `list_repository` task inventories repositories visible to the token.
+Set target-level `include` or `exclude` to a list of repository keys to
+filter that inventory. Anvil reports unknown or inaccessible keys as errors.
 See the [Artifactory example](examples/33-jfrog-artifactory-instance.yaml).
+
+| Task | Metadata filters |
+| --- | --- |
+| `list_artifact` | `repositories`, `path_prefix`, `max_results` |
+| `list_build` | `builds`, `max_results` |
+| `list_permission` | `repositories`, `permissions`, `max_results` |
+
+Repository metadata filters narrow the target's repository selection. Build
+inventory uses build names because Artifactory stores build-info separately.
 
 ### 1Password
 
