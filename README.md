@@ -220,7 +220,42 @@ Install with `uv sync --extra 1password` from a source checkout or
 `uv pip install "anvil[1password]"`. Set `OP_SERVICE_ACCOUNT_TOKEN` to a
 1Password service account token with read access to the vaults you want to
 inventory. Use mode `account` and run `list_vault` to collect vault IDs and
-titles. See the [1Password example](examples/34-1password-account.yaml).
+titles. Use those IDs in `list_item` to inventory active items in selected vaults. It records
+item IDs, titles, categories, states, tags, and timestamps while excluding
+item fields and secret values.
+
+```yaml
+tasks:
+  - name: list_item
+    metadata:
+      vaults: [YOUR_VAULT_ID]
+      categories: [Login]
+      tags: [production]
+```
+
+`list_item` also accepts `items` (exact item IDs) and `titles` (exact
+titles). Category matching is case-insensitive. Each item must match every
+supplied filter and have all requested tags.
+
+Put an `include` or `exclude` list of vault IDs on an `account` target to
+limit both `list_vault` and `list_item` to those vaults. With either filter,
+`list_item` uses the selected vaults automatically.
+
+Use `mode: vaults` to produce a separate Anvil execution result per vault.
+It accepts the same target filters and discovers all visible vaults when both
+are omitted.
+
+See the [account example](examples/34-1password-account.yaml) and the
+[vault selection example](examples/35-1password-vaults.yaml).
+
+`detect_stale_item` reports active items whose last modification exceeds
+`max_age_days` (90 by default). Use `vaults` in account mode and optional
+`categories` and `tags` to narrow the findings. The results are compatible
+with the `sarif_report` processor.
+
+`archive_item` requires one selected vault and explicit item IDs in
+`metadata.items`. To preview, set `dry_run: true` on the target or use
+`--dry-run`. Items already archived are reported without another write.
 
 ### Provider profiles
 

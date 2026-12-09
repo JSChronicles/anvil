@@ -61,7 +61,7 @@ class ClientSession[Client]:
             close()
 
 
-class _GlobalRuntime:
+class GlobalRuntime:
     """Own one global session and support cleanup in either engine path."""
 
     def __init__(self, create_session: Callable[[], _Session]) -> None:
@@ -165,7 +165,7 @@ class GlobalTokenProvider(ABC):
         target: TargetDescriptor,
         include_override: list[str] | None,
         exclude_override: list[str] | None,
-    ) -> tuple[None, None]:
+    ) -> tuple[list[str] | None, list[str] | None]:
         """Validate that neither YAML nor CLI selects child targets."""
         self.validate_target(target)
         self._reject_filters(include_override, exclude_override)
@@ -271,7 +271,7 @@ class GlobalTokenProvider(ABC):
             raise TypeError(
                 f"Invalid execution target for {self.metadata.display_name}"
             )
-        return _GlobalRuntime(lambda: self._create_session(settings))
+        return GlobalRuntime(lambda: self._create_session(settings))
 
     @abstractmethod
     def _create_session(self, settings: TokenSettings) -> _Session:
