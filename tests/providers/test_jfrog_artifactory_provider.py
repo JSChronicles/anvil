@@ -60,7 +60,7 @@ def test_list_repositories_through_stock_provider(
     monkeypatch.setenv("CUSTOM_JFROG_TOKEN", "test-token")
     target = TargetDescriptor(
         name="artifacts",
-        provider="jfrog-artifactory",
+        provider="jfrogartifactory",
         mode="instance",
         provider_options={
             "url": "https://EXAMPLE.jfrog.io:443/artifactory/",
@@ -111,7 +111,7 @@ def test_auth_requires_environment_token(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setitem(sys.modules, "pyartifactory", None)
     target = TargetDescriptor(
         name="artifacts",
-        provider="jfrog-artifactory",
+        provider="jfrogartifactory",
         mode="instance",
         provider_options={"url": "https://example.jfrog.io/artifactory"},
     )
@@ -190,7 +190,7 @@ def test_artifact_build_and_permission_filters(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("JFROG_ACCESS_TOKEN", "test-token")
     target = TargetDescriptor(
         name="inventory",
-        provider="jfrog-artifactory",
+        provider="jfrogartifactory",
         mode="instance",
         provider_options={"url": "https://example.jfrog.io/artifactory"},
         exclude=["snapshots"],

@@ -210,7 +210,8 @@ provider.
 Install with `uv sync --extra jfrog-artifactory` from a source checkout or
 `uv pip install "anvil[jfrog-artifactory]"`. Set `JFROG_ACCESS_TOKEN` to an
 Artifactory access token with repository read access. Configure the HTTPS
-Artifactory service URL in `provider.options.url` and use mode `instance`.
+Artifactory service URL in `provider.options.url` and use provider name
+`jfrogartifactory` with mode `instance`.
 The `list_repository` task inventories repositories visible to the token.
 Set target-level `include` or `exclude` to a list of repository keys to
 filter that inventory. Anvil reports unknown or inaccessible keys as errors.

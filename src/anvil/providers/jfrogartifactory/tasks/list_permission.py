@@ -100,7 +100,7 @@ def run(
     """
     task_name = "list_permission"
     require_provider(
-        task_name=task_name, provider=provider, expected="jfrog-artifactory"
+        task_name=task_name, provider=provider, expected="jfrogartifactory"
     )
     names = metadata_string_array(
         task_name=task_name, metadata=metadata, key="permissions"
