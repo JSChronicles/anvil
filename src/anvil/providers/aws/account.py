@@ -12,6 +12,7 @@ from boto3.session import Session
 from anvil.execution_context import ExecutionContext
 from anvil.providers.aws.session import (
     AssumedRoleCredentials,
+    CachedClientSession,
     SessionFactory,
     closing_aws_client,
 )
@@ -166,14 +167,17 @@ class Account:
                 f"not target account '{self.account_id}'"
             )
 
-    def _get_region_session(
+    def _build_region_session(
         self, *, region: str, assumed_credential_state: _AssumedCredentialState | None
-    ) -> boto3.Session:
+    ) -> CachedClientSession:
         """Build the execution session for one account-region pair."""
 
         if self.access_strategy is not AccountAccessStrategy.ASSUME_ROLE:
-            return self._session_factory.get_worker_session(
+            worker_session = self._session_factory.get_worker_session(
                 profile_name=self._base_session.profile_name, region_name=region
+            )
+            return self._session_factory.create_cached_client_session(
+                session=worker_session
             )
 
         if assumed_credential_state is None:
@@ -184,6 +188,6 @@ class Account:
         assumed_credentials = self._get_valid_assumed_role_credentials(
             assumed_credential_state
         )
-        return self._session_factory.create_session_from_credentials(
+        return self._session_factory.create_assumed_role_client_session(
             credentials=assumed_credentials, region_name=region
         )

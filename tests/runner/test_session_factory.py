@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from anvil.providers.aws import session as session_module
@@ -260,6 +263,115 @@ def test_create_session_from_credentials_passes_credentials_to_boto3(monkeypatch
         "aws_session_token": "token",
         "region_name": "us-west-2",
     }
+
+
+def test_assumed_clients_reuse_sdk_setup_without_reusing_account_credentials(
+    monkeypatch,
+):
+    factory = SessionFactory()
+    created_builders = []
+    create_session = session_module.boto3.Session
+
+    def create_builder(**kwargs):
+        created_builders.append((threading.get_ident(), kwargs))
+        return create_session(**kwargs)
+
+    monkeypatch.setattr(session_module.boto3, "Session", create_builder)
+    first = factory.create_assumed_role_client_session(
+        credentials=AssumedRoleCredentials("key-a", "secret-a", "token-a"),
+        region_name="us-east-1",
+    )
+    second = factory.create_assumed_role_client_session(
+        credentials=AssumedRoleCredentials("key-b", "secret-b", "token-b"),
+        region_name="us-east-1",
+    )
+
+    def signing_identity(client):
+        url = client.generate_presigned_url("describe_vpcs")
+        query = parse_qs(urlsplit(url).query)
+        return query["X-Amz-Credential"][0].split("/")[0], query[
+            "X-Amz-Security-Token"
+        ][0]
+
+    try:
+        first_client = first.client("ec2")
+        second_client = second.client("ec2")
+        assert first.client("ec2") is first_client
+        assert signing_identity(second_client) == ("key-b", "token-b")
+        assert signing_identity(first_client) == ("key-a", "token-a")
+        assert created_builders == [
+            (threading.get_ident(), {"region_name": "us-east-1"})
+        ]
+
+        with ThreadPoolExecutor(max_workers=1) as other_worker:
+            # A later graph task can miss the same coordinate's client cache
+            # on another worker. The new client must use that worker's builder.
+            other_client = other_worker.submit(
+                first.client, "ec2", config=Config(region_name="us-west-2")
+            ).result()
+        assert signing_identity(other_client) == ("key-a", "token-a")
+        assert other_client.meta.region_name == "us-west-2"
+        assert len(created_builders) == 2
+        assert created_builders[0][0] != created_builders[1][0]
+    finally:
+        first.close()
+        second.close()
+
+
+def test_assumed_session_keeps_plugin_access_scoped_to_member_credentials():
+    session = SessionFactory().create_assumed_role_client_session(
+        credentials=AssumedRoleCredentials(
+            "member-key", "member-secret", "member-token"
+        ),
+        region_name="us-east-1",
+    )
+    try:
+        assert session.region_name == "us-east-1"
+        get_credentials = getattr(session, "get_credentials")
+        assert get_credentials().get_frozen_credentials().token == "member-token"
+    finally:
+        session.close()
+
+
+def test_assumed_session_preserves_event_hooks_across_workers() -> None:
+    factory = SessionFactory()
+    session = factory.create_assumed_role_client_session(
+        credentials=AssumedRoleCredentials(
+            "member-key", "member-secret", "member-token"
+        ),
+        region_name="us-east-1",
+    )
+    other_session = factory.create_assumed_role_client_session(
+        credentials=AssumedRoleCredentials("other-key", "other-secret", "other-token"),
+        region_name="us-east-1",
+    )
+    hook_calls: list[int] = []
+
+    def record_client_creation(**_kwargs: object) -> None:
+        hook_calls.append(threading.get_ident())
+
+    try:
+        session.events.register("creating-client-class.sts", record_client_creation)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker_id = worker.submit(threading.get_ident).result()
+            worker.submit(session.client, "sts").result()
+            worker.submit(other_session.client, "sts").result()
+
+        assert hook_calls == [worker_id]
+    finally:
+        session.close()
+        other_session.close()
+
+
+@pytest.mark.parametrize(
+    "credentials",
+    [("", "secret", "token"), ("key", "", "token"), ("key", "secret", "")],
+)
+def test_assumed_session_rejects_incomplete_credentials(credentials):
+    with pytest.raises(ValueError, match="must include keys and a token"):
+        SessionFactory().create_assumed_role_client_session(
+            credentials=AssumedRoleCredentials(*credentials), region_name="us-east-1"
+        )
 
 
 def test_cached_client_session_reuses_matching_client_calls():
