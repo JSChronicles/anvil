@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.41.1 (2026-12-09)
+
+### Bug Fixes
+
+- **aws**: Preserve session hooks across workers
+  ([#166](https://github.com/JSChronicles/anvil/pull/166),
+  [`214b1c8`](https://github.com/JSChronicles/anvil/commit/214b1c882cbca113340e53be7490982ef140289b))
+
+### Performance Improvements
+
+- **aws**: Reuse warm sessions for assumed-role clients
+  ([#166](https://github.com/JSChronicles/anvil/pull/166),
+  [`214b1c8`](https://github.com/JSChronicles/anvil/commit/214b1c882cbca113340e53be7490982ef140289b))
+
+
 ## v0.41.0 (2026-12-03)
 
 ### Chores
