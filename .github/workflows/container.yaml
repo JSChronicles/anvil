@@ -205,7 +205,7 @@ jobs:
           docker run --rm --platform "$PLATFORM" "$IMAGE_REFERENCE" \
             validate --tasks --processors --providers --quiet
           docker run --rm --platform "$PLATFORM" --entrypoint python "$IMAGE_REFERENCE" \
-            -c "import azure.identity, boto3, cloudflare, datadog_api_client, google.auth, github, gitlab, pagerduty"
+            -c "import azure.identity, boto3, cloudflare, datadog_api_client, google.auth, github, gitlab, pagerduty, pyartifactory"
           docker run --rm --platform "$PLATFORM" --entrypoint python "$IMAGE_REFERENCE" \
             -c "import os; from pathlib import Path; assert os.geteuid() != 0; path = Path('/workspace/.write-test'); path.write_text('ok'); path.unlink()"
           docker run --rm --platform "$PLATFORM" \

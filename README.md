@@ -31,7 +31,7 @@
 
 ## Introduction
 
-Anvil is a declarative provider-aware execution engine for running Python tasks across cloud and service target fleets. Describe the work in YAML, keep task logic in plain Python modules, and let the engine handle authentication, target resolution, dependency ordering, bounded concurrency, and structured results. The current runtime supports AWS, Azure, Cloudflare, Datadog, GCP, GitHub, GitLab, and PagerDuty through the same provider-neutral contracts.
+Anvil is a declarative provider-aware execution engine for running Python tasks across cloud and service target fleets. Describe the work in YAML, keep task logic in plain Python modules, and let the engine handle authentication, target resolution, dependency ordering, bounded concurrency, and structured results. The current runtime supports AWS, Azure, Cloudflare, Datadog, GCP, GitHub, GitLab, JFrog Artifactory, and PagerDuty through the same provider-neutral contracts.
 
 For complete Anvil documentation, see the
 [Anvil documentation hub](https://opsfoundry.dev/anvil/).
@@ -205,10 +205,20 @@ provider.
 ------------------------------
 
 
+### JFrog Artifactory
+
+Install with `uv sync --extra jfrog-artifactory` from a source checkout or
+`uv pip install "anvil[jfrog-artifactory]"`. Set `JFROG_ACCESS_TOKEN` to an
+Artifactory access token with repository read access. Configure the HTTPS
+Artifactory service URL in `provider.options.url` and use mode `instance`.
+The `list_repository` task inventories repositories visible to the token.
+See the [Artifactory example](examples/33-jfrog-artifactory-instance.yaml).
+
 ### Provider profiles
 
 Anvil provider profiles are optional for Cloudflare, Datadog, GitHub, GitLab,
-and PagerDuty. Anvil checks these sources in order and uses the first match.
+JFrog Artifactory, and PagerDuty. Anvil checks these sources in order and uses
+the first match.
 
 1. The path set by `ANVIL_CONFIG`.
 2. `./pyproject.toml` when it defines `[tool.anvil.providers]` or a subtable.

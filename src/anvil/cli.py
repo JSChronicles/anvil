@@ -782,6 +782,7 @@ def _diagnostic_dependency_checks() -> list[DiagnosticCheck]:
         ("gcp", "google.auth", "google-auth", "gcp"),
         ("github", "github", "PyGithub", "github"),
         ("gitlab", "gitlab", "python-gitlab", "gitlab"),
+        ("jfrog-artifactory", "pyartifactory", "pyartifactory2", "jfrog-artifactory"),
         ("pagerduty", "pagerduty", "pagerduty", "pagerduty"),
     ]
 

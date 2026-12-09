@@ -1,0 +1,1 @@
+"""Stock JFrog Artifactory tasks."""

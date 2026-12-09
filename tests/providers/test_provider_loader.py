@@ -31,6 +31,7 @@ def test_list_providers_returns_aws_without_loading_provider(monkeypatch):
         ("gcp", "stock"),
         ("github", "stock"),
         ("gitlab", "stock"),
+        ("jfrog-artifactory", "stock"),
         ("pagerduty", "stock"),
     ]
 
