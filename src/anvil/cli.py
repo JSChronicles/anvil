@@ -775,6 +775,7 @@ def _module_available(module_name: str) -> bool:
 
 def _diagnostic_dependency_checks() -> list[DiagnosticCheck]:
     dependencies = [
+        ("1password", "onepassword.client", "onepassword-sdk", "1password"),
         ("aws", "boto3", "boto3", "aws"),
         ("azure", "azure.identity", "azure-identity", "azure"),
         ("cloudflare", "cloudflare", "cloudflare", "cloudflare"),
@@ -782,6 +783,7 @@ def _diagnostic_dependency_checks() -> list[DiagnosticCheck]:
         ("gcp", "google.auth", "google-auth", "gcp"),
         ("github", "github", "PyGithub", "github"),
         ("gitlab", "gitlab", "python-gitlab", "gitlab"),
+        ("jfrog-artifactory", "pyartifactory", "pyartifactory2", "jfrog-artifactory"),
         ("pagerduty", "pagerduty", "pagerduty", "pagerduty"),
     ]
 

@@ -31,7 +31,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+1password = [
+  "onepassword-sdk>=0.5.0,<0.6.0",
+]
 all = [
+  "anvil[1password]",
   "anvil[aws]",
   "anvil[azure]",
   "anvil[cloudflare]",
@@ -39,6 +43,7 @@ all = [
   "anvil[gcp]",
   "anvil[github]",
   "anvil[gitlab]",
+  "anvil[jfrog-artifactory]",
   "anvil[pagerduty]",
 ]
 aws = [
@@ -80,6 +85,9 @@ github = [
 ]
 gitlab = [
   "python-gitlab>=8.5.0,<9.0.0",
+]
+jfrog-artifactory = [
+  "pyartifactory2>=0.2.2,<0.3.0",
 ]
 pagerduty = [
   "pagerduty>=7.0.0,<8.0.0",
@@ -181,7 +189,9 @@ allowed-unresolved-imports = [
   "github",
   "gitlab",
   "google.**",
+  "onepassword.**",
   "pagerduty",
+  "pyartifactory.**",
   "matplotlib.**",
 ]
 

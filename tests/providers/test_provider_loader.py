@@ -24,6 +24,7 @@ def test_list_providers_returns_aws_without_loading_provider(monkeypatch):
     providers = provider_loader.list_providers()
 
     assert [(provider.name, str(provider.source)) for provider in providers] == [
+        ("1password", "stock"),
         ("aws", "stock"),
         ("azure", "stock"),
         ("cloudflare", "stock"),
@@ -31,6 +32,7 @@ def test_list_providers_returns_aws_without_loading_provider(monkeypatch):
         ("gcp", "stock"),
         ("github", "stock"),
         ("gitlab", "stock"),
+        ("jfrog-artifactory", "stock"),
         ("pagerduty", "stock"),
     ]
 

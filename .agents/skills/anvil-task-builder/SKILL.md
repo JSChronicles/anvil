@@ -3,7 +3,7 @@ name: anvil-task-builder
 description: Builds and maintains Anvil tasks, providers, workflows, schemas, runner behavior, SARIF-compatible detect_ tasks, and plugin templates. Use when creating or editing an Anvil task or provider, changing task scope or account execution, adding dry-run behavior or result handling, updating Anvil YAML or schemas, changing provider runtime/session lifecycle, or building provider plugins and templates.
 metadata:
   author: JSChronicles
-  version: "0.14"
+  version: "0.15"
 ---
 
 # Anvil Task Builder
@@ -24,9 +24,10 @@ validate through Anvil's discovery paths.
 8. Add or update YAML examples that reference the task when useful.
 9. Run `uv run anvil validate --tasks`.
 
-For provider work, first read `references/provider-runtime-lifecycle.md`, then
-validate the provider contract and its provider-specific test suite in addition
-to normal task validation.
+For provider work, first read `references/provider-runtime-lifecycle.md`. Define
+at least one required provider mode, choose its execution boundary, and specify
+`include` and `exclude` behavior for each mode. Validate the provider contract
+and provider-specific tests in addition to normal task validation.
 
 ## Core Rules
 

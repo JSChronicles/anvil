@@ -1,0 +1,16 @@
+schema_version: 2
+
+targets:
+  - name: example-artifactory
+    provider:
+      name: jfrog-artifactory
+      mode: instance
+      options:
+        url: https://example.jfrog.io/artifactory
+        token_env: JFROG_ACCESS_TOKEN
+    # Uncomment one filter and use repository keys from your instance.
+    # include: [libs-release-local]
+    # exclude: [libs-snapshot-local]
+    dry_run: true
+    tasks:
+      - name: list_repository
