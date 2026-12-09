@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.42.0 (2026-12-09)
+
+### Features
+
+- **config**: Discover local Anvil profile configuration
+  ([#167](https://github.com/JSChronicles/anvil/pull/167),
+  [`b5c8fb2`](https://github.com/JSChronicles/anvil/commit/b5c8fb24f8b229fc7e252996d2d87acd22adfe90))
+
+### Breaking Changes
+
+- **config**: Anvil now discovers profiles in the working directory before checking the home
+  directory. Rename the previous default ~/.anvil/config.toml to ~/.anvil/anvil.toml, or set
+  ANVIL_CONFIG to its path explicitly.
+
+
 ## v0.41.1 (2026-12-09)
 
 ### Bug Fixes
