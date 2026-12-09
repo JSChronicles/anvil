@@ -3,7 +3,7 @@ name: anvil-task-builder
 description: Builds and maintains Anvil tasks, providers, workflows, schemas, runner behavior, SARIF-compatible detect_ tasks, and plugin templates. Use when creating or editing an Anvil task or provider, changing task scope or account execution, adding dry-run behavior or result handling, updating Anvil YAML or schemas, changing provider runtime/session lifecycle, or building provider plugins and templates.
 metadata:
   author: JSChronicles
-  version: "0.14"
+  version: "0.15"
 ---
 
 # Anvil Task Builder
