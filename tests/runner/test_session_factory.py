@@ -299,9 +299,7 @@ def test_assumed_clients_reuse_sdk_setup_without_reusing_account_credentials(
         assert first.client("ec2") is first_client
         assert signing_identity(second_client) == ("key-b", "token-b")
         assert signing_identity(first_client) == ("key-a", "token-a")
-        assert created_builders == [
-            (threading.get_ident(), {"region_name": "us-east-1"})
-        ]
+        assert created_builders == [(threading.get_ident(), {})]
 
         with ThreadPoolExecutor(max_workers=1) as other_worker:
             # A later graph task can miss the same coordinate's client cache
@@ -331,6 +329,41 @@ def test_assumed_session_keeps_plugin_access_scoped_to_member_credentials():
         assert get_credentials().get_frozen_credentials().token == "member-token"
     finally:
         session.close()
+
+
+def test_assumed_clients_share_one_builder_across_regions(monkeypatch) -> None:
+    factory = SessionFactory()
+    created_builders = []
+    create_session = session_module.boto3.Session
+
+    def create_builder(**kwargs):
+        builder = create_session(**kwargs)
+        created_builders.append(builder)
+        return builder
+
+    monkeypatch.setattr(session_module.boto3, "Session", create_builder)
+    credentials = AssumedRoleCredentials("member-key", "member-secret", "member-token")
+
+    for region in ("us-east-1", "us-west-2", "eu-west-1"):
+        session = factory.create_assumed_role_client_session(
+            credentials=credentials, region_name=region
+        )
+        try:
+            assert session.client("sts").meta.region_name == region
+            assert session.client("sts", region_name=None).meta.region_name == region
+            config = Config(region_name="ap-southeast-2")
+            assert (
+                session.client("sts", config=config).meta.region_name
+                == "ap-southeast-2"
+            )
+            explicit_client = session.client(
+                "sts", region_name="eu-central-1", config=config
+            )
+            assert explicit_client.meta.region_name == "eu-central-1"
+        finally:
+            session.close()
+
+    assert len(created_builders) == 1
 
 
 def test_assumed_session_preserves_event_hooks_across_workers() -> None:
