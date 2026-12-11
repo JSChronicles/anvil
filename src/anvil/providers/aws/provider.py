@@ -118,8 +118,11 @@ class AwsExecutionRuntime:
     def build_session(self, *, region: str) -> CachedClientSession:
         """Build a cached AWS client session for one account-region pair."""
 
-        return self._account._build_region_session(
+        region_session = self._account._get_region_session(
             region=region, assumed_credential_state=self._assumed_credential_state
+        )
+        return self._account._session_factory.create_cached_client_session(
+            session=region_session
         )
 
     def record_region_outcome(

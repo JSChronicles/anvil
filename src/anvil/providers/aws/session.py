@@ -126,7 +126,7 @@ class CachedClientSession:
     across accounts or regions.
     """
 
-    def __init__(self, *, session: boto3.Session | _AssumedRoleSession) -> None:
+    def __init__(self, *, session: boto3.Session) -> None:
         self._session = session
         self._clients: dict[
             tuple[str, tuple[object, ...], tuple[tuple[str, object], ...]], object
@@ -175,7 +175,6 @@ class SessionFactory:
     Responsibilities:
     - create base sessions for org-level discovery and control-plane calls
     - cache worker sessions per thread and per (profile, region) pair
-    - reuse one client builder per thread for assumed-role clients
     - assume roles and return reusable temporary credentials
     - create region-scoped sessions from those credentials
     """
@@ -303,26 +302,6 @@ class SessionFactory:
 
         return CachedClientSession(session=session)
 
-    def create_assumed_role_client_session(
-        self, *, credentials: AssumedRoleCredentials, region_name: str
-    ) -> CachedClientSession:
-        """Scope task clients to one account's temporary credentials and region."""
-
-        return CachedClientSession(
-            session=_AssumedRoleSession(
-                factory=self, credentials=credentials, region_name=region_name
-            )
-        )
-
-    def _get_client_builder(self) -> boto3.Session:
-        """Share loaded service models across regions on this thread."""
-
-        builder = getattr(self._thread_local, "client_builder", None)
-        if builder is None:
-            builder = boto3.Session()
-            self._thread_local.client_builder = builder
-        return builder
-
     def _get_worker_session_cache(self) -> dict[tuple[str | None, str], boto3.Session]:
         """
         Return the per-thread worker session cache.
@@ -351,79 +330,3 @@ class SessionFactory:
             session_kwargs["profile_name"] = profile_name
 
         return session_kwargs
-
-
-class _AssumedRoleSession:
-    """Task-facing session with account-scoped credentials and lazy SDK setup."""
-
-    def __init__(
-        self,
-        *,
-        factory: SessionFactory,
-        credentials: AssumedRoleCredentials,
-        region_name: str,
-    ) -> None:
-        if not all(
-            isinstance(value, str) and value
-            for value in (
-                credentials.access_key_id,
-                credentials.secret_access_key,
-                credentials.session_token,
-            )
-        ):
-            raise ValueError("Assumed role credentials must include keys and a token")
-
-        self.region_name = region_name
-        self._factory = factory
-        self._credentials = credentials
-        self._scoped_session: boto3.Session | None = None
-        self._scoped_session_lock = threading.RLock()
-
-    def client(self, service_name: str, *args: object, **kwargs: object) -> object:
-        """Build a client on the current worker with this account's credentials."""
-
-        # Once a task accesses the full session API, all workers must use the
-        # same fallback so session customizations apply to later clients.
-        # The fallback also preserves Boto3's credential-override behavior.
-        if (
-            self._scoped_session is not None
-            or args
-            or {
-                "aws_access_key_id",
-                "aws_secret_access_key",
-                "aws_session_token",
-                "aws_account_id",
-            }.intersection(kwargs)
-        ):
-            with self._scoped_session_lock:
-                return self._get_scoped_session().client(service_name, *args, **kwargs)
-
-        # Boto3 gives the explicit region priority over Config.region_name.
-        # Supply the coordinate region only when neither override sets it.
-        if (
-            kwargs.get("region_name") is None
-            and getattr(kwargs.get("config"), "region_name", None) is None
-        ):
-            kwargs["region_name"] = self.region_name
-
-        builder = self._factory._get_client_builder()
-        return builder.client(
-            service_name,
-            aws_access_key_id=self._credentials.access_key_id,
-            aws_secret_access_key=self._credentials.secret_access_key,
-            aws_session_token=self._credentials.session_token,
-            **kwargs,
-        )
-
-    def _get_scoped_session(self) -> boto3.Session:
-        """Get the shared fallback while holding the scoped session lock."""
-
-        if self._scoped_session is None:
-            self._scoped_session = self._factory.create_session_from_credentials(
-                credentials=self._credentials, region_name=self.region_name
-            )
-        return self._scoped_session
-
-    def __getattr__(self, name: str) -> object:
-        with self._scoped_session_lock:
-            return getattr(self._get_scoped_session(), name)

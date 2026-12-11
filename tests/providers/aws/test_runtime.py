@@ -73,7 +73,7 @@ class RecordingSessionFactory:
         self.credential_expirations = credential_expirations or []
         self.worker_session_calls = []
         self.assume_role_calls = []
-        self.assumed_client_session_calls = []
+        self.create_session_from_credentials_calls = []
         self.cached_session_calls = []
         self.worker_sessions = []
 
@@ -97,11 +97,9 @@ class RecordingSessionFactory:
             expiration=expiration,
         )
 
-    def create_assumed_role_client_session(self, **kwargs):
-        self.assumed_client_session_calls.append(kwargs)
-        return CachedClientSession(
-            session=WorkerSession(region_name=kwargs["region_name"])
-        )
+    def create_session_from_credentials(self, **kwargs):
+        self.create_session_from_credentials_calls.append(kwargs)
+        return WorkerSession(region_name=kwargs["region_name"])
 
     def create_cached_client_session(self, **kwargs):
         self.cached_session_calls.append(kwargs)
@@ -227,7 +225,7 @@ def test_runtime_assumes_role_once_and_reuses_credentials_across_regions():
     )
     assert [
         call["credentials"].access_key_id
-        for call in session_factory.assumed_client_session_calls
+        for call in session_factory.create_session_from_credentials_calls
     ] == ["access-1", "access-1"]
 
 
@@ -272,7 +270,9 @@ def test_runtime_refreshes_expiring_assume_role_credentials_before_reuse():
 
     assert len(session_factory.assume_role_calls) == 2
     assert (
-        session_factory.assumed_client_session_calls[0]["credentials"].access_key_id
+        session_factory.create_session_from_credentials_calls[0][
+            "credentials"
+        ].access_key_id
         == "access-2"
     )
 
@@ -307,7 +307,7 @@ def test_runtime_parallel_regions_refresh_expiring_credentials_once():
     assert len(session_factory.assume_role_calls) == 2
     assert {
         call["credentials"].access_key_id
-        for call in session_factory.assumed_client_session_calls
+        for call in session_factory.create_session_from_credentials_calls
     } == {"access-2"}
 
 
@@ -340,7 +340,7 @@ def test_runtime_records_region_duration_for_adaptive_refresh_window():
 
     assert [
         call["credentials"].access_key_id
-        for call in session_factory.assumed_client_session_calls
+        for call in session_factory.create_session_from_credentials_calls
     ] == ["access-1", "access-2"]
 
 
@@ -360,7 +360,7 @@ def test_configured_runtime_assumes_role_for_its_own_concrete_account():
     assert [call["account_id"] for call in session_factory.assume_role_calls] == [
         "123456789012"
     ]
-    assert len(session_factory.assumed_client_session_calls) == 1
+    assert len(session_factory.cached_session_calls) == 1
 
 
 def test_configured_management_runtime_reuses_matching_base_credentials():
