@@ -435,6 +435,46 @@ def test_configured_callback_identity_matches_direct_profile_session_identity():
     ]
 
 
+@pytest.mark.parametrize("fail_first_region", [False, True])
+def test_fast_aws_execution_closes_clients_before_the_next_region(
+    fail_first_region: bool,
+) -> None:
+    """Release each region's clients even when a task fails."""
+
+    regions = ["us-east-1", "us-west-2"]
+    clients = []
+    previous_client_closed = []
+
+    def run(*, session, region, **kwargs):
+        if clients:
+            previous_client_closed.append(clients[-1].closed)
+        clients.append(session.client("sts"))
+        if fail_first_region and region == regions[0]:
+            raise RuntimeError("task failed")
+
+    result = _execute_provider_execution_target(
+        provider=AwsProvider(),
+        target=_target(),
+        execution_target=_execution_target(
+            session_factory=RecordingSessionFactory(),
+            access_strategy=AccountAccessStrategy.ASSUME_ROLE,
+            regions=regions,
+        ),
+        context=_context(
+            regions=regions,
+            tasks=[ResolvedTask(name="regional", run=run, depends_on=[])],
+        ),
+    )
+
+    assert len(clients) == 2
+    assert previous_client_closed == [True]
+    assert all(client.closed for client in clients)
+    assert [task.status for task in result.tasks] == [
+        ExecutionStatus.ERROR if fail_first_region else ExecutionStatus.SUCCESS,
+        ExecutionStatus.SUCCESS,
+    ]
+
+
 def test_aws_provider_execution_path_preserves_runtime_benchmark_data():
     session_factory = RecordingSessionFactory()
 
