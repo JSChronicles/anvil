@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.44.1 (2026-12-13)
+
+### Bug Fixes
+
+- **aws**: Bound warm session memory across regions
+  ([#170](https://github.com/JSChronicles/anvil/pull/170),
+  [`4d8455c`](https://github.com/JSChronicles/anvil/commit/4d8455cc95c44440f6ada61b96c1ff1af08df363))
+
+- **aws**: Close clients after fast region execution
+  ([#170](https://github.com/JSChronicles/anvil/pull/170),
+  [`4d8455c`](https://github.com/JSChronicles/anvil/commit/4d8455cc95c44440f6ada61b96c1ff1af08df363))
+
+### Performance Improvements
+
+- **aws**: Restore bounded warm session reuse
+  ([#170](https://github.com/JSChronicles/anvil/pull/170),
+  [`4d8455c`](https://github.com/JSChronicles/anvil/commit/4d8455cc95c44440f6ada61b96c1ff1af08df363))
+
+
 ## v0.44.0 (2026-12-09)
 
 ### Bug Fixes
