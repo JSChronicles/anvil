@@ -762,85 +762,92 @@ def _execute_provider_region(
     session = (
         _SESSION_NOT_CREATED if lazy_session else runtime.build_session(region=region)
     )
-    task_results: list[TaskResult] = []
-    region_task_results: dict[str, TaskResult] = dict(dependency_results or {})
-    activated_task_ids = (
-        {
-            task_id
-            for task_id, result in region_task_results.items()
-            if not result.status.is_skipped
-            or result.skip_reason == "dependency_unsuccessful"
-        }
-        if dependency_activated_task_ids is None
-        else set(dependency_activated_task_ids)
-    )
-    interrupted = initial_stop_reason == "cancelled_before_start"
-    stop_reason = initial_stop_reason
+    try:
+        task_results: list[TaskResult] = []
+        region_task_results: dict[str, TaskResult] = dict(dependency_results or {})
+        activated_task_ids = (
+            {
+                task_id
+                for task_id, result in region_task_results.items()
+                if not result.status.is_skipped
+                or result.skip_reason == "dependency_unsuccessful"
+            }
+            if dependency_activated_task_ids is None
+            else set(dependency_activated_task_ids)
+        )
+        interrupted = initial_stop_reason == "cancelled_before_start"
+        stop_reason = initial_stop_reason
 
-    for task in tasks if tasks is not None else context.tasks:
-        if stop_reason is None:
-            if context.cancel_event.is_set() or target_cancel_event.is_set():
-                interrupted = True
-                stop_reason = "cancelled_before_start"
-            elif context.fail_fast_event.is_set():
+        for task in tasks if tasks is not None else context.tasks:
+            if stop_reason is None:
+                if context.cancel_event.is_set() or target_cancel_event.is_set():
+                    interrupted = True
+                    stop_reason = "cancelled_before_start"
+                elif context.fail_fast_event.is_set():
+                    stop_reason = "fail_fast"
+
+            eligibility = _task_eligibility(
+                task=task,
+                task_results=region_task_results,
+                activated_task_ids=activated_task_ids,
+                stop_reason=stop_reason,
+            )
+            if not eligibility.should_run:
+                skipped_result = _skipped_task_result(
+                    task=task,
+                    region=region,
+                    skip_reason=eligibility.skip_reason or "dependency_unsuccessful",
+                )
+                region_task_results[task.id] = skipped_result
+                task_results.append(skipped_result)
+                if eligibility.chain_activated:
+                    activated_task_ids.add(task.id)
+                continue
+
+            activated_task_ids.add(task.id)
+            if session is _SESSION_NOT_CREATED:
+                session = runtime.build_session(region=region)
+            task_result = _invoke_task(
+                task=task,
+                execution_target=execution_target,
+                region=region,
+                session=session,
+                context=context,
+                dependency_results=region_task_results,
+            )
+            region_task_results[task.id] = task_result
+            task_results.append(task_result)
+            if (
+                context.fail_fast
+                and task_result.status.is_unsuccessful
+                and stop_reason is None
+            ):
                 stop_reason = "fail_fast"
 
-        eligibility = _task_eligibility(
-            task=task,
-            task_results=region_task_results,
-            activated_task_ids=activated_task_ids,
-            stop_reason=stop_reason,
-        )
-        if not eligibility.should_run:
-            skipped_result = _skipped_task_result(
-                task=task,
+        duration_seconds = time.perf_counter() - region_started
+        if session is not _SESSION_NOT_CREATED:
+            runtime.record_region_outcome(
                 region=region,
-                skip_reason=eligibility.skip_reason or "dependency_unsuccessful",
+                duration_seconds=duration_seconds,
+                failed=any(
+                    result.status.is_error for result in region_task_results.values()
+                ),
+                interrupted=interrupted,
             )
-            region_task_results[task.id] = skipped_result
-            task_results.append(skipped_result)
-            if eligibility.chain_activated:
-                activated_task_ids.add(task.id)
-            continue
-
-        activated_task_ids.add(task.id)
-        if session is _SESSION_NOT_CREATED:
-            session = runtime.build_session(region=region)
-        task_result = _invoke_task(
-            task=task,
-            execution_target=execution_target,
+        return _provider_region_outcome(
             region=region,
-            session=session,
-            context=context,
-            dependency_results=region_task_results,
-        )
-        region_task_results[task.id] = task_result
-        task_results.append(task_result)
-        if (
-            context.fail_fast
-            and task_result.status.is_unsuccessful
-            and stop_reason is None
-        ):
-            stop_reason = "fail_fast"
-
-    duration_seconds = time.perf_counter() - region_started
-    if session is not _SESSION_NOT_CREATED:
-        runtime.record_region_outcome(
-            region=region,
-            duration_seconds=duration_seconds,
-            failed=any(
-                result.status.is_error for result in region_task_results.values()
-            ),
+            task_results=task_results,
+            status_results=region_task_results.values(),
             interrupted=interrupted,
+            duration_seconds=duration_seconds,
+            activated_task_ids=frozenset(activated_task_ids),
         )
-    return _provider_region_outcome(
-        region=region,
-        task_results=task_results,
-        status_results=region_task_results.values(),
-        interrupted=interrupted,
-        duration_seconds=duration_seconds,
-        activated_task_ids=frozenset(activated_task_ids),
-    )
+    finally:
+        # Some runtimes reuse a session across target and region phases.
+        # Release it here only when the runtime opts into phase-level cleanup.
+        release_session = getattr(runtime, "release_session", None)
+        if session is not _SESSION_NOT_CREATED and callable(release_session):
+            release_session(session=session)
 
 
 def _execute_ordinary_tasks_fast(

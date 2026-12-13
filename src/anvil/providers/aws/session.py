@@ -175,6 +175,7 @@ class SessionFactory:
     Responsibilities:
     - create base sessions for org-level discovery and control-plane calls
     - cache worker sessions per thread and per (profile, region) pair
+    - reuse one client builder per thread for assumed-role clients
     - assume roles and return reusable temporary credentials
     - create region-scoped sessions from those credentials
     """
@@ -313,16 +314,14 @@ class SessionFactory:
             )
         )
 
-    def _get_client_builder(self, *, region_name: str) -> boto3.Session:
-        """Reuse SDK setup on this thread, independently of source profile sessions."""
+    def _get_client_builder(self) -> boto3.Session:
+        """Share loaded service models across regions on this thread."""
 
-        builders = getattr(self._thread_local, "client_builders", None)
-        if builders is None:
-            builders = {}
-            self._thread_local.client_builders = builders
-        if region_name not in builders:
-            builders[region_name] = boto3.Session(region_name=region_name)
-        return builders[region_name]
+        builder = getattr(self._thread_local, "client_builder", None)
+        if builder is None:
+            builder = boto3.Session()
+            self._thread_local.client_builder = builder
+        return builder
 
     def _get_worker_session_cache(self) -> dict[tuple[str | None, str], boto3.Session]:
         """
@@ -399,7 +398,15 @@ class _AssumedRoleSession:
             with self._scoped_session_lock:
                 return self._get_scoped_session().client(service_name, *args, **kwargs)
 
-        builder = self._factory._get_client_builder(region_name=self.region_name)
+        # Boto3 gives the explicit region priority over Config.region_name.
+        # Supply the coordinate region only when neither override sets it.
+        if (
+            kwargs.get("region_name") is None
+            and getattr(kwargs.get("config"), "region_name", None) is None
+        ):
+            kwargs["region_name"] = self.region_name
+
+        builder = self._factory._get_client_builder()
         return builder.client(
             service_name,
             aws_access_key_id=self._credentials.access_key_id,

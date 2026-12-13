@@ -122,6 +122,11 @@ class AwsExecutionRuntime:
             region=region, assumed_credential_state=self._assumed_credential_state
         )
 
+    def release_session(self, *, session: CachedClientSession) -> None:
+        """Close the clients owned by a completed fast-path session."""
+
+        session.close()
+
     def record_region_outcome(
         self, *, region: str, duration_seconds: float, failed: bool, interrupted: bool
     ) -> None:
