@@ -1,9 +1,9 @@
 ---
 name: anvil-task-builder
-description: Builds and maintains Anvil tasks, providers, workflows, schemas, runner behavior, SARIF-compatible detect_ tasks, and plugin templates. Use when creating or editing an Anvil task or provider, changing task scope or account execution, adding dry-run behavior or result handling, updating Anvil YAML or schemas, changing provider runtime/session lifecycle, or building provider plugins and templates.
+description: Builds and maintains Anvil tasks, providers, workflows, schemas, plugins, and SARIF-compatible detect_ tasks across the Python and Rust engines. Use for task scope, provider discovery or sessions, dry-run and results, native dispatch, executable task plugins, engine parity, and Anvil YAML or runner changes.
 metadata:
   author: JSChronicles
-  version: "0.15"
+  version: "0.16"
 ---
 
 # Anvil Task Builder
@@ -14,26 +14,27 @@ validate through Anvil's discovery paths.
 
 ## Workflow
 
-1. Decide whether the task is a stock task or plugin task.
-2. Determine the provider resource ownership boundary and choose the task scope.
-3. Create or edit the task module.
-4. Implement the Anvil `run()` contract.
-5. Add useful Google-style docstrings, especially on `run()`, so `anvil list --tasks <task_name> --detail` explains the task.
-6. Follow Anvil task conventions for dry-run behavior, logging, actions, and returned data.
-7. Apply normal Python and provider-specific implementation hygiene.
-8. Add or update YAML examples that reference the task when useful.
-9. Run `uv run anvil validate --tasks`.
+1. Identify the affected runtime paths. A task can be a Python module run by
+   either scheduler, a native Rust handler, or a standalone task executable.
+2. Choose scope from the provider's resource ownership boundary. Preserve the
+   task name, metadata, dependency inputs, dry-run behavior, actions, and returned
+   data when implementing an existing task for another runtime.
+3. Follow [the Python contract](references/runtime-contract.md) for Python
+   modules and [the Rust guide](references/rust-runtime.md) for native tasks,
+   executable plugins, and Rust dispatch or provider changes.
+4. Add or update a YAML example when it helps explain scope, metadata, or
+   dependencies. Keep the same YAML contract for equivalent implementations.
+5. Validate through the applicable discovery and execution paths. Use
+   `uv run anvil validate --tasks` for Python task discovery and the Rust
+   guide's CLI and parity checks for Rust execution.
 
 For provider work, first read `references/provider-runtime-lifecycle.md`. Define
 at least one required provider mode, choose its execution boundary, and specify
 `include` and `exclude` behavior for each mode. Validate the provider contract
 and provider-specific tests in addition to normal task validation.
 
-## Core Rules
+## Shared Rules
 
-- Universal stock task modules live under `src/anvil/providers/tasks/<task_name>.py`.
-- Provider-specific stock task modules live under `src/anvil/providers/<provider>/tasks/<task_name>.py`.
-- YAML task names must match task module filenames.
 - Name list and mutation tasks with a singular resource noun, such as
   `list_user`, `remove_user`, `list_dns_record`, or `remove_team_member`.
 - Let one singularly named task operate on one or more selected resources. Use a
@@ -49,18 +50,8 @@ and provider-specific tests in addition to normal task validation.
 - Treat renaming a discovered task or changing its metadata contract as a
   breaking change. Update YAML examples, documentation, and tests, and use a
   breaking Conventional Commit marker plus a `BREAKING CHANGE:` footer.
-- Extension task packages must use `anvil.providers.tasks` for universal tasks
-  or `anvil.providers.<provider>.tasks` for provider-specific tasks. Derive
-  `<provider>` from the provider's current `ProviderMetadata.name`; do not copy
-  a fixed provider allowlist into plugin guidance.
-- Extension processor packages use `anvil.processors`. Provider collection
-  packages use `anvil.provider_packages` and expose one immediate child package
-  per provider with `create_provider_instance()`. Do not use legacy generic
-  plugin or per-component entry points.
-- Every task module must define a callable keyword-only `run()` function.
-- Choose scope from the provider resource ownership boundary, not as a
-  performance setting. Omit `TASK_SCOPE` only when one invocation per resolved
-  target and location is correct; otherwise declare a provider-supported scope.
+- Use the registered task name in YAML. Apply scope at the provider resource
+  ownership boundary.
 - Use `target` for resources independently owned by each resolved execution
   target and `configured_target` only when work belongs to the original
   configured target or its shared control plane. Split a module that combines
@@ -68,33 +59,50 @@ and provider-specific tests in addition to normal task validation.
 - Treat scope as a safety decision for destructive tasks. An account-wide or
   provider-global mutation left at default region scope can execute repeatedly
   for the same target.
-- Every task `run()` function must have a useful Google-style docstring. Include a short summary plus `Args:`, `Returns:`, and `Raises:` sections when applicable; document required `metadata` keys explicitly.
-- The provided `session` is already scoped to the provider target and region.
 - Check `dry_run` before every mutating API call.
 - Prefix dry-run log and action messages with `(dry-run)` for planned work.
-- Use logger calls for task-specific progress and troubleshooting details.
-- Use `actions.record(...)` for concise audit-level planned or completed actions.
+- Use logs for task-specific troubleshooting and recorded actions for concise
+  audit-level planned or completed operations.
 - Return task-specific JSON-serializable data only.
 - Do not duplicate execution context already included by the engine unless the task needs a transformed value.
-- Keep task modules import-safe. Do not import optional provider SDKs or make
-  provider SDK calls at module scope. Import runtime SDK objects inside
-  `run()` or the helper that uses them; put type-only SDK imports behind
-  `TYPE_CHECKING` when postponed annotations are enabled.
-- Validate required `metadata` values before use and raise clear `RuntimeError` messages.
+- Validate required `metadata` values before provider operations and report
+  errors with enough context to identify the task and invalid field.
 - Prefer provider SDK pagination helpers for list and describe APIs that can paginate.
-- Treat provider sessions as coordinate-scoped resources. Do not retain a session
-  in both the engine cache and the provider runtime. Sessions that own SDK
-  clients, transports, connection pools, or credentials must expose idempotent
-  cleanup, and provider-owned caches must have a bounded lifetime or explicit
-  eviction.
+- Give provider sessions and clients a clear owner and bounded lifetime. Make
+  explicit cleanup idempotent when the runtime owns resources that require it.
+
+## Python Rules
+
+- Universal stock tasks live under `src/anvil/providers/tasks/<task_name>.py`.
+  Provider-specific stock tasks live under
+  `src/anvil/providers/<provider>/tasks/<task_name>.py`.
+- Define a callable keyword-only `run()`. Put operator-facing details and
+  required metadata in its Google-style docstring for `anvil list --tasks
+  <task_name> --detail`. Use the supplied target- and region-scoped session.
+- Omit `TASK_SCOPE` only when one invocation per resolved target and location
+  is correct. Otherwise declare a provider-supported scope.
+- Use `actions.record(...)` for audit actions. Raise a clear `RuntimeError`
+  for invalid task metadata.
+- Keep task modules import-safe. Import optional SDK objects inside the
+  function that uses them. Put type-only SDK imports behind `TYPE_CHECKING`
+  when postponed annotations are enabled.
+- Use the package entry-point groups in
+  [the Python contract](references/runtime-contract.md) for task extensions,
+  provider collections, and processors.
+- Keep one owner for each session. Follow
+  [the provider lifecycle](references/provider-runtime-lifecycle.md) for
+  coordinate caches and cleanup.
 
 ## Reference Loading
 
 Load only the reference files needed for the current task:
 
-- For stock task, plugin task, entry-point, and `run()` signature rules, read `references/runtime-contract.md`.
-- For creating or reviewing a provider runtime, session factory, client cache,
-  or provider plugin, read `references/provider-runtime-lifecycle.md`.
+- For Python stock and extension tasks, package entry points, and `run()`
+  signature rules, read `references/runtime-contract.md`.
+- For native Rust tasks, Rust provider paths, executable task plugins, engine
+  routing, and parity checks, read `references/rust-runtime.md`.
+- For provider modes, target filters, and Python runtime and session ownership,
+  read `references/provider-runtime-lifecycle.md`.
 - For choosing, changing, documenting, or reviewing task scope, read `references/task-scopes.md`.
 - For dry-run behavior, action recording, logging, and result shape, read `references/dry-run-and-actions.md`.
 - For task granularity, inventory task boundaries, performance, and region concurrency, read `references/task-granularity.md`.
@@ -106,12 +114,11 @@ Load only the reference files needed for the current task:
 
 ## Review Behavior
 
-When reviewing Anvil tasks or providers, prioritize incorrect scope or repeated global work,
-runtime contract violations, missing or weak `run()` docstrings for `--detail`,
-missing dry-run guards, unsafe provider mutation behavior, invalid metadata
-handling, unbounded provider session/client caches, duplicated session ownership,
-missing cleanup paths, missing task discovery wiring, and validation gaps. Verify scope
-against the API's ownership boundary even when the declared scope passes
-validation; Anvil cannot infer that semantic choice.
+When reviewing Anvil tasks or providers, prioritize scope, repeated global work,
+missing dry-run guards, invalid metadata handling, session ownership and cleanup,
+and drift in task results or actions. Check Python discovery and `--detail`
+where applicable. For Rust changes, check the selected backend and distinguish
+native execution from Python work scheduled by Rust. Verify scope against the
+provider API's ownership boundary even when declared scope passes validation.
 
 If no issues are found, say so directly and mention any commands that were not run.
