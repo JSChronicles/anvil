@@ -1,0 +1,84 @@
+schema_version: 2
+
+# Replace the sample account IDs and profiles with your AWS settings.
+# Each cleanup target starts in dry-run mode.
+targets:
+  - name: inactive-iam-user-inventory
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: security-audit
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+    dry_run: true
+    tasks:
+      - name: list_iam_user
+        metadata:
+          inactive_days: 60
+    post_run:
+      - processor: iam_users_report
+
+  - name: old-access-key-cleanup
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    include:
+      - '111122223333'
+    regions:
+      - us-east-1
+    dry_run: true
+    tasks:
+      - name: disable_old_access_key
+        metadata:
+          # Omit users to scan every IAM user in each selected account.
+          # users:
+          #   - example-service-user
+          min_age_days: 120
+          # Set delete to true to permanently delete eligible keys, including
+          # keys that are already inactive.
+          delete: false
+
+  - name: permission-set-cleanup
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+    dry_run: true
+    tasks:
+      - name: remove_unused_assigned_permission_set
+        metadata:
+          accounts:
+            - '111122223333'
+          identity_center_region: us-east-1
+          # For a live run, also set temporary_principal_id to the ID of a
+          # dedicated empty Identity Center group.
+          temporary_principal_type: GROUP
+
+  - name: default-vpc-cleanup
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+      - us-west-2
+    dry_run: true
+    tasks:
+      - name: remove_default_vpc
+        # Setting dry_run to false deletes eligible default VPCs.
+        # Optionally limit the scope by VPC ID or exact Name tag.
+        # metadata:
+        #   vpcs:
+        #     - vpc-0123456789abcdef0
+        #     - Example Default Network
