@@ -43,9 +43,10 @@ work.
 `depends_on`. Omit `path` for the complete producer `TaskResult`, use
 `path: result` for its returned value, or select nested mapping values such as
 `path: result.users`. Existing null values are valid; missing paths produce a
-consumer task error before its `run()` function is called.
+consumer task error before the task executes.
 
-Task scope is module-declared with `TASK_SCOPE`; do not put scope in YAML.
+Task scope comes from task discovery and dispatch. Use
+[the scope reference](task-scopes.md) for Python declarations and Rust wiring.
 
 For a complete configured-target fan-out/fan-in and recovery example, see
 `examples/33-aws-config-cleanup-workflow.yaml`.
@@ -112,7 +113,7 @@ remains.
 
 ## Validation
 
-After creating or editing a task, run:
+After creating or editing a Python task or its discovery wiring, run:
 
 ```powershell
 uv run anvil validate --tasks
@@ -125,6 +126,12 @@ If `uv run` cannot build or install the project in the current environment, and 
 ```powershell
 $env:PYTHONPATH='src'; python -m anvil.cli validate --tasks
 ```
+
+For a native Rust handler, executable plugin, or Rust dispatch change, build the
+workspace and exercise a relevant fixture through `anvil run --engine rust`.
+Verify the backend, task registration, invocation count, dry-run behavior, and
+affected result artifacts. Compare with Python when porting a task that already
+has a Python implementation. See [Rust verification](rust-runtime.md#verification).
 
 For YAML examples, also validate the config schema or run the relevant example tests. A lightweight schema validation pattern is:
 

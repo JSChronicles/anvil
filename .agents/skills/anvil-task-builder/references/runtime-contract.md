@@ -30,7 +30,7 @@ project-universal = "tasks.universal"
 project-provider = "tasks.provider_specific"
 ```
 
-Replace `<provider>` with the current provider name, such as `aws`,
+Replace `<provider>` with the provider's current `ProviderMetadata.name`, such as `aws`,
 `cloudflare`, `datadog`, `gitlab`, or `pagerduty`. This convention applies to
 every provider and avoids a stale hard-coded allowlist.
 

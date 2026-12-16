@@ -1,6 +1,6 @@
 ---
 name: anvil-task-builder
-description: Builds and maintains Anvil tasks, providers, workflows, schemas, plugins, and SARIF-compatible detect_ tasks across the Python and Rust engines. Use for task scope, provider discovery or sessions, dry-run and results, native dispatch, executable task plugins, engine parity, and Anvil YAML or runner changes.
+description: Builds and maintains Anvil tasks, providers, workflows, schemas, provider plugins and templates, and SARIF-compatible detect_ tasks across the Python and Rust engines. Use for stock and extension tasks, task scope, provider discovery or sessions, dry-run and results, native dispatch, executable task plugins, engine parity, and Anvil YAML or runner changes.
 metadata:
   author: JSChronicles
   version: "0.16"
@@ -14,17 +14,20 @@ validate through Anvil's discovery paths.
 
 ## Workflow
 
-1. Identify the affected runtime paths. A task can be a Python module run by
+1. Decide whether the task is a stock task or plugin task. Stock tasks ship
+   with Anvil. Python plugins use package entry points, and executable plugins
+   are registered with the Rust engine.
+2. Identify the affected runtime paths. A task can be a Python module run by
    either scheduler, a native Rust handler, or a standalone task executable.
-2. Choose scope from the provider's resource ownership boundary. Preserve the
+3. Choose scope from the provider's resource ownership boundary. Preserve the
    task name, metadata, dependency inputs, dry-run behavior, actions, and returned
    data when implementing an existing task for another runtime.
-3. Follow [the Python contract](references/runtime-contract.md) for Python
+4. Follow [the Python contract](references/runtime-contract.md) for Python
    modules and [the Rust guide](references/rust-runtime.md) for native tasks,
    executable plugins, and Rust dispatch or provider changes.
-4. Add or update a YAML example when it helps explain scope, metadata, or
+5. Add or update a YAML example when it helps explain scope, metadata, or
    dependencies. Keep the same YAML contract for equivalent implementations.
-5. Validate through the applicable discovery and execution paths. Use
+6. Validate through the applicable discovery and execution paths. Use
    `uv run anvil validate --tasks` for Python task discovery and the Rust
    guide's CLI and parity checks for Rust execution.
 
@@ -75,20 +78,23 @@ and provider-specific tests in addition to normal task validation.
 
 - Universal stock tasks live under `src/anvil/providers/tasks/<task_name>.py`.
   Provider-specific stock tasks live under
-  `src/anvil/providers/<provider>/tasks/<task_name>.py`.
+  `src/anvil/providers/<provider>/tasks/<task_name>.py`. Match the YAML task
+  name to the module filename without the `.py` extension.
 - Define a callable keyword-only `run()`. Put operator-facing details and
   required metadata in its Google-style docstring for `anvil list --tasks
-  <task_name> --detail`. Use the supplied target- and region-scoped session.
+  <task_name> --detail`. Include `Args:`, `Returns:`, and `Raises:` when
+  applicable. Use the supplied target- and region-scoped session.
 - Omit `TASK_SCOPE` only when one invocation per resolved target and location
   is correct. Otherwise declare a provider-supported scope.
 - Use `actions.record(...)` for audit actions. Raise a clear `RuntimeError`
   for invalid task metadata.
-- Keep task modules import-safe. Import optional SDK objects inside the
-  function that uses them. Put type-only SDK imports behind `TYPE_CHECKING`
-  when postponed annotations are enabled.
+- Keep task modules import-safe. Make provider SDK calls during execution.
+  Import optional SDK objects inside the function that uses them. Put type-only
+  SDK imports behind `TYPE_CHECKING` when postponed annotations are enabled.
 - Use the package entry-point groups in
   [the Python contract](references/runtime-contract.md) for task extensions,
-  provider collections, and processors.
+  provider collections, and processors. Derive the provider-specific task
+  group from the provider's `ProviderMetadata.name`.
 - Keep one owner for each session. Follow
   [the provider lifecycle](references/provider-runtime-lifecycle.md) for
   coordinate caches and cleanup.
@@ -114,11 +120,12 @@ Load only the reference files needed for the current task:
 
 ## Review Behavior
 
-When reviewing Anvil tasks or providers, prioritize scope, repeated global work,
-missing dry-run guards, invalid metadata handling, session ownership and cleanup,
-and drift in task results or actions. Check Python discovery and `--detail`
-where applicable. For Rust changes, check the selected backend and distinguish
-native execution from Python work scheduled by Rust. Verify scope against the
-provider API's ownership boundary even when declared scope passes validation.
+When reviewing Anvil tasks or providers, prioritize runtime contract violations,
+incorrect scope or repeated global work, missing dry-run guards, invalid metadata,
+session ownership and cleanup, and drift in results or actions. Check task
+discovery or registration and coverage for the affected behavior. Check Python
+`--detail` documentation where applicable. For Rust changes, verify the selected
+backend and which tasks execute natively. Verify scope against the provider API's
+ownership boundary even when the declared scope passes validation.
 
 If no issues are found, say so directly and mention any commands that were not run.

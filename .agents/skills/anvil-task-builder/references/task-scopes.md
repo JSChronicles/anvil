@@ -3,9 +3,9 @@
 Use this reference whenever a task is created, changes the provider resources
 it touches, changes scope, or is reviewed for duplicate execution.
 
-Task scope defines invocation count and result ownership. It is a correctness
-and safety contract, not a concurrency or performance knob. Declare it in the
-Python module; task YAML does not select scope.
+Task scope defines invocation count and result ownership. Choose it from the
+provider API's resource boundary. Configure scope through task discovery and
+dispatch. Task YAML uses the task name and invocation ID.
 
 ## Decision Sequence
 
@@ -14,10 +14,10 @@ Ask these questions in order:
 1. Can the resource state, API result, or action differ by resolved provider
    location? Use the default `region` scope.
 2. Is the resource global to a target but independently owned by every resolved
-   execution target? Use `TASK_SCOPE = "target"`.
+   execution target? Use `target` scope.
 3. Does the work belong to the original configured target or a shared AWS
    owner/control plane instead of every execution target discovered beneath it?
-   Use `TASK_SCOPE = "configured_target"`.
+   Use `configured_target` scope.
 4. Does one module touch resources with different answers? Split it into tasks
    with one ownership boundary each.
 
@@ -33,7 +33,18 @@ helpers, or task granularity instead.
 | `target` | Once per resolved execution target | AWS IAM users and policies, Azure resource groups |
 | `configured_target` | Once for the original configured YAML target | AWS Organizations and IAM Identity Center control-plane work |
 
-No `TASK_SCOPE` declaration means `region`.
+## Scope Declaration And Dispatch
+
+- Python tasks default to `region`. Declare `TASK_SCOPE = "target"` or
+  `TASK_SCOPE = "configured_target"` on the module for a broader scope.
+- The prepared Rust scheduler uses the scope resolved from the discovered
+  Python task, including when it dispatches a native implementation. Keep that
+  declaration correct when porting the task.
+- The native AWS workflow defaults to `region`. The Python launcher passes
+  discovered Python task scopes to the engine, and the Rust executable also
+  accepts explicit task scopes for direct invocation. Check both launch and
+  dispatch wiring before implementing a native or executable task that needs
+  broader scope. See [Rust runtime guidance](rust-runtime.md).
 
 A target-scoped task still receives `region` and a session using the target's
 first resolved concrete location. This does not make the provider resource
@@ -85,8 +96,13 @@ project contract requires it.
 - Confirm the provider advertises the declared scope.
 - Test destructive tasks cannot repeat against the same global resource.
 - Test dependency mapping when connected tasks use different scopes.
-- Document scope assumptions and `region` behavior in `run()`.
-- Run `uv run anvil validate --tasks` and focused task or runner tests.
+- Document scope assumptions and `region` behavior in the Python `run()`
+  docstring or the native task's operator-facing documentation.
+- Run `uv run anvil validate --tasks` for Python discovery and focused Python
+  task or runner tests for execution behavior.
+- For Rust dispatch, exercise the normal CLI with `--engine rust` and compare
+  invocation counts, scope, and dependencies with the Python baseline where
+  available.
 
 Validation can reject unknown or provider-incompatible declarations. It cannot
 infer whether the API itself is regional, target-global, or owned by a shared
