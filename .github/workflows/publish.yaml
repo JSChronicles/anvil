@@ -15,9 +15,16 @@ on:
         required: true
         type: string
 
-
 jobs:
+  build-wheels:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wheels.yaml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
+
   pypi-publish:
+    needs: build-wheels
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -25,37 +32,15 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.tag || github.ref }}
-
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.0
 
-      - name: Build
-        run: uv build
-
-      - name: Smoke test wheel
-        shell: bash
-        run: |
-          shopt -s nullglob
-          wheels=(dist/*.whl)
-          if (( ${#wheels[@]} != 1 )); then
-            echo "::error::expected exactly one wheel in dist, found ${#wheels[@]}"
-            exit 1
-          fi
-
-          uv run --isolated --no-project --python 3.14 --with "${wheels[0]}" \
-            anvil --version
-          uv run --isolated --no-project --python 3.14 --with "${wheels[0]}" \
-            anvil validate --quiet
-          uv run --isolated --no-project --python 3.14 --with "${wheels[0]}[aws]" \
-            anvil validate --quiet --config-file yaml/noop.yaml
-
-      # - name: Smoke test (source distribution)
-      #   run: uv run --isolated --no-project --with dist/*.tar.gz tests/smoke_test.py
+      - name: Download tested distributions
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: anvil-wheel-*
+          path: dist
+          merge-multiple: true
 
       - name: Publish
         run: uv publish
