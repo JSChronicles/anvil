@@ -1,0 +1,402 @@
+"""Compare published CLI artifacts with the Python engine as the baseline."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import yaml
+
+from anvil import _rust_cloud, _rust_engine, _rust_provider, cli, runner
+from anvil._rust_engine import _find_executable
+from anvil.providers.azure.provider import AzureSessionFactory
+from anvil.providers.cloudflare.session import CloudflareSessionFactory
+from anvil.providers.datadog.session import DatadogSessionFactory
+from test_aws_workflow import ACCOUNT, AwsResponses, aws_environment  # noqa: F401
+from test_prepared_providers import clouds  # noqa: F401
+
+
+def _invoke(monkeypatch: pytest.MonkeyPatch, *arguments: str) -> int:
+    """Invoke the normal CLI entry point."""
+    monkeypatch.setattr("sys.argv", ["anvil", *arguments])
+    with pytest.raises(SystemExit) as captured:
+        cli.main()
+    return captured.value.code
+
+
+def _normalize(value: object) -> object:
+    """Remove engine provenance, run timings, and backend diagnostics."""
+    varying = {
+        "engine",
+        "benchmark",
+        "generated_at",
+        "started_at",
+        "ended_at",
+        "duration_seconds",
+    }
+    if isinstance(value, dict):
+        return {
+            key: _normalize(item) for key, item in value.items() if key not in varying
+        }
+    if isinstance(value, list):
+        return [_normalize(item) for item in value]
+    return value
+
+
+def _latest_run(parent: Path, previous: set[Path]) -> Path:
+    """Locate the new run and track all previously seen directories."""
+    current = set(parent.iterdir())
+    (run,) = current - previous
+    previous.update(current)
+    return run
+
+
+def _read_artifacts(
+    run: Path, *, engine: str, has_target: bool = True, has_report: bool = True
+) -> object:
+    """Check the artifact layout and return comparable contents."""
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert summary.get("engine") == ("rust" if engine == "rust" else None)
+    assert "result_write" in summary["benchmark"]
+    targets = {
+        target.name: json.loads(target.read_text(encoding="utf-8"))
+        for target in (run / "targets").glob("*.json")
+    }
+    assert set(targets) == ({"fixture.json"} if has_target else set())
+    assert all(target["dry_run"] is True for target in targets.values())
+    results = [
+        json.loads(line)
+        for line in (run / "results.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert bool(results) is has_target
+    assert all(row.get("engine") == summary.get("engine") for row in results)
+    report = run / "reports/html-report.html"
+    assert report.is_file() is has_report
+    report_data = None
+    if has_report:
+        embedded = re.search(
+            r'<script id="report-data" type="application/json">(.*?)</script>',
+            report.read_text(encoding="utf-8"),
+            re.DOTALL,
+        )
+        assert embedded is not None
+        report_data = json.loads(embedded[1])
+        assert report_data["summary"]["state"] == summary["state"]
+        assert len(report_data["records"]) == len(results)
+    return _normalize(
+        {
+            "summary": summary,
+            "targets": targets,
+            "results": results,
+            "report": report_data,
+        }
+    )
+
+
+def _configure_provider(
+    provider: str,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> dict[str, object]:
+    """Install local provider fixtures and return the YAML target settings."""
+    if provider == "aws":
+        environment = request.getfixturevalue("aws_environment")
+        for name in list(os.environ):
+            if name.upper().startswith("AWS_"):
+                monkeypatch.delenv(name)
+        for name in environment:
+            if name.startswith("AWS_") or name == "NO_PROXY":
+                monkeypatch.setenv(name, environment[name])
+        return {
+            "provider": {
+                "name": "aws",
+                "mode": "organization",
+                "options": {"profile": "fixture"},
+            },
+            "include": [ACCOUNT],
+            "regions": ["us-east-1"],
+        }
+    if provider == "datadog":
+        monkeypatch.setenv("DD_PARITY_API_KEY", "fixture-api-key")
+        monkeypatch.setenv("DD_PARITY_APP_KEY", "fixture-app-key")
+        monkeypatch.setattr(_rust_cloud, "_operation", lambda **kwargs: None)
+        monkeypatch.setattr(
+            DatadogSessionFactory,
+            "validate_auth",
+            lambda self, *, settings: (
+                self.resolve_auth_settings(settings=settings).source
+            ),
+        )
+        monkeypatch.setattr(
+            DatadogSessionFactory,
+            "create_session",
+            lambda *args, **kwargs: SimpleNamespace(close=lambda: None),
+        )
+        return {
+            "provider": {
+                "name": "datadog",
+                "mode": "organization",
+                "options": {
+                    "api_key_env": "DD_PARITY_API_KEY",
+                    "app_key_env": "DD_PARITY_APP_KEY",
+                    "site": "datadoghq.com",
+                },
+            }
+        }
+    request.getfixturevalue("clouds")
+    if provider == "azure":
+        return {
+            "provider": {"name": "azure", "mode": "subscriptions"},
+            "include": ["sub-a"],
+            "regions": ["eastus"],
+        }
+    credentials = tmp_path / "fixture-adc.json"
+    credentials.write_text(
+        json.dumps(
+            {
+                "type": "authorized_user",
+                "client_id": "fixture",
+                "client_secret": "fixture",
+                "refresh_token": "fixture",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        runner, "_load_rust_provider", lambda name: _rust_cloud.RustGcpProvider()
+    )
+    return {
+        "provider": {
+            "name": "gcp",
+            "mode": "projects",
+            "options": {"credentials_path": str(credentials)},
+        },
+        "include": ["project-a"],
+        "regions": ["us-central1"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("provider", "failure"),
+    [
+        (provider, failure)
+        for provider in ("aws", "azure", "datadog", "gcp")
+        for failure in ("none", "task", "auth")
+        if (provider, failure) != ("gcp", "auth")
+    ],
+)
+def test_cli_artifacts_match_python(
+    provider: str,
+    failure: str,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Compare the artifact tree, parsed records, and failed-task rerun."""
+    try:
+        _find_executable()
+    except FileNotFoundError:
+        pytest.skip("build the Rust workflow executable first")
+    monkeypatch.chdir(tmp_path)
+    settings = _configure_provider(provider, request, monkeypatch, tmp_path)
+    task = {"id": "check", "name": "noop_fail" if failure == "task" else "noop"}
+    if provider == "aws" and failure == "none":
+        task["name"] = "count_vpc"
+    if provider == "datadog" and failure == "none":
+        task = {
+            "id": "check",
+            "name": "disable_user",
+            "metadata": {"users": ["fixture-user"]},
+        }
+    if failure == "auth":
+        if provider == "aws":
+            monkeypatch.setattr(AwsResponses, "deny_base_identity", True)
+        elif provider == "datadog":
+            monkeypatch.delenv("DD_PARITY_API_KEY")
+        else:
+
+            def deny_azure_auth(*args, **kwargs) -> None:
+                raise RuntimeError("Azure fixture credentials denied")
+
+            monkeypatch.setattr(AzureSessionFactory, "validate_auth", deny_azure_auth)
+    document = {
+        "schema_version": 2,
+        "targets": [
+            {
+                "name": "fixture",
+                **settings,
+                "tasks": [
+                    task,
+                    {"id": "followup", "name": "noop", "depends_on": ["check"]},
+                ],
+                "post_run": [{"processor": "html_report", "run_on_failure": True}],
+            }
+        ],
+    }
+    config = tmp_path / "workflow.yaml"
+    parent = tmp_path / "results/workflow"
+    previous: set[Path] = set()
+    artifacts = {}
+    for engine in ("python", "rust"):
+        config.write_text(yaml.safe_dump(document), encoding="utf-8")
+        assert _invoke(
+            monkeypatch,
+            "run",
+            "--config-file",
+            str(config),
+            "--engine",
+            engine,
+            "--dry-run",
+            "--benchmark",
+            "--progress",
+            "bar" if failure == "none" else "off",
+        ) == int(failure != "none")
+        run = _latest_run(parent, previous)
+        records = _read_artifacts(
+            run,
+            engine=engine,
+            has_target=failure != "auth",
+            has_report=failure != "auth",
+        )
+        capsys.readouterr()
+        results_file = str(run / "results.jsonl")
+        assert (
+            _invoke(monkeypatch, "results", "--results-file", results_file, "--jsonl")
+            == 0
+        )
+        query = _normalize(
+            [json.loads(row) for row in capsys.readouterr().out.splitlines()]
+        )
+        rerun = None
+        if failure == "task":
+            fixed = yaml.safe_load(config.read_text(encoding="utf-8"))
+            fixed["targets"][0]["tasks"][0]["name"] = "noop"
+            config.write_text(yaml.safe_dump(fixed), encoding="utf-8")
+            assert (
+                _invoke(
+                    monkeypatch,
+                    "results",
+                    "--results-file",
+                    results_file,
+                    "--rerun",
+                    "--benchmark",
+                )
+                == 0
+            )
+            rerun = _read_artifacts(
+                _latest_run(parent, previous), engine=engine, has_report=False
+            )
+        artifacts[engine] = (records, query, rerun)
+    assert artifacts["rust"] == artifacts["python"]
+
+
+def test_mixed_aws_azure_and_cloudflare_run_and_rerun(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Share one run and keep each failed target's scheduler when rerunning."""
+    monkeypatch.chdir(tmp_path)
+    aws = _configure_provider("aws", request, monkeypatch, tmp_path)
+    azure = _configure_provider("azure", request, monkeypatch, tmp_path)
+    native_aws = Mock(wraps=_rust_engine.run_rust_aws_target)
+    prepared_rust = Mock(wraps=_rust_provider.execute_prepared_provider)
+    monkeypatch.setattr(_rust_engine, "run_rust_aws_target", native_aws)
+    monkeypatch.setattr(_rust_provider, "execute_prepared_provider", prepared_rust)
+    monkeypatch.setattr(AwsResponses, "fail_region", "us-east-1")
+    monkeypatch.setenv("CF_MIXED_TEST_TOKEN", "fixture-token")
+    monkeypatch.setattr(
+        CloudflareSessionFactory, "validate_client", lambda *_, **__: None
+    )
+    monkeypatch.setattr(
+        CloudflareSessionFactory,
+        "create_session",
+        lambda *_, **__: SimpleNamespace(client=None),
+    )
+    monkeypatch.setattr(
+        CloudflareSessionFactory, "close_session", lambda *_, **__: None
+    )
+    config = tmp_path / "mixed.yaml"
+    document = {
+        "schema_version": 2,
+        "max_parallel_targets": 2,
+        "targets": [
+            {"name": "azure", **azure, "tasks": [{"name": "noop"}]},
+            {"name": "aws", **aws, "tasks": [{"name": "count_vpc"}]},
+            {
+                "name": "cloudflare",
+                "provider": {
+                    "name": "cloudflare",
+                    "mode": "accounts",
+                    "options": {"api_token_env": "CF_MIXED_TEST_TOKEN"},
+                },
+                "include": ["a" * 32],
+                "tasks": [{"id": "check", "name": "noop_fail"}],
+            },
+        ],
+    }
+    config.write_text(yaml.safe_dump(document), encoding="utf-8")
+    assert (
+        _invoke(
+            monkeypatch,
+            "run",
+            "--config-file",
+            str(config),
+            "--engine",
+            "rust",
+            "--dry-run",
+            "--progress",
+            "bar",
+        )
+        == 1
+    )
+
+    parent = tmp_path / "results/mixed"
+    previous: set[Path] = set()
+    run = _latest_run(parent, previous)
+    target_engines = {"azure": "rust", "aws": "rust", "cloudflare": "python"}
+
+    def check_run(path: Path, expected: dict[str, str]) -> None:
+        summary = json.loads((path / "summary.json").read_text(encoding="utf-8"))
+        assert summary["engine"] == "mixed"
+        assert summary["target_engines"] == expected
+        assert [target["target"] for target in summary["targets"]] == list(expected)
+        assert {file.stem for file in (path / "targets").glob("*.json")} == set(
+            expected
+        )
+        records = [
+            json.loads(line)
+            for line in (path / "results.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        assert {row["target"]: row["engine"] for row in records} == expected
+        assert all(row["dry_run"] for row in records)
+
+    check_run(run, target_engines)
+    monkeypatch.setattr(AwsResponses, "fail_region", None)
+    document["targets"][2]["tasks"][0]["name"] = "noop"
+    config.write_text(yaml.safe_dump(document), encoding="utf-8")
+    assert (
+        _invoke(
+            monkeypatch,
+            "results",
+            "--results-file",
+            str(run / "results.jsonl"),
+            "--rerun",
+        )
+        == 0
+    )
+    check_run(_latest_run(parent, previous), {"aws": "rust", "cloudflare": "python"})
+    assert [call.kwargs["target"].name for call in native_aws.call_args_list] == [
+        "aws",
+        "aws",
+    ]
+    assert [call.kwargs["target"].name for call in prepared_rust.call_args_list] == [
+        "azure"
+    ]

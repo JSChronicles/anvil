@@ -303,6 +303,7 @@ def test_build_rerun_targets_narrows_entities_regions_and_task_dependencies():
                 "task_id": "cleanup",
                 "task_name": "cleanup",
                 "status": "error",
+                "dry_run": True,
             },
             {
                 "record_type": "entity",
@@ -318,12 +319,14 @@ def test_build_rerun_targets_narrows_entities_regions_and_task_dependencies():
     assert targets[0].include == ["111111111111"]
     assert targets[0].exclude is None
     assert targets[0].regions == ["us-west-2"]
+    assert targets[0].dry_run is True
     assert targets[0].tasks == [
         {"name": "inventory"},
         {"name": "cleanup", "depends_on": ["inventory"]},
     ]
     assert targets[1].include == ["222222222222"]
     assert targets[1].regions == ["us-east-1", "us-west-2"]
+    assert targets[1].dry_run is False
     assert targets[1].tasks == [
         {"name": "inventory"},
         {"name": "cleanup", "depends_on": ["inventory"]},

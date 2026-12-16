@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import TypedDict
 
 
 class ExecutionStatus(str, Enum):
@@ -64,6 +65,22 @@ class TimedResult:
     duration_seconds: float
 
 
+class WireTaskResult(TypedDict):
+    """Task result fields used when handing results across a process boundary."""
+
+    task_id: str
+    task_name: str
+    region: str
+    status: str
+    started_at: str
+    ended_at: str
+    duration_seconds: float
+    result: object
+    actions: list[str]
+    error: str | None
+    skip_reason: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class TaskResult(TimedResult):
     task_id: str
@@ -74,6 +91,23 @@ class TaskResult(TimedResult):
     error: str | None = None
     skip_reason: str | None = None
     actions: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_wire(cls, payload: WireTaskResult) -> TaskResult:
+        """Restore a task result received from the Rust engine."""
+        return cls(
+            task_id=payload["task_id"],
+            task_name=payload["task_name"],
+            region=payload["region"],
+            status=ExecutionStatus(payload["status"]),
+            started_at=payload["started_at"],
+            ended_at=payload["ended_at"],
+            duration_seconds=payload["duration_seconds"],
+            result=payload["result"],
+            actions=payload["actions"],
+            error=payload["error"],
+            skip_reason=payload["skip_reason"],
+        )
 
     def to_dict(self) -> dict[str, object]:
         return {

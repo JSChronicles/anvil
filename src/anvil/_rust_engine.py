@@ -1,0 +1,387 @@
+"""Launch the opt-in Rust workflow engine and restore its results."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from tempfile import TemporaryFile
+from time import perf_counter
+from typing import TYPE_CHECKING
+
+import yaml
+
+from anvil.progress import (
+    ProgressCallback,
+    ProgressEvent,
+    ProgressPhase,
+    ProgressTarget,
+)
+from anvil.results import (
+    AuthResult,
+    EngineResult,
+    EngineState,
+    EntityResult,
+    ExecutionStatus,
+    TargetResult,
+    TaskResult,
+)
+from anvil.validators import validate_config_schema
+
+if TYPE_CHECKING:
+    from anvil.descriptors import TargetDescriptor
+    from anvil.terminal import TerminalProgress
+
+
+@dataclass(frozen=True)
+class WorkflowPlan:
+    """Task backends and deployment constraints known before provider access."""
+
+    python_tasks: tuple[tuple[str, str], ...] = ()
+    compatibility_reason: str | None = None
+    has_post_run: bool = False
+    prepared_providers: bool = False
+    mixed: bool = False
+
+
+PREPARED_PROVIDERS = frozenset({"azure", "datadog", "gcp"})
+RUST_PROVIDERS = PREPARED_PROVIDERS | {"aws"}
+
+
+def plan_workflow(config_file: Path) -> WorkflowPlan:
+    """Select the execution path using the normal Anvil config and task catalog."""
+    with config_file.open(encoding="utf-8") as handle:
+        config = yaml.safe_load(handle)
+    if not isinstance(config, dict):
+        raise ValueError("Anvil config must be a mapping")
+    validate_config_schema(config=config)
+    targets = config["targets"]
+    providers = {target["provider"]["name"].strip().lower() for target in targets}
+    if providers and providers <= PREPARED_PROVIDERS:
+        return WorkflowPlan(prepared_providers=True)
+    if providers.isdisjoint(RUST_PROVIDERS):
+        return WorkflowPlan(compatibility_reason="this combination of providers")
+
+    task_names = {
+        task["name"]
+        for target in targets
+        if target["provider"]["name"].strip().lower() == "aws"
+        for task in target.get("tasks", [])
+    } - {"count_vpc", "noop"}
+    python_tasks: list[tuple[str, str]] = []
+    if task_names:
+        from anvil.task_loader import (
+            TaskScope,
+            provider_task_descriptor_index,
+            resolve_tasks,
+        )
+
+        catalog = provider_task_descriptor_index(provider_name="aws")
+        for name in sorted(task_names & catalog.keys()):
+            resolved = resolve_tasks(
+                task_specs=[{"name": name}],
+                provider_name="aws",
+                supported_task_scopes=frozenset(TaskScope),
+            ).ordered[0]
+            python_tasks.append((name, resolved.scope.value))
+
+    return WorkflowPlan(
+        python_tasks=tuple(python_tasks),
+        has_post_run=any(target.get("post_run") for target in targets),
+        mixed=providers != {"aws"},
+    )
+
+
+def _find_executable() -> str:
+    override = os.environ.get("ANVIL_RUST_ENGINE")
+    if override:
+        path = Path(override).resolve()
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"ANVIL_RUST_ENGINE does not point to a file: {path}"
+            )
+        return str(path)
+    name = "anvil-rust-engine.exe" if os.name == "nt" else "anvil-rust-engine"
+    bundled = Path(__file__).with_name("_bin") / name
+    if bundled.is_file():
+        return str(bundled)
+    checkout = Path(__file__).resolve().parents[2]
+    local = checkout / "rust/target/release" / name
+    if local.is_file():
+        return str(local)
+    installed = shutil.which(name)
+    if installed:
+        return installed
+    raise FileNotFoundError(
+        "Rust engine executable not found. Install a wheel that bundles it, build it with "
+        "cargo build --release --locked --manifest-path rust/Cargo.toml "
+        "or set ANVIL_RUST_ENGINE to its path."
+    )
+
+
+def _target_result(payload: dict) -> TargetResult:
+    return TargetResult(
+        target_name=payload["target"],
+        provider=payload["provider"],
+        generated_at=payload["generated_at"],
+        dry_run=payload["dry_run"],
+        entities=[
+            EntityResult(
+                id=entity["id"],
+                name=entity["name"],
+                type=entity["type"],
+                provider=entity["provider"],
+                metadata=entity["metadata"],
+                status=ExecutionStatus(entity["status"]),
+                started_at=entity["started_at"],
+                ended_at=entity["ended_at"],
+                duration_seconds=entity["duration_seconds"],
+                tasks=[TaskResult.from_wire(task) for task in entity["tasks"]],
+                error=entity["error"],
+            )
+            for entity in payload["entities"]
+        ],
+        tasks=[TaskResult.from_wire(task) for task in payload["tasks"]],
+        error=payload["error"],
+    )
+
+
+def _aws_auth_result(payload: dict) -> AuthResult:
+    """Apply Anvil's AWS auth reporting conventions to the native result."""
+    from anvil.providers.aws.auth import describe_auth_service_error, infer_auth_source
+
+    profile = payload.get("profile")
+    auth_source = infer_auth_source(profile)
+    source = auth_source.value if "profile" in payload else payload["source"]
+    message = payload["message"]
+    remediation = payload["remediation"]
+    if payload.get("service_code") or payload.get("service_message"):
+        message, remediation = describe_auth_service_error(
+            code=payload.get("service_code"),
+            message=payload.get("service_message") or message,
+            auth_source=auth_source,
+            profile=profile,
+        )
+    return AuthResult(
+        target_name=payload["target"],
+        status=ExecutionStatus(payload["status"]),
+        source=source,
+        started_at=payload["started_at"],
+        ended_at=payload["ended_at"],
+        duration_seconds=payload["duration_seconds"],
+        message=message,
+        remediation=remediation,
+    )
+
+
+def run_rust_workflow(
+    *,
+    config_file: Path | None,
+    include: list[str] | None,
+    exclude: list[str] | None,
+    dry_run: bool | None,
+    benchmark: bool,
+    python_tasks: tuple[tuple[str, str], ...] = (),
+    config_input: str | None = None,
+    terminal_progress: TerminalProgress | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> EngineResult:
+    """Execute a supported config and return results for Anvil's artifact writer."""
+    command = [
+        _find_executable(),
+        "run",
+        "--config-file",
+        str(config_file) if config_file is not None else "-",
+        "--python",
+        sys.executable,
+    ]
+    if include:
+        command.extend(("--include", *include))
+    if exclude:
+        command.extend(("--exclude", *exclude))
+    if dry_run:
+        command.append("--dry-run")
+    for name, scope in python_tasks:
+        command.extend(("--python-task", name, "--task-scope", f"{name}={scope}"))
+    started = perf_counter()
+    if terminal_progress is None and progress_callback is None:
+        process = subprocess.run(
+            command,
+            input=config_input,
+            stdout=subprocess.PIPE,
+            encoding="utf-8",
+            check=False,
+        )
+    else:
+        config_text = config_input
+        if config_text is None and config_file is not None:
+            config_text = config_file.read_text(encoding="utf-8")
+        config = yaml.safe_load(config_text or "")
+        progress_targets = [
+            ProgressTarget(
+                index=index,
+                name=target["name"],
+                provider="aws",
+                provider_display_name="AWS",
+                mode=target["provider"]["mode"],
+                dry_run=bool(dry_run or target.get("dry_run")),
+            )
+            for index, target in enumerate(config["targets"])
+        ]
+        if terminal_progress is not None:
+            with terminal_progress:
+                process = _run_with_progress(
+                    command, config_input, terminal_progress.handle, progress_targets
+                )
+        else:
+            assert progress_callback is not None
+            process = _run_with_progress(
+                command, config_input, progress_callback, progress_targets
+            )
+    elapsed = perf_counter() - started
+    if not process.stdout:
+        raise RuntimeError(
+            f"Rust engine exited with status {process.returncode} without a target result"
+        )
+    payload = json.loads(process.stdout)
+    target_payloads = payload.get("targets", [payload])
+    targets = []
+    auth_results = []
+    for target in target_payloads:
+        if (auth := target.get("auth")) is not None:
+            auth_result = _aws_auth_result(auth)
+            auth_results.append(auth_result)
+            if auth_result.is_error:
+                continue
+        targets.append(_target_result(target))
+    if any(auth.is_error for auth in auth_results):
+        state = EngineState.AUTH_FAILED
+    elif process.returncode or any(target.has_failures for target in targets):
+        state = EngineState.COMPLETED_WITH_FAILURES
+    else:
+        state = EngineState.COMPLETED_SUCCESS
+    return EngineResult(
+        state=state,
+        generated_at=payload["generated_at"],
+        auth_results=auth_results,
+        target_results=targets,
+        benchmark={"rust_subprocess_seconds": elapsed} if benchmark else None,
+    )
+
+
+def _run_with_progress(
+    command: list[str],
+    config_input: str | None,
+    callback: ProgressCallback,
+    targets: list[ProgressTarget],
+) -> subprocess.CompletedProcess[str]:
+    """Render Rust progress while collecting the target result document."""
+    command.append("--progress")
+    with (
+        TemporaryFile(mode="w+t", encoding="utf-8") as config,
+        TemporaryFile(mode="w+t", encoding="utf-8") as results,
+    ):
+        if config_input is not None:
+            config.write(config_input)
+            config.seek(0)
+        with subprocess.Popen(
+            command,
+            stdin=config if config_input is not None else None,
+            stdout=results,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        ) as child:
+            assert child.stderr is not None
+            for line in child.stderr:
+                prefix = "anvil-progress "
+                if not line.startswith(prefix):
+                    sys.stderr.write(line)
+                    continue
+                event = json.loads(line.removeprefix(prefix))
+                callback(
+                    ProgressEvent(
+                        target=targets[event["index"]],
+                        phase=ProgressPhase(event["phase"]),
+                        completed=event["completed"],
+                        total=event["total"],
+                        duration_seconds=event["duration_seconds"],
+                    )
+                )
+            returncode = child.wait()
+        results.seek(0)
+        return subprocess.CompletedProcess(command, returncode, stdout=results.read())
+
+
+def run_rust_rerun(
+    *,
+    targets: list[TargetDescriptor],
+    max_parallel_targets: int,
+    plan: WorkflowPlan,
+    dry_run: bool | None,
+    benchmark: bool,
+    terminal_progress: TerminalProgress | None = None,
+) -> EngineResult:
+    """Send the normal rerun planner's narrowed scope without editing its config."""
+    return run_rust_workflow(
+        config_file=None,
+        config_input=_aws_config_input(targets, max_parallel_targets),
+        include=None,
+        exclude=None,
+        dry_run=dry_run,
+        benchmark=benchmark,
+        python_tasks=plan.python_tasks,
+        terminal_progress=terminal_progress,
+    )
+
+
+def _aws_config_input(
+    targets: list[TargetDescriptor], max_parallel_targets: int
+) -> str:
+    """Serialize validated AWS targets for the native runner's stdin."""
+    entries = []
+    for target in targets:
+        entry = asdict(target)
+        entry["provider"] = {
+            "name": entry["provider"],
+            "mode": entry.pop("mode"),
+            "options": entry.pop("provider_options"),
+        }
+        entries.append(
+            {key: value for key, value in entry.items() if value is not None}
+        )
+
+    return json.dumps(
+        {
+            "schema_version": 2,
+            "max_parallel_targets": max_parallel_targets,
+            "targets": entries,
+        }
+    )
+
+
+def run_rust_aws_target(
+    *,
+    target: TargetDescriptor,
+    include: list[str] | None,
+    exclude: list[str] | None,
+    dry_run: bool | None,
+    benchmark: bool,
+    python_tasks: tuple[tuple[str, str], ...],
+    progress_callback: ProgressCallback | None,
+) -> EngineResult:
+    """Execute one native AWS target in a mixed workflow's coordinator slot."""
+    return run_rust_workflow(
+        config_file=None,
+        config_input=_aws_config_input([target], 1),
+        include=include,
+        exclude=exclude,
+        dry_run=dry_run,
+        benchmark=benchmark,
+        python_tasks=python_tasks,
+        progress_callback=progress_callback,
+    )

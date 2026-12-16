@@ -1,0 +1,1505 @@
+"""Exercise the mixed AWS runner with local SDK responses and the real worker."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Lock, Thread
+from time import sleep
+from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import parse_qs
+
+import pytest
+import yaml
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+ROOT = Path(__file__).resolve().parents[2]
+RUST = ROOT / "rust"
+EXAMPLES = RUST / "examples"
+RELEASE = RUST / "target/release"
+BINARY = RELEASE / ("anvil-rust-engine.exe" if os.name == "nt" else "anvil-rust-engine")
+PLUGIN = RELEASE / ("anvil-noop-plugin.exe" if os.name == "nt" else "anvil-noop-plugin")
+ACCOUNT = "123456789012"
+MEMBER = "210987654321"
+SUSPENDED = "345678901234"
+EXTRA = "321098765432"
+REGIONS = (
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2",
+    "ca-central-1",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-central-1",
+)
+
+
+class AwsResponses(BaseHTTPRequestHandler):
+    """Return only the read-only SDK operations used in the workflow."""
+
+    calls: ClassVar[list[tuple[str, str]]] = []
+    fail_region: ClassVar[str | None] = None
+    member_accounts: ClassVar[bool] = False
+    extra_account: ClassVar[bool] = False
+    denied_account: ClassVar[str | None] = None
+    deny_base_identity: ClassVar[bool] = False
+    role_requests: ClassVar[list[dict[str, list[str]]]] = []
+    ec2_accounts: ClassVar[list[tuple[str, str]]] = []
+    subnet_accounts: ClassVar[list[tuple[str, str]]] = []
+    ec2_delay: ClassVar[float] = 0
+    ec2_lock: ClassVar[Lock] = Lock()
+    ec2_active: ClassVar[dict[str, int]] = {}
+    ec2_peak_regions: ClassVar[dict[str, int]] = {}
+    ec2_peak_accounts: ClassVar[int] = 0
+    synchronize_failure: ClassVar[bool] = False
+    parallel_request_started: ClassVar[Event] = Event()
+
+    def do_POST(self) -> None:
+        """Select a canned response based on the signed SDK request."""
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode()
+        target = self.headers.get("X-Amz-Target", "").split(".")[-1]
+        if target == "DescribeOrganization":
+            self.calls.append((target, ""))
+            self.respond_json(
+                {"Organization": {"Id": "o-fixture", "MasterAccountId": ACCOUNT}}
+            )
+            return
+        if target == "ListRoots":
+            self.calls.append((target, ""))
+            self.respond_json({"Roots": [{"Id": "r-fixture"}]})
+            return
+        if target in {"ListOrganizationalUnitsForParent", "ListAccountsForParent"}:
+            self.calls.append((target, ""))
+            key = (
+                "Accounts"
+                if target == "ListAccountsForParent"
+                else "OrganizationalUnits"
+            )
+            self.respond_json({key: []})
+            return
+        if target == "ListAccounts":
+            self.calls.append((target, ""))
+            accounts = [
+                {
+                    "Id": ACCOUNT,
+                    "Name": "Fixture",
+                    "State": "ACTIVE",
+                    "Status": "ACTIVE",
+                }
+            ]
+            if self.member_accounts:
+                accounts.extend(
+                    [
+                        {
+                            "Id": MEMBER,
+                            "Name": "Member",
+                            "State": "ACTIVE",
+                            "Status": "ACTIVE",
+                        },
+                        {
+                            "Id": SUSPENDED,
+                            "Name": "Suspended",
+                            "State": "SUSPENDED",
+                            "Status": "SUSPENDED",
+                        },
+                    ]
+                )
+            if self.extra_account:
+                accounts.append(
+                    {
+                        "Id": EXTRA,
+                        "Name": "Extra",
+                        "State": "ACTIVE",
+                        "Status": "ACTIVE",
+                    }
+                )
+            self.respond_json({"Accounts": accounts})
+            return
+        if self.path == "/listRegions":
+            self.calls.append(("ListRegions", ""))
+            self.respond_json(
+                {
+                    "Regions": [
+                        {"RegionName": region, "RegionOptStatus": "ENABLED_BY_DEFAULT"}
+                        for region in REGIONS
+                    ]
+                    + [{"RegionName": "us-disabled-9", "RegionOptStatus": "DISABLED"}]
+                }
+            )
+            return
+
+        query = parse_qs(body)
+        action = query.get("Action", [""])[0]
+        authorization = self.headers.get("Authorization", "")
+        credential = authorization.partition("Credential=")[2].split("/", 1)[0]
+        caller = (
+            credential.removeprefix("ASIA")
+            if credential.startswith("ASIA")
+            else ACCOUNT
+        )
+        if action == "GetCallerIdentity":
+            self.calls.append((action, ""))
+            if self.deny_base_identity:
+                self.respond(
+                    '<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+                    "<Error><Type>Sender</Type><Code>AccessDenied</Code>"
+                    "<Message>Fixture credentials denied</Message></Error>"
+                    "<RequestId>fixture</RequestId></ErrorResponse>",
+                    "text/xml",
+                    status=403,
+                )
+                return
+            self.respond(
+                f'<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+                f"<GetCallerIdentityResult><Account>{caller}</Account><UserId>fixture</UserId>"
+                f"<Arn>arn:aws:iam::{caller}:user/fixture</Arn></GetCallerIdentityResult>"
+                "</GetCallerIdentityResponse>",
+                "text/xml",
+            )
+            return
+        if action == "AssumeRole":
+            self.role_requests.append(query)
+            role = query["RoleArn"][0]
+            account = role.split(":")[4]
+            if account == self.denied_account:
+                self.send_error(403, "Fixture role denial")
+                return
+            expiration = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+            self.respond(
+                '<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+                "<AssumeRoleResult><Credentials>"
+                f"<AccessKeyId>ASIA{account}</AccessKeyId>"
+                "<SecretAccessKey>fixture-secret</SecretAccessKey><SessionToken>fixture-token</SessionToken>"
+                f"<Expiration>{expiration}</Expiration>"
+                "</Credentials></AssumeRoleResult></AssumeRoleResponse>",
+                "text/xml",
+            )
+            return
+        if action == "ListUsers":
+            self.calls.append((action, caller))
+            self.respond(
+                '<ListUsersResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/">'
+                "<ListUsersResult><Users/><IsTruncated>false</IsTruncated>"
+                "</ListUsersResult></ListUsersResponse>",
+                "text/xml",
+            )
+            return
+        if action == "DescribeSubnets":
+            region = authorization.split(",")[0].split("/")[-3]
+            self.calls.append((action, region))
+            self.subnet_accounts.append((caller, region))
+            self.respond(
+                '<DescribeSubnetsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">'
+                f"<subnetSet><item><subnetId>subnet-{region}</subnetId>"
+                f"<vpcId>vpc-{region}</vpcId></item></subnetSet></DescribeSubnetsResponse>",
+                "text/xml",
+            )
+            return
+        if action == "DescribeVpcs":
+            region = authorization.split(",")[0].split("/")[-3]
+            self.calls.append((action, region))
+            self.ec2_accounts.append((caller, region))
+            if self.synchronize_failure:
+                if region == self.fail_region:
+                    if not self.parallel_request_started.wait(timeout=5):
+                        self.send_error(
+                            500, "Fixture did not receive an overlapping request"
+                        )
+                        return
+                else:
+                    self.parallel_request_started.set()
+                    sleep(0.3)
+            if self.ec2_delay:
+                self.observe_parallel_request(caller)
+            if region == self.fail_region:
+                self.send_error(403, "Fixture EC2 error")
+                return
+            if query.get("NextToken") == ["second"]:
+                identifier, token = "vpc-second", ""
+            else:
+                identifier = f"vpc-{region}"
+                token = "<nextToken>second</nextToken>" if region == REGIONS[0] else ""
+            self.respond(
+                '<DescribeVpcsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">'
+                f"{token}<vpcSet><item><vpcId>{identifier}</vpcId></item></vpcSet></DescribeVpcsResponse>",
+                "text/xml",
+            )
+            return
+        self.send_error(400, "Unexpected AWS request")
+
+    def observe_parallel_request(self, account: str) -> None:
+        """Hold fixture requests open and record account and region overlap."""
+        fixture = type(self)
+        with fixture.ec2_lock:
+            active = fixture.ec2_active.get(account, 0) + 1
+            fixture.ec2_active[account] = active
+            fixture.ec2_peak_regions[account] = max(
+                active, fixture.ec2_peak_regions.get(account, 0)
+            )
+            fixture.ec2_peak_accounts = max(
+                fixture.ec2_peak_accounts, len(fixture.ec2_active)
+            )
+        try:
+            sleep(fixture.ec2_delay)
+        finally:
+            with fixture.ec2_lock:
+                fixture.ec2_active[account] -= 1
+                if not fixture.ec2_active[account]:
+                    del fixture.ec2_active[account]
+
+    def respond_json(self, payload: dict[str, object]) -> None:
+        """Send a successful AWS JSON response."""
+        self.respond(json.dumps(payload), "application/x-amz-json-1.1")
+
+    def respond(self, body: str, content_type: str, *, status: int = 200) -> None:
+        """Write one complete AWS response."""
+        encoded = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Keep normal fixture traffic quiet."""
+
+
+@pytest.fixture
+def aws_environment(tmp_path: Path) -> Iterator[dict[str, str]]:
+    """Isolate the SDK from the real AWS profile and use a loopback endpoint."""
+    AwsResponses.calls.clear()
+    AwsResponses.fail_region = None
+    AwsResponses.member_accounts = False
+    AwsResponses.extra_account = False
+    AwsResponses.denied_account = None
+    AwsResponses.deny_base_identity = False
+    AwsResponses.role_requests.clear()
+    AwsResponses.ec2_accounts.clear()
+    AwsResponses.subnet_accounts.clear()
+    AwsResponses.ec2_delay = 0
+    AwsResponses.ec2_active.clear()
+    AwsResponses.ec2_peak_regions.clear()
+    AwsResponses.ec2_peak_accounts = 0
+    AwsResponses.synchronize_failure = False
+    AwsResponses.parallel_request_started.clear()
+    config = tmp_path / "config"
+    config.write_text("[profile fixture]\nregion = us-east-1\n", encoding="utf-8")
+    credentials = tmp_path / "credentials"
+    credentials.write_text(
+        "[fixture]\naws_access_key_id = fixture\naws_secret_access_key = fixture\n",
+        encoding="utf-8",
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), AwsResponses) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield {
+                **{
+                    name: value
+                    for name, value in os.environ.items()
+                    if not name.upper().startswith("AWS_")
+                },
+                "AWS_CONFIG_FILE": str(config),
+                "AWS_SHARED_CREDENTIALS_FILE": str(credentials),
+                "AWS_ENDPOINT_URL": f"http://127.0.0.1:{server.server_port}",
+                "AWS_EC2_METADATA_DISABLED": "true",
+                "AWS_MAX_ATTEMPTS": "1",
+                "NO_PROXY": "127.0.0.1,localhost",
+                "ANVIL_TASK_PLUGIN_DIR": str(tmp_path / "task-plugins"),
+            }
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def workflow_config(tmp_path: Path) -> Path:
+    """Use the documented YAML with a local profile name."""
+    path = tmp_path / "mixed.yaml"
+    mixed = (EXAMPLES / "mixed-workflow.yaml").read_text(encoding="utf-8")
+    path.write_text(
+        mixed.replace("profile: chronicles", "profile: fixture"), encoding="utf-8"
+    )
+    return path
+
+
+def run_workflow(
+    config: Path, environment: dict[str, str], *args: str, include: str | None = ACCOUNT
+) -> subprocess.CompletedProcess[str]:
+    """Run the actual workflow CLI and capture its target result."""
+    assert BINARY.is_file(), f"build {BINARY.name} in release mode first"
+    return subprocess.run(
+        [
+            str(BINARY),
+            "run",
+            "--config-file",
+            str(config),
+            *(("--include", include) if include is not None else ()),
+            *args,
+        ],
+        env=environment,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+
+
+def test_mixed_workflow_uses_rust_sdk_and_python_worker(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Expect a native VPC count and an original Python noop per region."""
+    result = run_workflow(workflow_config, aws_environment, "--python", sys.executable)
+    assert result.returncode == 0, result.stderr
+    target = json.loads(result.stdout)
+    assert target["dry_run"] and target["total_entities"] == 1
+    (entity,) = target["entities"]
+    assert entity["id"] == ACCOUNT and entity["status"] == "success"
+    assert [(task["region"], task["task_name"]) for task in entity["tasks"]] == [
+        (region, task) for region in REGIONS for task in ("count_vpc", "noop")
+    ]
+    for count, noop in zip(entity["tasks"][::2], entity["tasks"][1::2], strict=True):
+        assert count["status"] == noop["status"] == "success"
+        region = count["region"]
+        ids = [f"vpc-{region}"]
+        if region == REGIONS[0]:
+            ids.append("vpc-second")
+        assert count["result"] == {
+            "region": region,
+            "vpc_count": len(ids),
+            "vpc_ids": ids,
+        }
+        assert count["actions"] == [
+            f"Counted {len(ids)} VPC(s) in account {ACCOUNT} region {region}"
+        ]
+        assert noop["result"] == {
+            "message": "noop",
+            "execution_target_id": ACCOUNT,
+            "dry_run": True,
+        }
+        assert noop["actions"] == []
+    assert [
+        region
+        for operation, region in AwsResponses.calls
+        if operation == "DescribeVpcs"
+    ] == [REGIONS[0], *REGIONS]
+    assert AwsResponses.calls.count(("DescribeOrganization", "")) == 1
+
+
+def test_missing_python_is_rejected_before_aws(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Catch a configuration error before starting provider discovery."""
+    result = run_workflow(workflow_config, aws_environment)
+    assert result.returncode != 0
+    assert "require --python" in result.stderr
+    assert AwsResponses.calls == []
+
+
+def test_rust_only_needs_no_python(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """The same CLI can run the native task with no Python interpreter."""
+    set_tasks(workflow_config, [{"name": "count_vpc"}])
+    result = run_workflow(workflow_config, aws_environment)
+    assert result.returncode == 0, result.stderr
+    (entity,) = json.loads(result.stdout)["entities"]
+    assert [task["task_name"] for task in entity["tasks"]] == ["count_vpc"] * len(
+        REGIONS
+    )
+    assert entity["status"] == "success"
+
+
+def test_worker_failure_keeps_native_results(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Keep all native results and report every Python invocation as failed."""
+    result = run_workflow(
+        workflow_config, aws_environment, "--python", str(tmp_path / "missing-python")
+    )
+    assert result.returncode != 0
+    (entity,) = json.loads(result.stdout)["entities"]
+    assert entity["status"] == "error"
+    assert len(entity["tasks"]) == 2 * len(REGIONS)
+    assert all(task["status"] == "success" for task in entity["tasks"][::2])
+    assert all(
+        task["status"] == "error" and task["error"] for task in entity["tasks"][1::2]
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job accounting")
+def test_benchmark_compares_both_workflows(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Check parity and process-tree accounting on the offline AWS fixture."""
+    benchmark = RUST / "benchmarks/benchmark_mixed.py"
+    run = subprocess.run(
+        [sys.executable, str(benchmark), str(workflow_config), "--include", ACCOUNT],
+        env=aws_environment,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    report = json.loads(run.stdout.split("\n", 1)[1])
+    assert report["successful_tasks"] == 2 * len(REGIONS)
+    assert report["python"]["processes"] >= 1
+    assert report["rust_mixed"]["processes"] >= 2
+    assert report["rust_mixed"]["worker_requests"] == len(REGIONS)
+    assert report["python"]["peak_mib"] > 0
+    assert report["rust_mixed"]["peak_mib"] > 0
+
+
+def set_tasks(config: Path, tasks: list[dict[str, object]]) -> None:
+    """Write task cases while preserving the fixture account and regions."""
+    value = yaml.safe_load(config.read_text(encoding="utf-8"))
+    value["targets"][0]["tasks"] = tasks
+    config.write_text(yaml.safe_dump(value), encoding="utf-8")
+
+
+def test_dependency_payload_crosses_into_python(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Check a dotted value and a complete TaskResult from the Rust producer."""
+    configure_aws(
+        workflow_config,
+        metadata={
+            "settings": {"inherited": True, "overridden": "target"},
+            "nullable": 42,
+        },
+    )
+    set_tasks(
+        workflow_config,
+        [
+            {
+                "name": "noop",
+                "metadata": {"settings": {"overridden": "task"}, "nullable": None},
+                "depends_on": ["inventory"],
+                "dependency_data": {
+                    "count": {"task_id": "inventory", "path": "result.vpc_count"},
+                    "producer": {"task_id": "inventory"},
+                },
+            },
+            {"id": "inventory", "name": "count_vpc"},
+        ],
+    )
+    (tmp_path / "sitecustomize.py").write_text(
+        """from anvil.providers.tasks import noop
+from anvil.results import TaskResult
+
+original = noop.run
+def verify(**kwargs):
+    assert kwargs["metadata"] == {"settings": {"inherited": True, "overridden": "task"}, "nullable": None}
+    inputs = kwargs["dependency_data"]
+    producer = inputs["producer"]
+    assert isinstance(producer, TaskResult)
+    assert producer.region == kwargs["region"] and producer.task_id == "inventory"
+    assert producer.status.value == "success"
+    assert inputs["count"] == producer.result["vpc_count"]
+    kwargs["actions"].record(f"Received {inputs['count']} expected VPCs")
+    return original(**kwargs)
+noop.run = verify
+""",
+        encoding="utf-8",
+    )
+    environment = {
+        **aws_environment,
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, (str(tmp_path), aws_environment.get("PYTHONPATH")))
+        ),
+    }
+    run = run_workflow(workflow_config, environment, "--python", sys.executable)
+    assert run.returncode == 0, run.stderr
+    (entity,) = json.loads(run.stdout)["entities"]
+    assert [task["task_id"] for task in entity["tasks"]] == ["inventory", "noop"] * len(
+        REGIONS
+    )
+    assert entity["tasks"][1]["actions"] == ["Received 2 expected VPCs"]
+    assert entity["tasks"][3]["actions"] == ["Received 1 expected VPCs"]
+
+
+def test_failed_dependency_skips_consumer_but_runs_finalizer(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Settle the failed region and continue working in the other regions."""
+    set_tasks(
+        workflow_config,
+        [
+            {"name": "count_vpc"},
+            {"id": "consumer", "name": "noop", "depends_on": ["count_vpc"]},
+            {
+                "id": "finalizer",
+                "name": "noop",
+                "depends_on": ["consumer"],
+                "always_run": True,
+            },
+        ],
+    )
+    AwsResponses.fail_region = REGIONS[0]
+    run = run_workflow(workflow_config, aws_environment, "--python", sys.executable)
+    assert run.returncode != 0
+    (entity,) = json.loads(run.stdout)["entities"]
+    failed, skipped, finalizer, *rest = entity["tasks"]
+    assert failed["status"] == "error"
+    assert (
+        skipped["status"] == "skipped"
+        and skipped["skip_reason"] == "dependency_unsuccessful"
+    )
+    assert finalizer["status"] == "success"
+    assert len(rest) == (len(REGIONS) - 1) * 3
+    assert all(task["status"] == "success" for task in rest)
+
+
+def test_fail_fast_skips_queued_accounts_and_preserves_activated_finalizers(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Stop ordinary work while retaining finalizers for work that started."""
+    AwsResponses.member_accounts = True
+    AwsResponses.fail_region = REGIONS[0]
+    configure_aws(
+        workflow_config,
+        fail_fast=True,
+        max_workers=1,
+        regions=list(REGIONS[:2]),
+        tasks=[
+            {"name": "count_vpc"},
+            {"id": "pending", "name": "noop"},
+            {"id": "consumer", "name": "noop", "depends_on": ["count_vpc"]},
+            {
+                "id": "finalizer",
+                "name": "noop",
+                "depends_on": ["consumer"],
+                "always_run": True,
+            },
+            {
+                "id": "inactive_finalizer",
+                "name": "noop",
+                "depends_on": ["pending"],
+                "always_run": True,
+            },
+        ],
+    )
+    result = run_workflow(
+        workflow_config, aws_environment, "--python", sys.executable, include=None
+    )
+    assert result.returncode != 0
+    (failed,) = json.loads(result.stdout)["entities"]
+    assert failed["id"] == ACCOUNT
+    first_region = {
+        task["task_id"]: task
+        for task in failed["tasks"]
+        if task["region"] == REGIONS[0]
+    }
+    assert first_region["count_vpc"]["status"] == "error"
+    assert first_region["finalizer"]["status"] == "success"
+    assert all(
+        first_region[task]["status"] == "skipped"
+        and first_region[task]["skip_reason"] == "fail_fast"
+        for task in ("pending", "consumer", "inactive_finalizer")
+    )
+    never_started = [task for task in failed["tasks"] if task["region"] == REGIONS[1]]
+    assert all(
+        task["status"] == "skipped" and task["skip_reason"] == "fail_fast"
+        for task in never_started
+    )
+    assert len(never_started) == 5
+    assert AwsResponses.ec2_accounts == [(ACCOUNT, REGIONS[0])]
+    assert AwsResponses.role_requests == []
+
+
+def test_fail_fast_lets_overlapping_calls_settle(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Keep a live request's outcome and skip the next region."""
+    AwsResponses.fail_region = REGIONS[0]
+    AwsResponses.synchronize_failure = True
+    configure_aws(
+        workflow_config,
+        fail_fast=True,
+        max_parallel_regions=2,
+        regions=list(REGIONS[:3]),
+    )
+    result = run_workflow(workflow_config, aws_environment, "--python", sys.executable)
+    assert result.returncode != 0
+    (entity,) = json.loads(result.stdout)["entities"]
+    assert [(task["region"], task["status"]) for task in entity["tasks"]] == [
+        (REGIONS[0], "error"),
+        (REGIONS[0], "skipped"),
+        (REGIONS[1], "success"),
+        (REGIONS[1], "skipped"),
+        (REGIONS[2], "skipped"),
+        (REGIONS[2], "skipped"),
+    ]
+    assert all(
+        task["skip_reason"] == "fail_fast"
+        for task in entity["tasks"]
+        if task["status"] == "skipped"
+    )
+    assert sorted(AwsResponses.ec2_accounts) == [
+        (ACCOUNT, region) for region in REGIONS[:2]
+    ]
+
+
+def test_fail_fast_role_failure_prevents_next_role_assumption(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Treat account preparation failure as a trigger for the same target."""
+    AwsResponses.member_accounts = True
+    AwsResponses.extra_account = True
+    AwsResponses.denied_account = MEMBER
+    configure_aws(
+        workflow_config,
+        fail_fast=True,
+        max_workers=1,
+        regions=["us-east-2"],
+        tasks=[{"name": "count_vpc"}],
+    )
+    result = run_workflow(workflow_config, aws_environment, include=None)
+    assert result.returncode != 0
+    direct, denied = json.loads(result.stdout)["entities"]
+    assert direct["status"] == "success" and denied["status"] == "error"
+    assert [direct["id"], denied["id"]] == [ACCOUNT, MEMBER]
+    assert [request["RoleArn"] for request in AwsResponses.role_requests] == [
+        [f"arn:aws:iam::{MEMBER}:role/OrganizationAccountAccessRole"]
+    ]
+
+
+def test_fail_fast_is_scoped_to_one_configured_target(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """A failure does not stop a separate target in the same organization."""
+    AwsResponses.fail_region = REGIONS[0]
+    configure_aws(
+        workflow_config,
+        fail_fast=True,
+        regions=[REGIONS[0]],
+        tasks=[{"name": "count_vpc"}],
+    )
+    config = yaml.safe_load(workflow_config.read_text(encoding="utf-8"))
+    (failing,) = config["targets"]
+    config["max_parallel_targets"] = 2
+    config["targets"].append(
+        {**failing, "name": "independent", "regions": [REGIONS[1]]}
+    )
+    workflow_config.write_text(yaml.safe_dump(config), encoding="utf-8")
+    result = run_workflow(workflow_config, aws_environment)
+    assert result.returncode != 0
+    first, second = json.loads(result.stdout)["targets"]
+    assert first["entities"][0]["tasks"][0]["status"] == "error"
+    assert second["entities"][0]["tasks"][0]["status"] == "success"
+
+
+def test_missing_dependency_value_fails_before_worker(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Reject a missing dotted value before calling the Python task."""
+    set_tasks(
+        workflow_config,
+        [
+            {"name": "count_vpc"},
+            {
+                "name": "noop",
+                "depends_on": ["count_vpc"],
+                "dependency_data": {
+                    "count": {"task_id": "count_vpc", "path": "result.missing"}
+                },
+            },
+        ],
+    )
+    run = run_workflow(
+        workflow_config, aws_environment, "--python", str(tmp_path / "missing-python")
+    )
+    assert run.returncode != 0
+    (entity,) = json.loads(run.stdout)["entities"]
+    assert all(task["status"] == "success" for task in entity["tasks"][::2])
+    assert all(
+        task["status"] == "error"
+        and "path 'result.missing' does not exist" in task["error"]
+        for task in entity["tasks"][1::2]
+    )
+
+
+@pytest.mark.parametrize(
+    ("tasks", "error"),
+    [
+        ([{"name": "noop", "depends_on": ["unknown"]}], "unknown task ID"),
+        (
+            [
+                {"name": "noop", "depends_on": ["count_vpc"]},
+                {"name": "count_vpc", "depends_on": ["noop"]},
+            ],
+            "cycle detected",
+        ),
+        (
+            [
+                {"name": "count_vpc"},
+                {
+                    "name": "noop",
+                    "dependency_data": {
+                        "count": {"task_id": "count_vpc", "path": "result.vpc_count"}
+                    },
+                },
+            ],
+            "direct dependency",
+        ),
+    ],
+)
+def test_invalid_dependencies_fail_before_aws(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    tasks: list[dict[str, object]],
+    error: str,
+) -> None:
+    """Reject a bad task graph before starting provider discovery."""
+    set_tasks(workflow_config, tasks)
+    run = run_workflow(workflow_config, aws_environment, "--python", sys.executable)
+    assert run.returncode != 0 and error in run.stderr
+    assert AwsResponses.calls == []
+
+
+def test_one_workflow_with_all_three_task_backends(
+    tmp_path: Path, aws_environment: dict[str, str]
+) -> None:
+    """Discover a registered Rust executable by task name in a later process."""
+    config = tmp_path / "plugin.yaml"
+    example = (EXAMPLES / "mixed-plugin-workflow.yaml").read_text(encoding="utf-8")
+    config.write_text(
+        example.replace("profile: chronicles", "profile: fixture"), encoding="utf-8"
+    )
+    assert PLUGIN.is_file(), f"build {PLUGIN.name} in release mode first"
+    environment = dict(aws_environment)
+    environment.pop("ANVIL_TASK_PLUGIN_DIR")
+    environment["APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME"] = str(
+        tmp_path / "config-home"
+    )
+    registered = subprocess.run(
+        [str(BINARY), "register-task-plugin", "report_vpc_count", str(PLUGIN)],
+        env=environment,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert registered.returncode == 0, registered.stderr
+    registry = tmp_path / "config-home/anvil/task-plugins"
+    assert (registry / "report_vpc_count.json").is_file()
+    duplicate = subprocess.run(
+        [str(BINARY), "register-task-plugin", "report_vpc_count", str(PLUGIN)],
+        env=environment,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert duplicate.returncode != 0
+    assert sorted(path.name for path in registry.iterdir()) == ["report_vpc_count.json"]
+    assert AwsResponses.calls == []
+    run = run_workflow(config, environment, "--python", sys.executable)
+    assert run.returncode == 0, run.stderr
+    (entity,) = json.loads(run.stdout)["entities"]
+    tasks = entity["tasks"]
+    assert [task["task_id"] for task in tasks] == ["count_vpc", "report", "noop"] * len(
+        REGIONS
+    )
+    assert all(task["status"] == "success" for task in tasks)
+    for count, report, noop in zip(tasks[::3], tasks[1::3], tasks[2::3], strict=True):
+        assert report["result"] == {
+            "region": count["region"],
+            "vpc_count": count["result"]["vpc_count"],
+        }
+        assert noop["result"]["message"] == "noop"
+
+
+def test_unregistered_task_fails_before_aws(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Report a missing registration without starting AWS discovery."""
+    set_tasks(workflow_config, [{"name": "report_vpc_count"}])
+    result = run_workflow(workflow_config, aws_environment)
+    assert result.returncode != 0
+    assert (
+        "unregistered task" in result.stderr and "register-task-plugin" in result.stderr
+    )
+    assert AwsResponses.calls == []
+
+
+def test_unknown_executable_mapping_fails_before_aws(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """A misspelled task ID fails before access to the account."""
+    run = run_workflow(
+        workflow_config,
+        aws_environment,
+        "--python",
+        sys.executable,
+        "--task-executable",
+        f"typo={PLUGIN}",
+    )
+    assert run.returncode != 0
+    assert "executable mapping references unknown task ID" in run.stderr
+    assert AwsResponses.calls == []
+
+
+def test_external_worker_checks_advertised_task_name(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Keep independent native results if an executable lacks a task."""
+    set_tasks(workflow_config, [{"name": "count_vpc"}, {"name": "unadvertised"}])
+    assert PLUGIN.is_file(), f"build {PLUGIN.name} in release mode first"
+    run = run_workflow(
+        workflow_config, aws_environment, "--task-executable", f"unadvertised={PLUGIN}"
+    )
+    assert run.returncode != 0
+    (entity,) = json.loads(run.stdout)["entities"]
+    assert all(task["status"] == "success" for task in entity["tasks"][::2])
+    assert all(
+        task["status"] == "error" and "does not provide unadvertised" in task["error"]
+        for task in entity["tasks"][1::2]
+    )
+
+
+def configure_aws(
+    config: Path, *, mode: str = "organization", **target_fields: object
+) -> None:
+    """Set account-discovery controls on an existing workflow."""
+    payload = yaml.safe_load(config.read_text(encoding="utf-8"))
+    target = payload["targets"][0]
+    target["provider"]["mode"] = mode
+    target.update(target_fields)
+    config.write_text(yaml.safe_dump(payload), encoding="utf-8")
+
+
+def test_organization_discovers_active_accounts_and_uses_their_credentials(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Discover members with no filter and scope every EC2 call to its account."""
+    AwsResponses.member_accounts = True
+    configure_aws(workflow_config, regions=["us-east-*", "us-disabled-9"])
+    run = run_workflow(
+        workflow_config, aws_environment, "--python", sys.executable, include=None
+    )
+    assert run.returncode == 0, run.stderr
+    entities = json.loads(run.stdout)["entities"]
+    assert [entity["id"] for entity in entities] == [ACCOUNT, MEMBER]
+    assert [entity["metadata"]["access_strategy"] for entity in entities] == [
+        "base_session",
+        "assume_role",
+    ]
+    (role,) = AwsResponses.role_requests
+    assert role["RoleArn"] == [
+        f"arn:aws:iam::{MEMBER}:role/OrganizationAccountAccessRole"
+    ]
+    assert role["RoleSessionName"] == ["org-account-access-role"]
+    for entity in entities:
+        assert [(task["region"], task["task_name"]) for task in entity["tasks"]] == [
+            (region, task) for region in REGIONS[:2] for task in ("count_vpc", "noop")
+        ]
+    for account in (ACCOUNT, MEMBER):
+        assert [
+            region for caller, region in AwsResponses.ec2_accounts if caller == account
+        ] == ["us-east-1", "us-east-1", "us-east-2"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (("--include", "PaYeR"), [ACCOUNT]),
+        (("--exclude", "management"), [MEMBER]),
+        (("--include", ACCOUNT, MEMBER), [ACCOUNT, MEMBER]),
+        (("--include", "999999999999"), []),
+    ],
+)
+def test_organization_filters(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    arguments: tuple[str, ...],
+    expected: list[str],
+) -> None:
+    """Apply account IDs and management aliases to the discovered set."""
+    AwsResponses.member_accounts = True
+    configure_aws(workflow_config, regions=["us-east-2"], tasks=[{"name": "count_vpc"}])
+    run = run_workflow(workflow_config, aws_environment, *arguments, include=None)
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    assert [entity["id"] for entity in result["entities"]] == expected
+    assert sorted(account for account, _ in AwsResponses.ec2_accounts) == sorted(
+        expected
+    )
+
+
+def test_accounts_mode_uses_explicit_profile_without_organizations(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Run an explicit account using direct credentials and default region."""
+    configure_aws(
+        workflow_config,
+        mode="accounts",
+        include=[ACCOUNT],
+        tasks=[{"name": "count_vpc"}],
+    )
+    payload = yaml.safe_load(workflow_config.read_text(encoding="utf-8"))
+    del payload["targets"][0]["regions"]
+    workflow_config.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    run = run_workflow(workflow_config, aws_environment, include=None)
+    assert run.returncode == 0, run.stderr
+    (entity,) = json.loads(run.stdout)["entities"]
+    assert entity["metadata"]["access_strategy"] == "direct_profile"
+    assert all(task["region"] == "us-east-1" for task in entity["tasks"])
+    assert not {"DescribeOrganization", "ListAccounts", "ListRegions"}.intersection(
+        operation for operation, _ in AwsResponses.calls
+    )
+
+
+def test_accounts_mode_narrows_and_passes_role_options(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Use the configured role only on the intersection with the CLI filter."""
+    configure_aws(
+        workflow_config,
+        mode="accounts",
+        include=[ACCOUNT, MEMBER],
+        regions=["us-east-2"],
+        tasks=[{"name": "count_vpc"}],
+        provider={
+            "name": "aws",
+            "mode": "accounts",
+            "options": {
+                "profile": "fixture",
+                "role_name": "CustomAccess",
+                "role_session_name": "test-run",
+                "external_id": "fixture-external",
+            },
+        },
+    )
+    run = run_workflow(
+        workflow_config, aws_environment, "--include", MEMBER, SUSPENDED, include=None
+    )
+    assert run.returncode == 0, run.stderr
+    (entity,) = json.loads(run.stdout)["entities"]
+    assert entity["id"] == MEMBER
+    (role,) = AwsResponses.role_requests
+    assert role["RoleArn"] == [f"arn:aws:iam::{MEMBER}:role/CustomAccess"]
+    assert role["RoleSessionName"] == ["test-run"]
+    assert role["ExternalId"] == ["fixture-external"]
+    assert AwsResponses.ec2_accounts == [(MEMBER, "us-east-2")]
+
+
+def test_role_failure_preserves_other_account_results(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Record denied member access separately from successful native work."""
+    AwsResponses.member_accounts = True
+    AwsResponses.denied_account = MEMBER
+    configure_aws(workflow_config, regions=["us-east-2"], tasks=[{"name": "count_vpc"}])
+    run = run_workflow(workflow_config, aws_environment, include=None)
+    assert run.returncode != 0
+    success, failed = json.loads(run.stdout)["entities"]
+    assert success["id"] == ACCOUNT and success["status"] == "success"
+    assert failed["id"] == MEMBER and failed["status"] == "error" and failed["error"]
+    assert failed["tasks"] == []
+    assert AwsResponses.ec2_accounts == [(ACCOUNT, "us-east-2")]
+
+
+def test_organization_all_regions_excludes_disabled_regions(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Expand the all selector in a deterministic order."""
+    configure_aws(workflow_config, regions=["all"], tasks=[{"name": "count_vpc"}])
+    run = run_workflow(workflow_config, aws_environment, include=None)
+    assert run.returncode == 0, run.stderr
+    (entity,) = json.loads(run.stdout)["entities"]
+    assert [task["region"] for task in entity["tasks"]] == sorted(REGIONS)
+
+
+def test_parallel_limits_bound_accounts_and_regions(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Exercise concurrent requests while checking limits and result order."""
+    AwsResponses.member_accounts = True
+    AwsResponses.extra_account = True
+    AwsResponses.ec2_delay = 0.25
+    regions = list(REGIONS[:3])
+    configure_aws(
+        workflow_config,
+        max_workers=2,
+        max_parallel_regions=2,
+        regions=regions,
+        tasks=[{"name": "count_vpc"}],
+    )
+    run = run_workflow(workflow_config, aws_environment, include=None)
+    assert run.returncode == 0, run.stderr
+    entities = json.loads(run.stdout)["entities"]
+    assert [entity["id"] for entity in entities] == [ACCOUNT, MEMBER, EXTRA]
+    assert all(
+        [task["region"] for task in entity["tasks"]] == regions for entity in entities
+    )
+    assert AwsResponses.ec2_peak_accounts == 2
+    assert AwsResponses.ec2_peak_regions == {ACCOUNT: 2, MEMBER: 2, EXTRA: 2}
+
+
+def test_parallel_regions_reuse_python_workers(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Run Python tasks concurrently with the same region-level bound."""
+    configure_aws(
+        workflow_config,
+        max_parallel_regions=2,
+        regions=list(REGIONS[:4]),
+        tasks=[{"name": "noop"}],
+    )
+    (tmp_path / "sitecustomize.py").write_text(
+        """import os
+from time import sleep
+from anvil.providers.tasks import noop
+
+original = noop.run
+def record_process(**kwargs):
+    sleep(0.25)
+    kwargs["actions"].record(str(os.getpid()))
+    return original(**kwargs)
+noop.run = record_process
+""",
+        encoding="utf-8",
+    )
+    environment = {
+        **aws_environment,
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, (str(tmp_path), aws_environment.get("PYTHONPATH")))
+        ),
+    }
+    run = run_workflow(workflow_config, environment, "--python", sys.executable)
+    assert run.returncode == 0, run.stderr
+    (entity,) = json.loads(run.stdout)["entities"]
+    tasks = entity["tasks"]
+    assert [task["region"] for task in tasks] == list(REGIONS[:4])
+    assert len({task["actions"][0] for task in tasks}) == 2
+
+
+@pytest.mark.parametrize(
+    ("max_workers", "max_parallel_regions", "message"),
+    [
+        (0, 1, "max_workers must be at least 1"),
+        (1, 5, "max_parallel_regions must be between 1 and 4"),
+    ],
+)
+def test_invalid_parallel_limits_rejected_before_aws(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    max_workers: int,
+    max_parallel_regions: int,
+    message: str,
+) -> None:
+    """Reject values outside Anvil's execution limits."""
+    configure_aws(
+        workflow_config,
+        max_workers=max_workers,
+        max_parallel_regions=max_parallel_regions,
+    )
+    run = run_workflow(workflow_config, aws_environment, "--python", sys.executable)
+    assert run.returncode != 0 and message in run.stderr
+    assert AwsResponses.calls == []
+
+
+@pytest.mark.parametrize(("mode", "peak"), [("accounts", 2), ("organization", 1)])
+def test_configured_target_limit_and_organization_exclusivity(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    tmp_path: Path,
+    mode: str,
+    peak: int,
+) -> None:
+    """Run independent targets in parallel and serialize targets in the same organization."""
+    AwsResponses.ec2_delay = 0.25
+    configure_aws(
+        workflow_config,
+        mode=mode,
+        include=[ACCOUNT],
+        regions=["us-east-2"],
+        tasks=[{"name": "count_vpc"}],
+    )
+    payload = yaml.safe_load(workflow_config.read_text(encoding="utf-8"))
+    (target,) = payload["targets"]
+    names = ["first", "second", "third"]
+    payload["targets"] = [{**target, "name": name} for name in names]
+    payload["max_parallel_targets"] = 2
+    workflow_config.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "anvil.cli",
+            "run",
+            "--engine",
+            "rust",
+            "--config-file",
+            str(workflow_config),
+        ],
+        env={**aws_environment, "ANVIL_RUST_ENGINE": str(BINARY)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    (result_dir,) = (tmp_path / "results/mixed").iterdir()
+    targets = list((result_dir / "targets").glob("*.json"))
+    assert {target_file.stem for target_file in targets} == set(names)
+    records = [
+        json.loads(line)
+        for line in (result_dir / "results.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert [
+        record["target"] for record in records if record["record_type"] == "task"
+    ] == names
+    assert AwsResponses.ec2_peak_regions == {ACCOUNT: peak}
+    if mode == "organization":
+        assert AwsResponses.calls.count(("ListAccounts", "")) == 1
+        assert AwsResponses.calls.count(("ListRegions", "")) == 1
+
+
+def run_anvil_cli(
+    config: Path, environment: dict[str, str], *args: str, engine: str = "rust"
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "anvil.cli",
+            "run",
+            "--engine",
+            engine,
+            "--config-file",
+            str(config),
+            "--dry-run",
+            "--benchmark",
+            *args,
+        ],
+        env={
+            "ANVIL_RUST_ENGINE": str(BINARY),
+            **environment,
+            "PYTHONIOENCODING": "utf-8",
+        },
+        cwd=config.parent,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+
+
+def test_aws_fail_fast_records_match_python(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Omit accounts still in the queue and retain finalizer results in both engines."""
+    AwsResponses.member_accounts = True
+    configure_aws(
+        workflow_config,
+        fail_fast=True,
+        max_workers=1,
+        regions=[REGIONS[0]],
+        tasks=[
+            {"name": "noop_fail"},
+            {"id": "ordinary", "name": "noop"},
+            {
+                "id": "finalize",
+                "name": "noop",
+                "depends_on": ["noop_fail"],
+                "always_run": True,
+            },
+        ],
+    )
+    results_dir = tmp_path / "results/mixed"
+    previous_runs: set[Path] = set()
+    outcomes = {}
+    for engine in ("python", "rust"):
+        run = run_anvil_cli(workflow_config, aws_environment, engine=engine)
+        assert run.returncode == 1, run.stderr
+        runs = set(results_dir.iterdir())
+        (current_run,) = runs - previous_runs
+        previous_runs = runs
+        records = [
+            json.loads(line)
+            for line in (current_run / "results.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        outcomes[engine] = [
+            (
+                row["entity_id"],
+                row.get("task_id"),
+                row["status"],
+                row.get("skip_reason"),
+            )
+            for row in records
+        ]
+    assert (
+        outcomes["rust"]
+        == outcomes["python"]
+        == [
+            (ACCOUNT, None, "error", None),
+            (ACCOUNT, "noop_fail", "error", None),
+            (ACCOUNT, "ordinary", "skipped", "fail_fast"),
+            (ACCOUNT, "finalize", "success", None),
+        ]
+    )
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_anvil_cli_writes_rust_run_artifacts(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path, failed: bool
+) -> None:
+    """Use the normal Anvil entry point and inspect its standard result files."""
+    if failed:
+        AwsResponses.fail_region = REGIONS[0]
+    else:
+        AwsResponses.member_accounts = True
+    run = run_anvil_cli(workflow_config, aws_environment)
+    assert run.returncode == int(failed), run.stderr
+    (result_dir,) = (tmp_path / "results/mixed").iterdir()
+    summary = json.loads((result_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["state"] == (
+        "completed_with_failures" if failed else "completed_success"
+    )
+    assert summary["benchmark"]["rust_subprocess_seconds"] > 0
+    assert [auth["status"] for auth in summary["auth"]] == ["success"]
+    target = json.loads(
+        (result_dir / "targets/rust-aws-mixed.json").read_text(encoding="utf-8")
+    )
+    assert target["dry_run"] is True
+    assert target["total_entities"] == (1 if failed else 2)
+    assert len(target["entities"][0]["tasks"]) == 16
+    results_file = result_dir / "results.jsonl"
+    query = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "anvil.cli",
+            "results",
+            "--results-file",
+            str(results_file),
+        ],
+        env=aws_environment,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert query.returncode == 0, query.stderr
+    assert "count_vpc" in query.stdout and "noop" in query.stdout
+    if failed:
+        AwsResponses.fail_region = None
+        AwsResponses.ec2_accounts.clear()
+        rerun = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "anvil.cli",
+                "results",
+                "--results-file",
+                str(results_file),
+                "--rerun",
+            ],
+            env={**aws_environment, "ANVIL_RUST_ENGINE": str(BINARY)},
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        assert rerun.returncode == 0, rerun.stderr
+        (rerun_dir,) = [
+            path for path in result_dir.parent.iterdir() if path != result_dir
+        ]
+        records = [
+            json.loads(line)
+            for line in (rerun_dir / "results.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        assert {record["engine"] for record in records} == {"rust"}
+        assert all(record["dry_run"] for record in records)
+        assert [
+            record["task_id"] for record in records if record["record_type"] == "task"
+        ] == ["count_vpc"]
+        assert set(AwsResponses.ec2_accounts) == {(ACCOUNT, REGIONS[0])}
+
+
+def test_anvil_cli_runs_existing_boto3_task_and_postprocessor(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Run Python and native tasks against both direct and assumed AWS accounts."""
+    AwsResponses.member_accounts = True
+    set_tasks(
+        workflow_config, [{"name": "count_vpc"}, {"name": "count_subnets_with_timings"}]
+    )
+    configure_aws(
+        workflow_config,
+        regions=list(REGIONS[:2]),
+        post_run=[{"processor": "sarif_report", "output": "inventory.sarif"}],
+    )
+    run = run_anvil_cli(workflow_config, aws_environment)
+    assert run.returncode == 0, run.stderr
+    (result_dir,) = (tmp_path / "results/mixed").iterdir()
+    summary = json.loads((result_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["benchmark"]["rust_subprocess_seconds"] > 0
+    target = json.loads(
+        (result_dir / "targets/rust-aws-mixed.json").read_text(encoding="utf-8")
+    )
+    for entity in target["entities"]:
+        assert len(entity["tasks"]) == 4
+        for count, subnet in zip(
+            entity["tasks"][::2], entity["tasks"][1::2], strict=True
+        ):
+            assert count["status"] == subnet["status"] == "success"
+            assert subnet["result"]["summary"]["total_subnets"] == 1
+            assert subnet["actions"] == [
+                f"Counted 1 subnet(s) in account {entity['id']} region {subnet['region']}"
+            ]
+    assert sorted(AwsResponses.subnet_accounts) == [
+        (account, region) for account in (ACCOUNT, MEMBER) for region in REGIONS[:2]
+    ]
+    report = result_dir / "reports/rust-aws-mixed-inventory.sarif"
+    assert json.loads(report.read_text(encoding="utf-8"))["version"] == "2.1.0"
+
+
+def test_anvil_cli_preserves_account_scoped_tasks(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Run an account-scoped task once through Rust across two regions."""
+    set_tasks(
+        workflow_config,
+        [
+            {"name": "count_vpc"},
+            {
+                "name": "get_aws_inline_policies",
+                "depends_on": ["count_vpc"],
+                "dependency_data": {"regions": {"task_id": "count_vpc"}},
+            },
+        ],
+    )
+    configure_aws(
+        workflow_config,
+        mode="accounts",
+        include=[ACCOUNT],
+        regions=list(REGIONS[:2]),
+        metadata={"types": ["user"]},
+    )
+    run = run_anvil_cli(workflow_config, aws_environment, "--progress", "bar")
+    assert run.returncode == 0, run.stderr
+    (result_dir,) = (tmp_path / "results/mixed").iterdir()
+    summary = json.loads((result_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["benchmark"]["rust_subprocess_seconds"] > 0
+    target = json.loads(
+        (result_dir / "targets/rust-aws-mixed.json").read_text(encoding="utf-8")
+    )
+    (entity,) = target["entities"]
+    assert [(task["task_name"], task["status"]) for task in entity["tasks"]] == [
+        ("count_vpc", "success"),
+        ("count_vpc", "success"),
+        ("get_aws_inline_policies", "success"),
+    ]
+    assert [call for call in AwsResponses.calls if call[0] == "ListUsers"] == [
+        ("ListUsers", ACCOUNT)
+    ]
+
+
+def test_anvil_cli_records_aws_authentication_failure(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    AwsResponses.deny_base_identity = True
+    run = run_anvil_cli(workflow_config, aws_environment)
+    assert run.returncode == 1
+    (result_dir,) = (tmp_path / "results/mixed").iterdir()
+    summary = json.loads((result_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["state"] == "auth_failed"
+    (auth,) = summary["auth"]
+    assert auth["status"] == "error"
+    assert auth["message"] == "Access denied when calling AWS."
+    assert auth["remediation"] == "Verify IAM permissions."
+    assert summary["targets"] == []
+    assert list((result_dir / "targets").iterdir()) == []
+    assert AwsResponses.calls == [("GetCallerIdentity", "")]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_anvil_cli_preserves_organization_task_and_regional_dependency(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path, failed: bool
+) -> None:
+    """Use the management identity for both setup and a regional fan-in finalizer."""
+    AwsResponses.member_accounts = True
+    if failed:
+        AwsResponses.fail_region = REGIONS[0]
+    set_tasks(
+        workflow_config,
+        [
+            {"name": "get_organization_structure", "id": "org"},
+            {
+                "name": "count_subnets_with_timings",
+                "depends_on": ["org"],
+                "dependency_data": {
+                    "organization_id": {
+                        "task_id": "org",
+                        "path": "result.organization_id",
+                    }
+                },
+            },
+            {"name": "count_vpc", "depends_on": ["count_subnets_with_timings"]},
+            {
+                "name": "get_organization_structure",
+                "id": "after-regions",
+                "depends_on": ["count_vpc"],
+                "always_run": True,
+                "dependency_data": {"vpc_results": {"task_id": "count_vpc"}},
+            },
+        ],
+    )
+    configure_aws(
+        workflow_config, include=[MEMBER], regions=list(REGIONS[:2]), fail_fast=True
+    )
+    run = run_anvil_cli(workflow_config, aws_environment)
+    assert run.returncode == int(failed), run.stderr
+    assert AwsResponses.calls.count(("ListRoots", "")) == 2
+    assert sorted(AwsResponses.subnet_accounts) == [
+        (MEMBER, region) for region in REGIONS[: 1 if failed else 2]
+    ]
+    (result_dir,) = (tmp_path / "results/mixed").iterdir()
+    summary = json.loads((result_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["benchmark"]["rust_subprocess_seconds"] > 0
+    document = json.loads(
+        (result_dir / "targets/rust-aws-mixed.json").read_text(encoding="utf-8")
+    )
+    assert [task["task_id"] for task in document["tasks"]] == ["org", "after-regions"]
+    assert all(
+        task["result"]["organization_id"] == "o-fixture" for task in document["tasks"]
+    )
+    if failed:
+        (entity,) = document["entities"]
+        assert [task["status"] for task in entity["tasks"]] == [
+            "success",
+            "error",
+            "skipped",
+            "skipped",
+        ]

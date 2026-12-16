@@ -24,6 +24,7 @@ from anvil.provider_lifecycle import CoordinateLifecycleState
 from anvil.provider_loader import load_provider
 from anvil.progress import (
     ProgressCallback,
+    ProgressEvent,
     ProgressPhase,
     ProgressReporter,
     ProgressTarget,
@@ -88,6 +89,17 @@ def _load_provider(provider_name: str) -> Provider:
     return load_provider(provider_name)
 
 
+def _load_rust_provider(provider_name: str) -> Provider:
+    """Use native cloud API adapters where available for Rust workflows."""
+    if provider_name in {"datadog", "gcp"}:
+        from anvil._rust_cloud import RustDatadogProvider, RustGcpProvider
+
+        return (
+            RustDatadogProvider() if provider_name == "datadog" else RustGcpProvider()
+        )
+    return _load_provider(provider_name)
+
+
 def _close_provider(provider: Provider) -> None:
     """Close optional provider-wide resources after target execution."""
 
@@ -127,6 +139,21 @@ class TargetExecutionOutcome:
     index: int
     target_result: TargetResult
     cancelled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _NativeAwsTarget:
+    index: int
+    target: TargetDescriptor
+
+    @property
+    def exclusive_execution_keys(self) -> tuple[object, ...]:
+        # Separate Rust processes cannot share their organization locks.
+        return (
+            (("native-aws-organization",),)
+            if self.target.mode == "organization"
+            else ()
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,11 +383,14 @@ def prepare_target(
     auth_cache: AuthCheckCache,
     benchmark_enabled: bool = False,
     progress_callback: ProgressCallback | None = None,
+    rust_scheduler: bool = False,
 ) -> PreparedTarget:
     started_perf = time.perf_counter()
     recorder = BenchmarkRecorder(enabled=benchmark_enabled)
     with recorder.phase("prepare_target_seconds"):
-        provider = _load_provider(target.provider)
+        provider = (_load_rust_provider if rust_scheduler else _load_provider)(
+            target.provider
+        )
         progress = (
             ProgressReporter(
                 target=ProgressTarget(
@@ -1915,7 +1945,9 @@ def _record_entity_execution_metrics(
     )
 
 
-def _run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionOutcome:
+def _run_prepared_target(
+    *, prepared_target: PreparedTarget, rust_scheduler: bool = False
+) -> TargetExecutionOutcome:
     if prepared_target.context is None:
         raise ValueError("Prepared target is not runnable.")
 
@@ -1972,14 +2004,25 @@ def _run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionO
             context.progress.emit(
                 ProgressPhase.EXECUTING, total=len(execution_plan.execution_targets)
             )
-        target_result = _execute_provider_targets(
-            provider=provider,
-            target=target,
-            execution_targets=execution_plan.execution_targets,
-            configured_execution_target=execution_plan.configured_target,
-            benchmark_data=benchmark_data,
-            context=context,
-        )
+        if rust_scheduler:
+            from anvil._rust_provider import execute_prepared_provider
+
+            target_result = execute_prepared_provider(
+                provider=provider,
+                target=target,
+                execution_targets=execution_plan.execution_targets,
+                benchmark_data=benchmark_data,
+                context=context,
+            )
+        else:
+            target_result = _execute_provider_targets(
+                provider=provider,
+                target=target,
+                execution_targets=execution_plan.execution_targets,
+                configured_execution_target=execution_plan.configured_target,
+                benchmark_data=benchmark_data,
+                context=context,
+            )
     except Exception as error:
         target_result = TargetResult.create(
             target_name=target.name,
@@ -2010,18 +2053,24 @@ def _run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionO
     )
 
 
-def run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionOutcome:
+def run_prepared_target(
+    *, prepared_target: PreparedTarget, rust_scheduler: bool = False
+) -> TargetExecutionOutcome:
     """Execute one prepared target and release provider-wide resources."""
 
     try:
-        return _run_prepared_target(prepared_target=prepared_target)
+        return _run_prepared_target(
+            prepared_target=prepared_target, rust_scheduler=rust_scheduler
+        )
     finally:
         _close_provider(prepared_target.provider)
 
 
 def _next_eligible_target(
-    *, pending: deque[PreparedTarget], active_execution_keys: set[object]
-) -> PreparedTarget | None:
+    *,
+    pending: deque[PreparedTarget | _NativeAwsTarget],
+    active_execution_keys: set[object],
+) -> PreparedTarget | _NativeAwsTarget | None:
 
     # Providers may allow matching targets in one YAML but require exclusive
     # execution. We enforce that only at execution admission so preparation can
@@ -2038,7 +2087,7 @@ def _next_eligible_target(
 
 
 def _prepared_target_execution_keys(
-    prepared_target: PreparedTarget,
+    prepared_target: PreparedTarget | _NativeAwsTarget,
 ) -> tuple[object, ...]:
     return prepared_target.exclusive_execution_keys
 
@@ -2083,6 +2132,9 @@ def _run_target_pipeline(
     cli_exclude: list[str] | None,
     benchmark_enabled: bool = False,
     progress_callback: ProgressCallback | None = None,
+    rust_scheduler: bool = False,
+    mixed_rust_targets: frozenset[str] = frozenset(),
+    rust_aws_tasks: tuple[tuple[str, str], ...] = (),
 ) -> tuple[list[AuthResult], list[TargetResult], EngineState]:
 
     # Preparation and execution complete out of order, but final EngineResult
@@ -2093,7 +2145,7 @@ def _run_target_pipeline(
 
     # Prepared targets wait here until an execution slot is free and any
     # same-organization exclusion has cleared.
-    ready_targets: deque[PreparedTarget] = deque()
+    ready_targets: deque[PreparedTarget | _NativeAwsTarget] = deque()
     active_execution_keys: set[object] = set()
     preparation_cache = SingleFlightCache[object, object]()
     auth_cache = AuthCheckCache()
@@ -2101,6 +2153,41 @@ def _run_target_pipeline(
     if targets:
         worker_limit = max(1, min(max_parallel_targets, len(targets)))
         scheduled_targets = list(enumerate(targets))
+        native_aws = {
+            index
+            for index, target in scheduled_targets
+            if target.provider == "aws" and target.name in mixed_rust_targets
+        }
+        ready_targets.extend(
+            _NativeAwsTarget(index, target)
+            for index, target in scheduled_targets
+            if index in native_aws
+        )
+
+        def scheduler_options(index: int) -> dict[str, bool]:
+            if rust_scheduler or targets[index].name in mixed_rust_targets:
+                return {"rust_scheduler": True}
+            return {}
+
+        def execute_aws(job: _NativeAwsTarget) -> EngineResult:
+            from anvil._rust_engine import run_rust_aws_target
+
+            def report(event: ProgressEvent) -> None:
+                assert progress_callback is not None
+                progress_callback(
+                    replace(event, target=replace(event.target, index=job.index))
+                )
+
+            return run_rust_aws_target(
+                target=job.target,
+                include=cli_include,
+                exclude=cli_exclude,
+                dry_run=cli_dry_run,
+                benchmark=benchmark_enabled,
+                python_tasks=rust_aws_tasks,
+                progress_callback=report if progress_callback is not None else None,
+            )
+
         if progress_callback is not None:
             for index, target in scheduled_targets:
                 ProgressReporter(
@@ -2135,11 +2222,14 @@ def _run_target_pipeline(
                     auth_cache=auth_cache,
                     benchmark_enabled=benchmark_enabled,
                     progress_callback=progress_callback,
+                    **scheduler_options(index),
                 ): index
                 for index, target in scheduled_targets
+                if index not in native_aws
             }
             execution_futures: dict[
-                Future[PreparedTarget | TargetExecutionOutcome], PreparedTarget
+                Future[TargetExecutionOutcome | EngineResult],
+                PreparedTarget | _NativeAwsTarget,
             ] = {}
 
             # This loop coordinates two concurrent flows:
@@ -2155,13 +2245,22 @@ def _run_target_pipeline(
                     if next_target is None:
                         break
 
-                    future = cast(
-                        Future[PreparedTarget | TargetExecutionOutcome],
-                        execute_executor.submit(
-                            run_prepared_target, prepared_target=next_target
-                        ),
-                    )
-                    execution_futures[future] = next_target
+                    if isinstance(next_target, _NativeAwsTarget):
+                        execution_future = execute_executor.submit(
+                            execute_aws, next_target
+                        )
+                    else:
+                        execution_future = execute_executor.submit(
+                            run_prepared_target,
+                            prepared_target=next_target,
+                            **scheduler_options(next_target.index),
+                        )
+                    execution_futures[
+                        cast(
+                            Future[TargetExecutionOutcome | EngineResult],
+                            execution_future,
+                        )
+                    ] = next_target
 
                     active_execution_keys.update(
                         _prepared_target_execution_keys(next_target)
@@ -2204,6 +2303,14 @@ def _run_target_pipeline(
                     )
 
                     outcome = future.result()
+                    if isinstance(outcome, EngineResult):
+                        index = prepared_target.index
+                        if outcome.auth_results:
+                            auth_results_by_index[index] = outcome.auth_results[0]
+                        if outcome.target_results:
+                            target_results_by_index[index] = outcome.target_results[0]
+                        execution_state = _elevate_state(execution_state, outcome.state)
+                        continue
                     if not isinstance(outcome, TargetExecutionOutcome):
                         raise TypeError("target execution returned a prepared target")
                     target_results_by_index[outcome.index] = outcome.target_result
@@ -2243,6 +2350,9 @@ def run_multiple_targets(
     cli_exclude: list[str] | None,
     benchmark_enabled: bool = False,
     progress_callback: ProgressCallback | None = None,
+    rust_scheduler: bool = False,
+    mixed_rust_targets: frozenset[str] = frozenset(),
+    rust_aws_tasks: tuple[tuple[str, str], ...] = (),
 ) -> EngineResult:
     """Prepare and execute configured targets.
 
@@ -2254,6 +2364,9 @@ def run_multiple_targets(
         cli_exclude: Optional CLI exclude override.
         benchmark_enabled: Whether to record diagnostic benchmark data.
         progress_callback: Optional observer for provider-neutral progress events.
+        rust_scheduler: Use Rust to schedule tasks for supported provider targets.
+        mixed_rust_targets: Configured names routed to Rust in a mixed workflow.
+        rust_aws_tasks: Python task names and scopes for the native AWS runner.
 
     Returns:
         Aggregated authentication and target execution results.
@@ -2269,6 +2382,9 @@ def run_multiple_targets(
             cli_exclude=cli_exclude,
             benchmark_enabled=benchmark_enabled,
             progress_callback=progress_callback,
+            rust_scheduler=rust_scheduler,
+            mixed_rust_targets=mixed_rust_targets,
+            rust_aws_tasks=rust_aws_tasks,
         )
     recorder.update(
         {"max_parallel_targets": max_parallel_targets, "target_count": len(targets)}

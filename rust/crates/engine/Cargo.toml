@@ -1,0 +1,23 @@
+[package]
+name = "anvil-rust-engine"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anvil-task-contract.workspace = true
+aws-config = "1"
+aws-credential-types = "1"
+aws-sdk-account = "1"
+aws-sdk-ec2 = "1"
+aws-sdk-organizations = "1"
+aws-sdk-sts = "1"
+chrono = { version = "0.4", default-features = false, features = ["now"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+globset = "0.4"
+google-cloud-auth = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }

@@ -31,6 +31,7 @@ AVAILABLE_FIELDS = [
     "config_file",
     "config_file_resolved",
     "dry_run",
+    "engine",
     "duration_seconds",
     "ended_at",
     "entity_id",
@@ -128,15 +129,27 @@ def build_jsonl_records_for_target(
 
 
 def write_jsonl_records(
-    *, path: Path, target_results: list[TargetResult], config_file: Path | None = None
+    *,
+    path: Path,
+    target_results: list[TargetResult],
+    config_file: Path | None = None,
+    engine: str | None = None,
+    target_engines: dict[str, str] | None = None,
 ) -> int:
     """Write flattened result records and return the number of records written."""
     record_count = 0
     with path.open("w", encoding="utf-8") as handle:
         for target_result in target_results:
+            target_engine = (
+                target_engines.get(target_result.target_name)
+                if target_engines is not None
+                else engine
+            )
             for record in build_jsonl_records_for_target(
                 target_result, config_file=config_file
             ):
+                if target_engine is not None:
+                    record["engine"] = target_engine
                 handle.write(json.dumps(record, separators=(",", ":")))
                 handle.write("\n")
                 record_count += 1
@@ -489,7 +502,13 @@ def _narrow_target_for_failed_entity(
 
     failed_entity_id = sorted(failed_entity_ids)[0]
     return replace(
-        target, include=[failed_entity_id], exclude=None, regions=regions, tasks=tasks
+        target,
+        include=None if target.provider == "datadog" else [failed_entity_id],
+        exclude=None,
+        regions=regions,
+        tasks=tasks,
+        dry_run=target.dry_run
+        or any(record.get("dry_run") is True for record in records),
     )
 
 
@@ -513,7 +532,14 @@ def _narrow_target_for_failure_records(
         tasks = _expand_task_ids_with_dependencies(
             selected_ids=failed_task_ids, tasks=target.tasks
         )
-        return [replace(target, tasks=tasks or target.tasks)]
+        return [
+            replace(
+                target,
+                tasks=tasks or target.tasks,
+                dry_run=target.dry_run
+                or any(record.get("dry_run") is True for record in records),
+            )
+        ]
 
     records_by_entity: dict[str, list[dict[str, object]]] = defaultdict(list)
     for record in records:

@@ -198,9 +198,18 @@ def _build_run_id() -> str:
 
 
 def _create_results_run_dir(*, config_file: Path) -> Path:
-    run_dir = Path.cwd() / "results" / config_file.stem / _build_run_id()
-    run_dir.mkdir(parents=True)
-    return run_dir
+    parent = Path.cwd() / "results" / config_file.stem
+    run_id = _build_run_id()
+    run_dir = parent / run_id
+    suffix = 1
+    while True:
+        try:
+            run_dir.mkdir(parents=True)
+        except FileExistsError:
+            run_dir = parent / f"{run_id}-{suffix}"
+            suffix += 1
+        else:
+            return run_dir
 
 
 def _target_result_file_path(*, target_results_dir: Path, target_name: str) -> Path:
@@ -216,7 +225,11 @@ def _target_result_file_path(*, target_results_dir: Path, target_name: str) -> P
 
 
 def _write_run_results(
-    *, config_file: Path, engine_result: EngineResult
+    *,
+    config_file: Path,
+    engine_result: EngineResult,
+    engine: str | None = None,
+    target_engines: dict[str, str] | None = None,
 ) -> WrittenRunResults:
     run_dir = _create_results_run_dir(config_file=config_file)
     target_results_dir = run_dir / "targets"
@@ -258,9 +271,15 @@ def _write_run_results(
         path=jsonl_path,
         target_results=engine_result.target_results,
         config_file=config_file,
+        engine=engine,
+        target_engines=target_engines,
     )
 
     summary = engine_result.build_summary()
+    if engine is not None:
+        summary["engine"] = engine
+    if target_engines is not None:
+        summary["target_engines"] = target_engines
     summary_path = run_dir / "summary.json"
 
     summary_json = json.dumps(summary, indent=2)
@@ -324,6 +343,9 @@ def _execute_targets(
     args: argparse.Namespace,
     cli_include: list[str] | None,
     cli_exclude: list[str] | None,
+    rust_scheduler: bool = False,
+    mixed_rust_targets: frozenset[str] = frozenset(),
+    rust_aws_tasks: tuple[tuple[str, str], ...] = (),
 ) -> EngineResult:
     """Execute targets with the configured terminal progress renderer.
 
@@ -333,6 +355,9 @@ def _execute_targets(
         args: Parsed CLI arguments containing execution controls.
         cli_include: Optional CLI include override.
         cli_exclude: Optional CLI exclude override.
+        rust_scheduler: Use Rust scheduling for the prepared provider targets.
+        mixed_rust_targets: Configured target names routed to Rust.
+        rust_aws_tasks: Python task names and scopes used by native AWS.
 
     Returns:
         Aggregated engine results for the configured targets.
@@ -349,6 +374,9 @@ def _execute_targets(
             cli_include=cli_include,
             cli_exclude=cli_exclude,
             benchmark_enabled=getattr(args, "benchmark", False),
+            rust_scheduler=rust_scheduler,
+            mixed_rust_targets=mixed_rust_targets,
+            rust_aws_tasks=rust_aws_tasks,
         )
 
     with terminal_progress:
@@ -360,35 +388,109 @@ def _execute_targets(
             cli_exclude=cli_exclude,
             benchmark_enabled=getattr(args, "benchmark", False),
             progress_callback=terminal_progress.handle,
+            rust_scheduler=rust_scheduler,
+            mixed_rust_targets=mixed_rust_targets,
+            rust_aws_tasks=rust_aws_tasks,
         )
 
 
 def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> int:
-    loaded_config: LoadedConfig = _load_targets_from_config_file(config_file)
-    _validate_cli_overrides(loaded_config=loaded_config, args=args)
+    loaded_config = None
+    rust_plan = None
+    target_engines = None
+    if getattr(args, "engine", "python") == "rust":
+        from anvil._rust_engine import plan_workflow
 
-    engine_result = _execute_targets(
-        targets=loaded_config.targets,
-        max_parallel_targets=loaded_config.max_parallel_targets,
-        args=args,
-        cli_include=args.include,
-        cli_exclude=args.exclude,
-    )
+        rust_plan = plan_workflow(config_file)
+        if rust_plan.compatibility_reason:
+            __LOGGER__.info(
+                "Using the Python engine for %s", rust_plan.compatibility_reason
+            )
+
+    using_rust = rust_plan is not None and rust_plan.compatibility_reason is None
+    prepared_rust = rust_plan is not None and rust_plan.prepared_providers
+    if (
+        rust_plan is not None
+        and using_rust
+        and not prepared_rust
+        and not rust_plan.mixed
+    ):
+        from anvil._rust_engine import run_rust_workflow
+
+        if rust_plan.has_post_run:
+            loaded_config = _load_targets_from_config_file(config_file)
+        engine_result = run_rust_workflow(
+            config_file=config_file,
+            include=args.include,
+            exclude=args.exclude,
+            dry_run=args.dry_run,
+            benchmark=args.benchmark,
+            python_tasks=rust_plan.python_tasks,
+            terminal_progress=getattr(args, "terminal_progress", None),
+        )
+    else:
+        loaded_config = _load_targets_from_config_file(config_file)
+        _validate_cli_overrides(loaded_config=loaded_config, args=args)
+        mixed_rust_targets = frozenset()
+        if rust_plan is not None and rust_plan.mixed:
+            from anvil._rust_engine import RUST_PROVIDERS
+
+            mixed_rust_targets = frozenset(
+                target.name
+                for target in loaded_config.targets
+                if target.provider in RUST_PROVIDERS
+            )
+            target_engines = _target_engines(loaded_config.targets, mixed_rust_targets)
+        engine_result = _execute_targets(
+            targets=loaded_config.targets,
+            max_parallel_targets=loaded_config.max_parallel_targets,
+            args=args,
+            cli_include=args.include,
+            cli_exclude=args.exclude,
+            rust_scheduler=prepared_rust,
+            mixed_rust_targets=mixed_rust_targets,
+            rust_aws_tasks=rust_plan.python_tasks if rust_plan is not None else (),
+        )
     written_results = _write_run_results(
-        config_file=config_file, engine_result=engine_result
+        config_file=config_file,
+        engine_result=engine_result,
+        engine=(
+            _combined_engine(target_engines)
+            if target_engines is not None
+            else "rust"
+            if using_rust
+            else None
+        ),
+        target_engines=target_engines,
     )
-    run_configured_post_processors(
-        targets=loaded_config.targets,
-        target_results=engine_result.target_results,
-        run_dir=written_results.run_dir,
-        summary_path=written_results.summary_path,
-        summary=written_results.summary,
-        target_result_paths=written_results.target_result_paths,
-    )
+    if loaded_config is not None:
+        run_configured_post_processors(
+            targets=loaded_config.targets,
+            target_results=engine_result.target_results,
+            run_dir=written_results.run_dir,
+            summary_path=written_results.summary_path,
+            summary=written_results.summary,
+            target_result_paths=written_results.target_result_paths,
+        )
     if _summary_has_queryable_failures(written_results.summary):
         _print_failure_followups(results_file=written_results.jsonl_path)
 
     return 0 if engine_result.state is EngineState.COMPLETED_SUCCESS else 1
+
+
+def _target_engines(
+    targets: list[TargetDescriptor], rust_targets: frozenset[str]
+) -> dict[str, str]:
+    """Report the selected scheduler for each configured target."""
+    return {
+        target.name: "rust" if target.name in rust_targets else "python"
+        for target in targets
+    }
+
+
+def _combined_engine(target_engines: dict[str, str]) -> str:
+    engines = set(target_engines.values())
+    return next(iter(engines)) if len(engines) == 1 else "mixed"
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -1210,15 +1312,79 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
             print(f"No configured targets matched failures for {config_file}.")
             continue
 
-        engine_result = _execute_targets(
-            targets=rerun_targets,
-            max_parallel_targets=loaded_config.max_parallel_targets,
-            args=args,
-            cli_include=None,
-            cli_exclude=None,
+        rust_rerun = any(record.get("engine") == "rust" for record in config_failures)
+        rust_plan = None
+        if rust_rerun:
+            from anvil._rust_engine import plan_workflow
+
+            rust_plan = plan_workflow(config_file)
+        prepared_rust = rust_plan is not None and rust_plan.prepared_providers
+        target_engines = (
+            _target_engines(rerun_targets, frozenset())
+            if any(record.get("engine") == "python" for record in config_failures)
+            else None
         )
+        if (
+            rust_plan is not None
+            and rust_plan.compatibility_reason is None
+            and not prepared_rust
+            and not rust_plan.mixed
+        ):
+            from anvil._rust_engine import run_rust_rerun
+
+            engine_result = run_rust_rerun(
+                targets=rerun_targets,
+                max_parallel_targets=loaded_config.max_parallel_targets,
+                plan=rust_plan,
+                dry_run=args.dry_run,
+                benchmark=args.benchmark,
+                terminal_progress=getattr(args, "terminal_progress", None),
+            )
+            engine = "rust"
+        else:
+            mixed_rust_targets = frozenset()
+            if rust_plan is not None and rust_plan.mixed:
+                from anvil._rust_engine import RUST_PROVIDERS
+
+                rust_failure_targets = {
+                    target_name
+                    for record in config_failures
+                    if record.get("engine") == "rust"
+                    and isinstance(target_name := record.get("target"), str)
+                }
+                mixed_rust_targets = frozenset(
+                    target.name
+                    for target in rerun_targets
+                    if target.name in rust_failure_targets
+                    and target.provider in RUST_PROVIDERS
+                )
+                target_engines = _target_engines(rerun_targets, mixed_rust_targets)
+            if rust_plan is not None and rust_plan.compatibility_reason:
+                __LOGGER__.info(
+                    "Using the Python engine for %s", rust_plan.compatibility_reason
+                )
+            engine_result = _execute_targets(
+                targets=rerun_targets,
+                max_parallel_targets=loaded_config.max_parallel_targets,
+                args=args,
+                cli_include=None,
+                cli_exclude=None,
+                rust_scheduler=prepared_rust,
+                mixed_rust_targets=mixed_rust_targets,
+                rust_aws_tasks=rust_plan.python_tasks if rust_plan is not None else (),
+            )
+            engine = (
+                _combined_engine(target_engines)
+                if target_engines is not None
+                else "rust"
+                if prepared_rust
+                else None
+            )
         written_results = _write_run_results(
-            config_file=config_file, engine_result=engine_result
+            config_file=config_file,
+            engine_result=engine_result,
+            engine=engine,
+            target_engines=target_engines,
         )
         if _summary_has_queryable_failures(written_results.summary):
             _print_failure_followups(results_file=written_results.jsonl_path)
@@ -1413,6 +1579,12 @@ def main() -> None:
     _add_common_config_args(run_parser)
     _add_log_level_arg(run_parser)
     _add_progress_arg(run_parser)
+    run_parser.add_argument(
+        "--engine",
+        choices=("python", "rust"),
+        default="python",
+        help="Select the Python engine or experimental Rust support for AWS, Azure, Datadog, and GCP.",
+    )
     run_parser.add_argument(
         "--dry-run",
         action="store_true",
