@@ -106,6 +106,17 @@ pub fn resolve(jobs: &mut [(PathBuf, Value)]) -> Result<()> {
     for (_, config) in jobs {
         for target in config["targets"].as_array_mut().ok_or("missing targets")? {
             let (provider, allowed): (&str, &[&str]) = match target["provider"]["name"].as_str() {
+                Some("github") => (
+                    "github",
+                    &[
+                        "api_url",
+                        "api_version",
+                        "token_env",
+                        "app_id",
+                        "private_key_env",
+                        "private_key_path",
+                    ],
+                ),
                 Some("datadog") => ("datadog", &OPTIONS),
                 Some("cloudflare") => (
                     "cloudflare",

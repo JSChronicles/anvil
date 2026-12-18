@@ -242,6 +242,20 @@ const CLOUD: &[(&str, &[&str])] = &[
             "remove_account_member",
         ],
     ),
+    (
+        "github",
+        &[
+            "list_member",
+            "list_team",
+            "list_team_member",
+            "audit_repo_security_settings",
+            "audit_branch_protection",
+            "audit_rulesets",
+            "list_code_scanning_alert",
+            "list_dependabot_alert",
+            "list_secret_scanning_alert",
+        ],
+    ),
     ("gcp", &["get_project_info"]),
     (
         "datadog",
@@ -277,7 +291,7 @@ pub struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub fn resolve(config: &'a Value, all: &'a [Component]) -> Result<Self> {
+    pub fn resolve(config: &'a Value, all: &'a [Component], needs_auth: bool) -> Result<Self> {
         let mut components = Vec::new();
         let mut missing = None;
         let mut aws = std::collections::BTreeSet::new();
@@ -291,6 +305,18 @@ impl<'a> Plan<'a> {
             let provider = target["provider"]["name"]
                 .as_str()
                 .ok_or("missing provider")?;
+            // GitHub App signing, netrc and gh credentials still use PyGithub.
+            if provider == "github" && needs_auth {
+                let options = &target["provider"]["options"];
+                let implicit = options.get("token_env").is_none()
+                    && !["GITHUB_TOKEN", "GH_TOKEN"]
+                        .iter()
+                        .any(|key| env::var(key).is_ok_and(|s| !s.trim().is_empty()));
+                if options.get("app_id").is_some() || implicit {
+                    adapters.insert(index);
+                    missing.get_or_insert_with(|| "GitHub requires GITHUB_TOKEN, GH_TOKEN, token_env or Python authentication".into());
+                }
+            }
             if provider == "aws" {
                 if !matches!(
                     target["provider"]["mode"].as_str(),

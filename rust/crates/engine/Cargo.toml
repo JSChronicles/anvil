@@ -30,6 +30,7 @@ aws-sdk-organizations = "1"
 aws-sdk-sts = "1"
 chrono = { version = "0.4", default-features = false, features = ["now"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+octocrab = { version = "0.55.6", default-features = false, features = ["default-client", "rustls", "rustls-aws-lc-rs", "rustls-webpki-tokio", "timeout"] }
 globset = "0.4"
 google-cloud-auth = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

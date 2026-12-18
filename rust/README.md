@@ -27,9 +27,26 @@ any native provider. Folder components use the existing directory layout.
 | --- | --- | --- |
 | AWS | `organization`, `accounts` | `count_vpc`, `list_non_org_cloudtrail`, five inactive-account tasks below |
 | Cloudflare | `accounts`, `zones` | `list_zone`, `list_account_member`, `list_dns_record`, `remove_account_member` |
+| GitHub via Octocrab | `organizations`, `repositories` | `list_member`, `list_team`, `list_team_member`, `audit_branch_protection`, `audit_repo_security_settings`, `audit_rulesets`, `list_code_scanning_alert`, `list_dependabot_alert`, `list_secret_scanning_alert` |
 | GCP | `projects` | `get_project_info` |
 | Datadog | `organization` | `list_user`, `list_monitor`, `list_dashboard`, `disable_user` |
 | Azure public cloud | `subscriptions`, `tenant` | `count_resource_groups` |
+
+GitHub uses Octocrab for token-backed native targets. Set `GITHUB_TOKEN` or
+`GH_TOKEN`, or select an environment variable with `provider.options.token_env`.
+Named and default GitHub profiles, `api_version` and HTTPS Enterprise `api_url`
+prefixes work with the same YAML. Only use trusted endpoints and profiles.
+`validate --auth` checks local settings without calling GitHub.
+
+Use `repositories` with explicit `owner/repo` values, or `organizations` with
+owner logins. Give organization membership tasks their own target. Repository
+audits in organizations mode discover visible repositories. Both modes require
+`include` and allow narrowing with `--include`. Neither accepts `exclude`.
+See the [multi-target example](../examples/14-github-multi-target.yaml).
+GitHub App, netrc and GitHub CLI credentials, `search_code`, removal tasks and
+Python plugins use the existing Python adapter for the selected target.
+Install `anvil[github]` in that environment. Native member listings project
+the identity fields returned by the list API without extra per-user lookups.
 
 Cloudflare uses `CLOUDFLARE_API_TOKEN` or the paired `CLOUDFLARE_API_KEY` and
 `CLOUDFLARE_EMAIL`. Existing profiles and environment variable overrides work
@@ -397,7 +414,7 @@ result files and uses Rust when rerunning failures from these runs.
   and `get_project_info` use the Google APIs from Rust. Existing project filters,
   region selectors, and `quota_project_id` still apply.
 
-Native tasks for AWS, Azure, Cloudflare, Datadog and GCP run without Python SDK extras.
+Native tasks for AWS, Azure, Cloudflare, Datadog, GitHub and GCP run without Python SDK extras.
 Installed Python tasks continue to receive the corresponding SDK session and
 require the extra as before.
 

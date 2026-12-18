@@ -258,6 +258,10 @@ fn rerun_failures(
                     .as_object_mut()
                     .ok_or("invalid target")?
                     .remove("exclude");
+                // Organization discovery may have expanded into individual repositories.
+                if target["provider"]["name"] == "github" && id.contains('/') {
+                    target["provider"]["mode"] = json!("repositories");
+                }
                 target["include"] = json!([id]);
             }
             if let Some(regions) = scope.regions {

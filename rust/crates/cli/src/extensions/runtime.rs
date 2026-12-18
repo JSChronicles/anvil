@@ -409,7 +409,13 @@ pub fn run_all(
     let all = discover()?;
     let plans = jobs
         .iter()
-        .map(|(_, config)| Plan::resolve(config, &all))
+        .map(|(_, config)| {
+            Plan::resolve(
+                config,
+                &all,
+                args["command"] != "validate" || args["auth"] == true,
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     let need_python = plans.iter().any(|plan| plan.missing.is_some())
         || jobs.iter().any(|(_, config)| {
@@ -512,6 +518,9 @@ pub fn run_all(
                             Some("gcp" | "datadog" | "azure" | "cloudflare")
                         )
                     {
+                        if target["provider"]["name"] == "github" {
+                            checks.retain(|entry| entry["target"] != target["name"]);
+                        }
                         checks.push(adapter(
                             &programs,
                             &adapter_request("auth", target, args),

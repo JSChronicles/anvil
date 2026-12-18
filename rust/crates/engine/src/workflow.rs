@@ -891,7 +891,7 @@ pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
             }
             if matches!(
                 target["provider"]["name"].as_str(),
-                Some("gcp" | "datadog" | "azure" | "cloudflare")
+                Some("gcp" | "datadog" | "azure" | "cloudflare" | "github")
             ) {
                 let cloud = cloud::Cloud::parse(target, options.include, options.exclude)?;
                 if auth {

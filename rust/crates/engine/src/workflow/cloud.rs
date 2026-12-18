@@ -1,5 +1,6 @@
 //! Provider policy for the standalone scheduler. Credentials stay in the engine.
 mod cloudflare;
+mod github;
 use std::collections::BTreeMap;
 
 use anvil_task_contract::{Invocation, ProtocolResult, TaskResult};
@@ -23,6 +24,8 @@ pub struct Cloud {
     regions: Vec<String>,
     #[serde(skip)]
     discover: bool,
+    #[serde(skip)]
+    organization_tasks: bool,
 }
 #[derive(Deserialize)]
 struct Provider {
@@ -34,12 +37,17 @@ struct Provider {
 
 pub enum Runtime {
     Cloud(Session),
+    Github(Box<github::Client>),
     Cloudflare(cloudflare::Client),
     Azure(azure::Session),
 }
 impl Runtime {
     pub async fn task(&self, call: &Invocation) -> TaskResult {
         match self {
+            Self::Github(client) => client
+                .run(call)
+                .await
+                .unwrap_or_else(|err| TaskResult::failure(call, err.to_string())),
             Self::Cloudflare(client) => client
                 .run(call)
                 .await
@@ -63,6 +71,10 @@ impl Cloud {
         let options = &plan.provider.options;
         let (allowed, default): (&[&str], &str) =
             match (plan.provider.name.as_str(), plan.provider.mode.as_str()) {
+                ("github", "organizations" | "repositories") => {
+                    plan.organization_tasks = github::validate(&plan, target)?;
+                    (github::OPTIONS, "global")
+                }
                 ("cloudflare", "accounts" | "zones") => {
                     plan.discover = plan.include.is_none();
                     cloudflare::validate(&plan, target)?;
@@ -193,6 +205,11 @@ impl Cloud {
     }
 
     async fn open(&self) -> ProtocolResult<Runtime> {
+        if self.provider.name == "github" {
+            return Ok(Runtime::Github(Box::new(github::Client::new(
+                &self.provider.options,
+            )?)));
+        }
         if self.provider.name == "cloudflare" {
             return Ok(Runtime::Cloudflare(cloudflare::Client::new(
                 &self.provider.options,
@@ -221,12 +238,21 @@ impl Cloud {
         } else {
             self.open().await.err().map(|e| e.to_string())
         };
+        let success_message = match self.provider.name.as_str() {
+            "gcp" => "GCP authentication is validated at runtime.",
+            "github" => "GitHub token configured. Access is verified on the first request.",
+            _ => "Authenticated successfully.",
+        };
         json!({"target":self.name,"source":source,"status":if error.is_some() {"error"} else {"success"},
-            "message":error.unwrap_or_else(|| if source=="deferred" {"GCP authentication is validated at runtime.".into()} else {"Authenticated successfully.".into()})})
+            "message":error.unwrap_or_else(||success_message.into())})
     }
 
     pub async fn resolve(&self) -> ProtocolResult<(Runtime, Vec<ScopedTarget>)> {
         let session = self.open().await?;
+        if let Runtime::Github(client) = &session {
+            let targets = client.resolve(self).await?;
+            return Ok((session, targets));
+        }
         if let Runtime::Cloudflare(client) = &session {
             let targets = client.resolve(self).await?;
             return Ok((session, targets));
