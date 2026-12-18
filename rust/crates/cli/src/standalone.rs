@@ -18,17 +18,22 @@ pub fn can_plan(handler: arguments::Command, args: &Value) -> bool {
         arguments::Command::Run => args["auto_engine"] == true || args["engine"] == "rust",
         arguments::Command::Validate => {
             args["config_file"].is_array()
-                && ["tasks", "providers", "processors"]
+                || ["tasks", "providers", "processors"]
                     .iter()
-                    .all(|k| args[*k].is_null())
+                    .any(|k| !args[*k].is_null())
         }
         arguments::Command::Results => {
             args["processor"].is_null()
-                || args["processor"]
-                    .as_str()
-                    .is_some_and(|name| extensions::REPORTS.contains(&name))
+                || args["processor"].as_str().is_some_and(|name| {
+                    extensions::REPORTS.contains(&name)
+                        || extensions::discover().is_ok_and(|items| {
+                            items
+                                .iter()
+                                .any(|item| item.kind == "processor" && item.name == name)
+                        })
+                })
         }
-        arguments::Command::List => false,
+        arguments::Command::List => true,
     }
 }
 
@@ -39,7 +44,7 @@ pub(crate) fn execute(
 ) -> Result<bool> {
     use arguments::Command::*;
     match handler {
-        List => extensions::catalog(&args, false).map(|_| true),
+        List => extensions::catalog(&args, false, bridge.as_deref()),
         Results => query(&args, bridge),
         Validate | Run => {
             if args["engine"] == "python" && args["auto_engine"] != true {
@@ -52,7 +57,9 @@ pub(crate) fn execute(
                     .iter()
                     .any(|key| !args[*key].is_null())
             {
-                extensions::catalog(&args, true)?;
+                if !extensions::catalog(&args, true, bridge.as_deref())? {
+                    return Ok(false);
+                }
                 if args["config_file"].is_null() {
                     return Ok(true);
                 }
@@ -63,7 +70,7 @@ pub(crate) fn execute(
                     for key in ["tasks", "providers", "processors"] {
                         selection[key] = json!([]);
                     }
-                    return extensions::catalog(&selection, true).map(|_| true);
+                    return extensions::catalog(&selection, true, bridge.as_deref());
                 }
                 return Err(format!("provide --config-file or {BRIDGE}").into());
             }

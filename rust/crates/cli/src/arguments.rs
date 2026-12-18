@@ -1,5 +1,3 @@
-use std::env;
-
 use serde_json::{Map, Value};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
@@ -610,11 +608,7 @@ fn decimal_digit(character: char) -> Option<char> {
 }
 
 fn display_choices(choices: &[&str]) -> String {
-    if env::var("ANVIL_CLI_PY_MINOR")
-        .ok()
-        .and_then(|minor| minor.parse::<u32>().ok())
-        .is_some_and(|minor| minor >= 15)
-    {
+    if crate::python::minor().is_some_and(|minor| minor >= 15) {
         choices
             .iter()
             .map(|choice| repr(choice))

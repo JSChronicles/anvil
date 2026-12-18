@@ -5,6 +5,7 @@ on:
     paths:
       - "src/**"
       - "rust/**"
+      - "scripts/install-anvil.*"
       - "scripts/bundle_rust_wheel.py"
       - "scripts/smoke_test_wheel.py"
       - "pyproject.toml"
@@ -123,6 +124,29 @@ jobs:
           frontend="anvil${ENGINE_NAME#anvil-rust-engine}"
           "rust/target/release/$frontend" --version
           tar -czf "dist/anvil-$PLATFORM.tar.gz" -C rust/target/release "$frontend" "$ENGINE_NAME"
+          cd dist
+          if command -v sha256sum >/dev/null; then
+            sha256sum "anvil-$PLATFORM.tar.gz" > SHA256SUMS
+          else
+            shasum -a 256 "anvil-$PLATFORM.tar.gz" > SHA256SUMS
+          fi
+      - name: Install and verify without Python on PATH
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pwsh -NoProfile -File scripts/install-anvil.ps1 -ReleaseDir dist -InstallDir dist/installed
+          else
+            ANVIL_RELEASE_DIR=dist ANVIL_INSTALL_DIR=dist/installed sh scripts/install-anvil.sh
+          fi
+          cp examples/34-aws-inactive-account-report.yaml "$RUNNER_TEMP/anvil-config.yaml"
+          mv dist/installed "$RUNNER_TEMP/anvil-installed"
+          cd "$RUNNER_TEMP/anvil-installed"
+          unset VIRTUAL_ENV ANVIL_PYTHON ANVIL_RUST_ENGINE PYTHONPATH
+          mkdir empty
+          export PATH="$PWD/empty"
+          ./anvil --version
+          ./anvil validate --tasks --providers --processors
+          ./anvil validate --config-file ../anvil-config.yaml
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: anvil-standalone-${{ matrix.platform }}

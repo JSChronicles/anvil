@@ -63,6 +63,10 @@ def main() -> None:
     parser.add_argument("wheel_kind", choices=("portable", "native"))
     args = parser.parse_args()
     scripts = Path(sysconfig.get_path("scripts"))
+    if args.wheel_kind == "native":
+        native = _find_frontend()
+        assert native is not None
+        scripts = native.parent
     executable = scripts / ("anvil.exe" if os.name == "nt" else "anvil")
     installed_cli = Path(cli.__file__).resolve()
     wheel_cli = Path(str(distribution("anvil").locate_file("anvil/cli.py")))
@@ -126,7 +130,7 @@ def main() -> None:
         query_args = ["results", "--results-file", str(query_file)]
         frontend = _find_frontend()
         if args.wheel_kind == "native":
-            assert frontend is not None and frontend.parent == bundled_directory
+            assert frontend == executable
         else:
             assert frontend is None
 
@@ -182,7 +186,7 @@ def main() -> None:
 
         if args.wheel_kind == "native":
             engine = Path(_find_executable())
-            assert engine.parent == bundled_directory, engine
+            assert engine.parent == scripts, engine
             rust_config = workspace / "rust.yaml"
             rust_config.write_text(document, encoding="utf-8")
             native_run = subprocess.run(

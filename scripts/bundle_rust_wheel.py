@@ -39,9 +39,6 @@ def main() -> None:
     )
     if args.executable.name != executable_name or not args.executable.is_file():
         parser.error(f"expected a built {executable_name} executable")
-    frontend_name = (
-        "anvil-rust-cli.exe" if args.platform == "win_amd64" else "anvil-rust-cli"
-    )
     frontend = args.executable.with_name(
         "anvil.exe" if args.platform == "win_amd64" else "anvil"
     )
@@ -78,11 +75,19 @@ def main() -> None:
             newline="\n",
         )
 
-        binary_directory = unpacked / "anvil" / "_bin"
-        binary_directory.mkdir()
+        # Native wheels install the actual executables in the scripts scheme.
+        # Leave all other entry points (including third-party extension groups) intact.
+        entries = metadata.with_name("entry_points.txt")
+        text = entries.read_text(encoding="utf-8")
+        launcher = "anvil = anvil._cli_launcher:main"
+        if text.splitlines().count(launcher) != 1:
+            parser.error("expected the portable Anvil console entry point")
+        entries.write_text(text.replace(launcher, ""), encoding="utf-8", newline="\n")
+        binary_directory = unpacked / f"{unpacked.name}.data" / "scripts"
+        binary_directory.mkdir(parents=True)
         for executable, name in (
             (args.executable, executable_name),
-            (frontend, frontend_name),
+            (frontend, frontend.name),
         ):
             destination = binary_directory / name
             shutil.copyfile(executable, destination)

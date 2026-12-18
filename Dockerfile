@@ -5,6 +5,15 @@ FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e
 FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
 
 
+FROM rust:bookworm AS rust-builder
+WORKDIR /build
+COPY pyproject.toml ./
+COPY src ./src
+COPY rust ./rust
+ENV CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_STRIP=symbols
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --release --locked --manifest-path rust/Cargo.toml
+
 FROM python-base AS builder
 
 COPY --from=uv /uv /usr/local/bin/uv
@@ -64,8 +73,9 @@ RUN groupadd --gid 10001 anvil \
     && chown anvil:anvil /workspace
 
 COPY --from=builder /opt/anvil/.venv /opt/anvil/.venv
+COPY --from=rust-builder /build/rust/target/release/anvil /build/rust/target/release/anvil-rust-engine /opt/anvil/.venv/bin/
 
-ENV HOME=/home/anvil \
+ENV ANVIL_PYTHON=/opt/anvil/.venv/bin/python HOME=/home/anvil \
     PATH=/opt/anvil/.venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

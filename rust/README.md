@@ -5,7 +5,18 @@ produces `anvil` and `anvil-rust-engine`. Keep both executables together.
 
 ## Standalone CLI
 
-Extract the platform archive from the wheels workflow or build from the repository root
+For releases with standalone archives and `SHA256SUMS`, download the installer
+from the matching GitHub release or use the copy in this checkout. Run
+`sh scripts/install-anvil.sh` on Linux or macOS, or
+`./scripts/install-anvil.ps1` in PowerShell on Windows x64.
+The installer verifies the archive and installs both executables in
+`$HOME/.local/anvil/bin`. Add that directory to PATH. Run the same command
+again to upgrade, or pin a tag with a positional argument on Unix or
+`-Version` on Windows. For offline installs, place the archive and checksums
+together and set `ANVIL_RELEASE_DIR` on Unix or pass `-ReleaseDir` on Windows.
+
+Before a release is available, extract the platform archive from the wheels
+workflow or build from the repository root
 with `cargo build --release --locked --manifest-path rust/Cargo.toml`.
 The standalone executable plans each config in Rust. Native workflows run
 without an interpreter, even if `ANVIL_PYTHON` is configured. Task lists default
@@ -224,7 +235,13 @@ and engine alongside each other and needs no Cargo installation.
 
 ## Python compatibility
 
-Set `ANVIL_PYTHON` to an interpreter with Anvil and any desired plugins.
+For Python extensions, install Anvil and plugins in a trusted environment.
+Set `ANVIL_PYTHON` to select a specific interpreter. Otherwise the CLI checks
+the active virtual environment, the closest project `.venv` up to the repository
+root, the installed CLI environment and then Python on PATH. Only run discovery
+in trusted checkouts, since it can start the project interpreter.
+Rust merges installed Python entry points with native and folder components for
+listing and validation. Add Python tasks as usual without rebuilding the CLI.
 Rust plans each target and resolves Python task scopes before execution.
 AWS workers load the selected Python tasks. Other Python-backed targets
 use an isolated provider adapter and the Rust task scheduler. `--engine python` forces Python dispatch. `--engine rust`
@@ -251,8 +268,8 @@ a Python task or provider.
 When failures for one target come from both engines, select one run with
 `--results-file` to avoid ambiguous retries.
 
-Native wheels bundle the frontend under the private name `anvil-rust-cli`
-and select the installing interpreter automatically.
+Native wheels and the container install the Rust executable as `anvil` alongside
+`anvil-rust-engine`. The portable wheel keeps the Python entry point.
 
 - [CLI](crates/cli) is the front end for the installed `anvil` command. It
   parses arguments, displays help and usage errors, and selects a command
@@ -427,8 +444,8 @@ uv run anvil run --config-file rust/examples/mixed-workflow.yaml --engine rust -
 ```
 
 Anvil finds the release binary in this checkout or on `PATH`. Set
-`ANVIL_RUST_ENGINE` to use a different binary. The launcher supplies its own
-Python interpreter to the worker. The example explicitly limits the live run
+`ANVIL_RUST_ENGINE` to use a different binary. Rust selects an interpreter only for workflows
+that require Python workers. The example explicitly limits the live run
 to the profile's own account. To let the engine discover active organization
 accounts, omit both `--include` and the config's account filters.
 

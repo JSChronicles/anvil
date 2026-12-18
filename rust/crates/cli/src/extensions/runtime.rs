@@ -10,7 +10,7 @@ use crate::artifacts::{safe_name, write_run};
 use crate::progress::{Live, Phase};
 use serde_json::{Value, json};
 
-fn exchange(
+pub(super) fn exchange(
     command: &mut Command,
     request: &Value,
     live: Option<&Live>,
@@ -411,6 +411,26 @@ pub fn run_all(
         .iter()
         .map(|(_, config)| Plan::resolve(config, &all))
         .collect::<Result<Vec<_>>>()?;
+    let need_python = plans.iter().any(|plan| plan.missing.is_some())
+        || jobs.iter().any(|(_, config)| {
+            config["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|t| t["post_run"].as_array().into_iter().flatten())
+                .any(|spec| {
+                    spec["processor"].as_str().is_some_and(|n| {
+                        !super::REPORTS.contains(&n)
+                            && !all.iter().any(|c| c.kind == "processor" && c.name == n)
+                    })
+                })
+        });
+    let discovered = if bridge.is_none() && need_python {
+        crate::python::discover()
+    } else {
+        None
+    };
+    let bridge = bridge.as_deref().or(discovered.as_ref());
     let mut prepared = Vec::new();
     for ((_, config), plan) in jobs.iter().zip(plans) {
         if let Some(reason) = plan.missing.as_ref()
@@ -421,7 +441,7 @@ pub fn run_all(
         let mut programs = Programs::prepare(config, plan.components)?;
         programs.adapters = plan.adapters;
         if plan.missing.is_some() {
-            programs.python = bridge.as_ref().map(|b| b.get_program().to_owned());
+            programs.python = bridge.map(|b| b.get_program().to_owned());
         }
         if !plan.aws.is_empty() {
             let reply = adapter(
@@ -466,7 +486,7 @@ pub fn run_all(
                         && !programs.processors.contains_key(name)
                         && validated.insert(name)
                     {
-                        python_processor(bridge.as_deref(), &json!({"processor":name}))?;
+                        python_processor(bridge, &json!({"processor":name}))?;
                     }
                 }
             }
@@ -567,7 +587,7 @@ pub fn run_all(
                             .map(|v| output_path(&dir, v, target["name"].as_str()))
                             .transpose()?;
                         python_processor(
-                            bridge.as_deref(),
+                            bridge,
                             &json!({
                                 "processor":name,"directory":dir,"target":target["name"],"output":output,
                                 "metadata":spec["metadata"].as_object().cloned().unwrap_or_default(),

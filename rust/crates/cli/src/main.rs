@@ -5,6 +5,7 @@ mod extensions;
 mod logging;
 mod profiles;
 mod progress;
+mod python;
 mod render;
 mod rerun;
 mod results;
@@ -63,30 +64,24 @@ fn main() {
         }
         return;
     }
-    let mut bridge = python.map(|python| {
-        let mut command = Command::new(python);
-        if let Ok(executable) = env::current_exe() {
-            command.env("ANVIL_CLI_FRONTEND", executable);
-        }
-        command.env("ANVIL_CLI_NATIVE", "1").arg("-P");
-        command
-    });
+    let mut bridge = python.map(python::bridge);
+    let standalone = bridge.is_none() && python::installed_environment().is_none();
     if let Some(text_args) = args
         .iter()
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()
     {
-        match arguments::parse(&text_args, bridge.is_none()) {
+        match arguments::parse(&text_args, standalone) {
             Ok(Parsed::Help(help)) => {
                 print!("{}", console_text(help));
-                if bridge.is_none() {
+                if standalone {
                     println!(
                         "  build-components --output DIRECTORY    Export compiled folder components"
                     );
                     print!(
                         "{}",
                         console_text(
-                            "\nStandalone mode supports native AWS, Azure, Datadog and GCP workflows and folder components.\nSet ANVIL_PYTHON to an interpreter with Anvil installed for the full catalog and Python plugins.\n"
+                            "\nStandalone mode supports native AWS, Azure, Datadog and GCP workflows and folder components.\nPython plugins use ANVIL_PYTHON, a virtual environment or an Anvil installation on PATH.\n"
                         )
                     );
                 }
@@ -98,11 +93,22 @@ fn main() {
             }
             Ok(Parsed::Dispatch(handler, values)) => {
                 let request = serde_json::Value::Object(values);
+                let native = standalone::can_plan(handler, &request);
+                if bridge.is_none()
+                    && (!native
+                        || handler == arguments::Command::List
+                        || (handler == arguments::Command::Validate
+                            && ["tasks", "processors", "providers"]
+                                .iter()
+                                .any(|k| !request[*k].is_null())))
+                {
+                    bridge = python::discover();
+                }
                 if let Some(command) = &mut bridge {
                     command.args(["-c", handler.python_handler()]).args(args);
                     command.env("ANVIL_CLI_ARGUMENTS", request.to_string());
                 }
-                if bridge.is_none() || standalone::can_plan(handler, &request) {
+                if bridge.is_none() || native {
                     let quiet = request["quiet"] == true;
                     let terminal = logging::configure(&request);
                     match standalone::execute(handler, request, bridge.as_mut()) {

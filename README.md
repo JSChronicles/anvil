@@ -31,7 +31,7 @@
 
 ## Introduction
 
-Anvil is a declarative provider-aware execution engine for running Python tasks across cloud and service target fleets. Describe the work in YAML, keep task logic in plain Python modules, and let the engine handle authentication, target resolution, dependency ordering, bounded concurrency, and structured results. The current runtime supports 1Password, AWS, Azure, Cloudflare, Datadog, GCP, GitHub, GitLab, JFrog Artifactory, and PagerDuty through the same provider-neutral contracts.
+Anvil runs YAML workflows across cloud and service fleets. The standalone CLI and native wheels start in Rust. Native workflows can run without Python. Keep task logic in Rust or plain Python modules, and let the engine handle authentication, target resolution, dependency ordering, bounded concurrency, and structured results. The current runtime supports 1Password, AWS, Azure, Cloudflare, Datadog, GCP, GitHub, GitLab, JFrog Artifactory, and PagerDuty through the same provider-neutral contracts.
 
 For complete Anvil documentation, see the
 [Anvil documentation hub](https://opsfoundry.dev/anvil/).
@@ -84,6 +84,8 @@ Anvil is built for teams that need repeatable cloud workflows, such as inventory
 >
 > If you do not need/want the full Anvil framework and only want a simple starting point for small AWS Organization tasks, see: [`templates/aws_multi_account_template.py`](https://opsfoundry.dev/anvil/examples/#standalone-aws-multi-account-template)
 
+
+For a Python-free installation, follow the [standalone installation guide](rust/README.md#standalone-cli). It lists the providers, tasks and processors that run natively. For Python extensions, use the same YAML and install the SDKs and plugins in a virtual environment.
 
 1. Install Anvil with the provider SDKs you need:
    1. The base install includes the Anvil CLI without optional provider SDKs:

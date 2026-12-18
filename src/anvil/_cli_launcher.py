@@ -35,7 +35,27 @@ def _find_frontend() -> Path | None:
         / "release"
         / ("anvil.exe" if os.name == "nt" else "anvil")
     )
-    return local if local.is_file() else None
+    if local.is_file():
+        return local
+    return installed_binary("anvil")
+
+
+def installed_binary(name: str) -> Path | None:
+    """Locate a wheel script, including in layered uv environments."""
+    try:
+        files = metadata.distribution("anvil").files or ()
+    except metadata.PackageNotFoundError:
+        return None
+    suffix = ".exe" if os.name == "nt" else ""
+    # A portable wheel has a generated console script but no native engine.
+    if not any(item.name == f"anvil-rust-engine{suffix}" for item in files):
+        return None
+    for item in files:
+        if item.name == name + suffix:
+            path = Path(str(item.locate())).resolve()
+            if path.is_file():
+                return path
+    return None
 
 
 def native_operations_enabled() -> bool:

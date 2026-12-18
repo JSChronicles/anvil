@@ -85,7 +85,7 @@ jobs:
     needs: tag-release
     if: needs.tag-release.outputs.released == 'true'
     permissions:
-      contents: read
+      contents: write
       id-token: write
     uses: ./.github/workflows/publish.yaml
     with:

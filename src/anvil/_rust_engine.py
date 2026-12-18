@@ -116,6 +116,11 @@ def _find_executable() -> str:
     local = checkout / "rust/target/release" / name
     if local.is_file():
         return str(local)
+    from anvil._cli_launcher import installed_binary
+
+    sibling = installed_binary("anvil-rust-engine")
+    if sibling is not None:
+        return str(sibling)
     installed = shutil.which(name)
     if installed:
         return installed
