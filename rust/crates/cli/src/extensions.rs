@@ -233,6 +233,15 @@ pub fn export(directory: &Path) -> Result<()> {
 }
 
 const CLOUD: &[(&str, &[&str])] = &[
+    (
+        "cloudflare",
+        &[
+            "list_zone",
+            "list_account_member",
+            "list_dns_record",
+            "remove_account_member",
+        ],
+    ),
     ("gcp", &["get_project_info"]),
     (
         "datadog",

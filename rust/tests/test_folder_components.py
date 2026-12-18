@@ -259,6 +259,9 @@ def test_source_requires_trust_and_respects_provider(
     tmp_path: Path, folders: dict[str, str]
 ) -> None:
     """The working directory and production directory never authorize source builds."""
+    # Assert standalone diagnostics even when pytest is launched inside uv.
+    folders.pop("VIRTUAL_ENV", None)
+    folders["PATH"] = str(tmp_path)
     env = {**folders, "ANVIL_DEV_ROOT": "", "ANVIL_COMPONENT_ROOT": str(tmp_path)}
     assert "inspect_device" not in run_cli(tmp_path, env, "list", "--tasks").stdout
     disabled = run_cli(tmp_path, env, "run", "--config-file", "config.yaml", ok=False)

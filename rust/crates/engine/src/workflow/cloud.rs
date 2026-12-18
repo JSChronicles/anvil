@@ -1,4 +1,5 @@
 //! Provider policy for the standalone scheduler. Credentials stay in the engine.
+mod cloudflare;
 use std::collections::BTreeMap;
 
 use anvil_task_contract::{Invocation, ProtocolResult, TaskResult};
@@ -33,11 +34,16 @@ struct Provider {
 
 pub enum Runtime {
     Cloud(Session),
+    Cloudflare(cloudflare::Client),
     Azure(azure::Session),
 }
 impl Runtime {
     pub async fn task(&self, call: &Invocation) -> TaskResult {
         match self {
+            Self::Cloudflare(client) => client
+                .run(call)
+                .await
+                .unwrap_or_else(|e| TaskResult::failure(call, e.to_string())),
             Self::Cloud(session) => session.run(call).await,
             Self::Azure(session) => session
                 .count(call)
@@ -57,6 +63,11 @@ impl Cloud {
         let options = &plan.provider.options;
         let (allowed, default): (&[&str], &str) =
             match (plan.provider.name.as_str(), plan.provider.mode.as_str()) {
+                ("cloudflare", "accounts" | "zones") => {
+                    plan.discover = plan.include.is_none();
+                    cloudflare::validate(&plan, target)?;
+                    (cloudflare::OPTIONS, "global")
+                }
                 ("datadog", "organization") => {
                     if plan.include.is_some()
                         || plan.exclude.is_some()
@@ -159,6 +170,9 @@ impl Cloud {
         if plan.include.is_some() && plan.exclude.is_some() {
             return Err("include and exclude are mutually exclusive".into());
         }
+        if plan.provider.name == "cloudflare" {
+            cloudflare::validate_ids(&plan)?;
+        }
         Ok(plan)
     }
 
@@ -179,6 +193,11 @@ impl Cloud {
     }
 
     async fn open(&self) -> ProtocolResult<Runtime> {
+        if self.provider.name == "cloudflare" {
+            return Ok(Runtime::Cloudflare(cloudflare::Client::new(
+                &self.provider.options,
+            )?));
+        }
         if self.provider.name == "azure" {
             return Ok(Runtime::Azure(
                 azure::Session::login(&self.provider.options).await?,
@@ -208,6 +227,10 @@ impl Cloud {
 
     pub async fn resolve(&self) -> ProtocolResult<(Runtime, Vec<ScopedTarget>)> {
         let session = self.open().await?;
+        if let Runtime::Cloudflare(client) = &session {
+            let targets = client.resolve(self).await?;
+            return Ok((session, targets));
+        }
         if self.provider.name == "datadog" {
             let settings = self.settings()?;
             let Settings::Datadog(dd) = settings else {

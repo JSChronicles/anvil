@@ -75,6 +75,7 @@ impl Row {
             provider: match provider.as_str() {
                 "aws" | "gcp" => provider.to_ascii_uppercase(),
                 "azure" => "Azure".into(),
+                "cloudflare" => "Cloudflare".into(),
                 "datadog" => "Datadog".into(),
                 _ => provider,
             },

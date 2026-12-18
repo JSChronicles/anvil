@@ -26,9 +26,16 @@ any native provider. Folder components use the existing directory layout.
 | Provider | Native modes | Built-in tasks |
 | --- | --- | --- |
 | AWS | `organization`, `accounts` | `count_vpc`, `list_non_org_cloudtrail`, five inactive-account tasks below |
+| Cloudflare | `accounts`, `zones` | `list_zone`, `list_account_member`, `list_dns_record`, `remove_account_member` |
 | GCP | `projects` | `get_project_info` |
 | Datadog | `organization` | `list_user`, `list_monitor`, `list_dashboard`, `disable_user` |
 | Azure public cloud | `subscriptions`, `tenant` | `count_resource_groups` |
+
+Cloudflare uses `CLOUDFLARE_API_TOKEN` or the paired `CLOUDFLARE_API_KEY` and
+`CLOUDFLARE_EMAIL`. Existing profiles and environment variable overrides work
+with either credential type. Use trusted configurations only. A custom
+`base_url` receives credentials. Explicit IDs skip discovery. Test removals
+with `--dry-run` and review the planned member IDs before running live.
 
 AWS uses its SDK credential chain. GCP supports ADC, `credentials_path` and
 `quota_project_id`. Datadog uses `DD_API_KEY`, `DD_APP_KEY` and `DD_SITE` or
@@ -390,7 +397,7 @@ result files and uses Rust when rerunning failures from these runs.
   and `get_project_info` use the Google APIs from Rust. Existing project filters,
   region selectors, and `quota_project_id` still apply.
 
-The Datadog and GCP stock Rust tasks do not require their Python SDK extras.
+Native tasks for AWS, Azure, Cloudflare, Datadog and GCP run without Python SDK extras.
 Installed Python tasks continue to receive the corresponding SDK session and
 require the extra as before.
 
@@ -406,8 +413,8 @@ scheduler. Individual tasks can still use a Python SDK.
 The [mixed-provider dry-run example](examples/mixed-providers-dry-run.yaml)
 shows where to put each provider's target IDs. Replace the sample IDs and AWS
 profile, then keep the Azure or Cloudflare targets you want to test. Run it
-with `--engine rust --dry-run` and the provider credentials and extras for your
-selected targets.
+with `--engine rust --dry-run` and credentials for your selected providers.
+Install Python extras for any SDK-backed Python tasks.
 
 Both engines write `summary.json`, `results.jsonl`, and per-target JSON under
 `results/<config-stem>/<run-id>/`. Configured post-processors can add reports to

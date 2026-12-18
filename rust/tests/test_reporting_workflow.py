@@ -267,7 +267,7 @@ def test_mixed_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:
 def test_python_provider_with_native_target(
     tmp_path: Path, aws_environment: dict[str, str]
 ) -> None:
-    """A Python-only provider shares a Rust run with an independent AWS target."""
+    """A Python-only Cloudflare task shares a Rust run with an independent AWS target."""
     import os
 
     config = tmp_path / "providers.yaml"
@@ -295,12 +295,24 @@ def test_python_provider_with_native_target(
                             "options": {"api_token_env": "CF_TEST_TOKEN"},
                         },
                         "include": ["a" * 32],
-                        "tasks": [{"name": "noop_fail"}],
+                        "tasks": [{"name": "custom_fail"}],
                     },
                 ],
             }
         ),
         encoding="utf-8",
+    )
+    package = tmp_path / "cf_tasks"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "custom_fail.py").write_text(
+        "from anvil.providers.tasks.noop_fail import run as run\n", encoding="utf-8"
+    )
+    plugin = tmp_path / "cf_tasks-1.dist-info"
+    plugin.mkdir()
+    (plugin / "METADATA").write_text("Name: cf-tasks\nVersion: 1\n", encoding="utf-8")
+    (plugin / "entry_points.txt").write_text(
+        "[anvil.providers.cloudflare.tasks]\nfixture = cf_tasks\n", encoding="utf-8"
     )
     (tmp_path / "sitecustomize.py").write_text(
         "from anvil.providers.cloudflare.session import CloudflareSessionFactory as Factory\n"

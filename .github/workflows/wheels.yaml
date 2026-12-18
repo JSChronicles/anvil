@@ -142,11 +142,23 @@ jobs:
           mv dist/installed "$RUNNER_TEMP/anvil-installed"
           cd "$RUNNER_TEMP/anvil-installed"
           unset VIRTUAL_ENV ANVIL_PYTHON ANVIL_RUST_ENGINE PYTHONPATH
+          cat > offline.yaml <<'EOF'
+          schema_version: 2
+          targets:
+            - name: offline
+              provider: {name: cloudflare, mode: accounts, options: {api_token_env: CF_FIXTURE}}
+              include: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]
+              tasks: [{name: noop}]
+              post_run: [{processor: html_report}]
+          EOF
           mkdir empty
           export PATH="$PWD/empty"
           ./anvil --version
           ./anvil validate --tasks --providers --processors
           ./anvil validate --config-file ../anvil-config.yaml
+          CF_FIXTURE=offline ./anvil run --config-file offline.yaml --dry-run
+          reports=(results/offline/*/reports/html-report.html)
+          test -s "${reports[0]}"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: anvil-standalone-${{ matrix.platform }}

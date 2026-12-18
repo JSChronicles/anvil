@@ -509,7 +509,7 @@ pub fn run_all(
                     if programs.adapters.contains(&i)
                         && !matches!(
                             target["provider"]["name"].as_str(),
-                            Some("gcp" | "datadog" | "azure")
+                            Some("gcp" | "datadog" | "azure" | "cloudflare")
                         )
                     {
                         checks.push(adapter(
