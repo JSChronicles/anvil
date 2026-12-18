@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/engine", "crates/task-contract", "examples/noop-plugin"]
-default-members = ["crates/engine"]
+members = ["crates/cli", "crates/engine", "crates/task-contract", "examples/noop-plugin"]
+default-members = ["crates/cli", "crates/engine"]
 resolver = "3"
 
 [workspace.package]

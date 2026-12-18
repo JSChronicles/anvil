@@ -209,4 +209,7 @@ def worker(task_names: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
+    from anvil._worker_logging import configure_worker_logging
+
+    configure_worker_logging()
     worker(sys.argv[1:])

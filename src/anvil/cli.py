@@ -16,7 +16,6 @@ import sys
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from importlib import metadata as importlib_metadata
 from importlib import util as importlib_util
 from pathlib import Path
 from typing import Protocol
@@ -25,6 +24,7 @@ import yaml
 from rich.console import Console
 from rich.logging import RichHandler
 
+from anvil._cli_launcher import package_version as _package_version
 from anvil._components import DiscoveryIssue as DiscoveryIssue
 from anvil.benchmark import BenchmarkRecorder
 from anvil.descriptors import LoadedConfig, TargetDescriptor
@@ -39,6 +39,8 @@ from anvil.processor_loader import (
     run_configured_post_processors,
     run_processors,
 )
+from anvil._rust_catalog import select_tasks as select_native_tasks
+from anvil._rust_catalog import task_listing as native_task_listing
 from anvil.processor_validation import processor_validation_errors
 from anvil.provider_profiles import ProviderProfileConfig
 from anvil.provider_loader import (
@@ -52,13 +54,13 @@ from anvil.result_query import (
     ResultFilters,
     build_rerun_targets,
     config_file_for_failure_records,
-    failure_records,
     format_records_jsonl,
     format_records_table,
     jsonl_path_for_run,
     parse_fields,
     project_records,
     query_result_records,
+    render_records_in_rust,
     write_jsonl_records,
 )
 from anvil.results import EngineResult, EngineState
@@ -398,7 +400,11 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
     loaded_config = None
     rust_plan = None
     target_engines = None
-    if getattr(args, "engine", "python") == "rust":
+    from anvil._native_extensions import uses_native_aws_task
+
+    if getattr(args, "engine", "python") == "rust" or (
+        getattr(args, "auto_engine", False) and uses_native_aws_task(config_file)
+    ):
         from anvil._rust_engine import plan_workflow
 
         rust_plan = plan_workflow(config_file)
@@ -626,12 +632,22 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     if args.tasks is not None:
         if args.detail:
-            _print_single_detail(
-                descriptors=discover_tasks().tasks, name=args.tasks[0], label="task"
-            )
+            descriptors = discover_tasks().tasks
+            selected = select_native_tasks(descriptors, args.tasks, detail=True)
+            if selected is None:
+                _print_single_detail(
+                    descriptors=descriptors, name=args.tasks[0], label="task"
+                )
+            else:
+                print(_detail_text(descriptor=selected[0]))
             return 0
 
-        _print_grouped_listing(label="tasks", descriptors=list_tasks())
+        descriptors = list_tasks()
+        listing = native_task_listing(descriptors)
+        if listing is None:
+            _print_grouped_listing(label="tasks", descriptors=descriptors)
+        else:
+            print(listing, end="")
         return 0
 
     if getattr(args, "providers", False):
@@ -662,6 +678,9 @@ def _raise_validation_errors(errors: list[str]) -> None:
 def _select_task_descriptors(
     *, descriptors: list[TaskDescriptor], task_names: list[str]
 ) -> list[TaskDescriptor]:
+    selected = select_native_tasks(descriptors, task_names)
+    if selected is not None:
+        return selected
     available_names = {descriptor.name for descriptor in descriptors}
     unknown_names = [name for name in task_names if name not in available_names]
 
@@ -859,13 +878,6 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     if not args.quiet:
         _print_validation_summary(results)
     return 0 if all(result.succeeded for result in results) else 1
-
-
-def _package_version(distribution_name: str) -> str:
-    try:
-        return importlib_metadata.version(distribution_name)
-    except importlib_metadata.PackageNotFoundError:
-        return "unknown"
 
 
 def _module_available(module_name: str) -> bool:
@@ -1146,13 +1158,19 @@ def _result_filters_from_args(args: argparse.Namespace) -> ResultFilters:
 
 
 def _load_filtered_result_records(
-    args: argparse.Namespace, *, limit: int | None = None
+    args: argparse.Namespace,
+    *,
+    limit: int | None = None,
+    native: bool = False,
+    failures_only: bool = False,
 ) -> list[dict[str, object]]:
     return query_result_records(
         results_dir=Path.cwd() / "results",
         files=args.results_file,
         filters=_result_filters_from_args(args),
         limit=limit,
+        native=native,
+        failures_only=failures_only,
     )
 
 
@@ -1182,6 +1200,14 @@ def _emit_result_records(
     args: argparse.Namespace, records: list[dict[str, object]]
 ) -> None:
     fields = parse_fields(args.fields)
+    output_format = "json" if args.json else "jsonl" if args.jsonl else "table"
+    rendered = render_records_in_rust(
+        records, fields=fields, output_format=output_format
+    )
+    if rendered is not None:
+        if rendered:
+            print(rendered)
+        return
     _print_query_payload(
         records, fields=fields, output_json=args.json, output_jsonl=args.jsonl
     )
@@ -1276,7 +1302,7 @@ def _cmd_results(args: argparse.Namespace) -> int:
         _validate_results_rerun_args(args)
         return _cmd_results_rerun(args)
 
-    records = _load_filtered_result_records(args, limit=args.limit)
+    records = _load_filtered_result_records(args, limit=args.limit, native=True)
     _emit_result_records(args, records)
     return 0
 
@@ -1294,8 +1320,7 @@ def _cmd_results_processor(args: argparse.Namespace) -> int:
 
 
 def _cmd_results_rerun(args: argparse.Namespace) -> int:
-    records = _load_filtered_result_records(args)
-    failures = failure_records(records)
+    failures = _load_filtered_result_records(args, native=True, failures_only=True)
     if not failures:
         print("No matching failures to rerun.")
         return 0
@@ -1306,19 +1331,42 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
     for config_file, config_failures in records_by_config.items():
         loaded_config = _load_targets_from_config_file(config_file)
         rerun_targets = build_rerun_targets(
-            loaded_config=loaded_config, failures=config_failures
+            loaded_config=loaded_config, failures=config_failures, native=True
         )
         if not rerun_targets:
             print(f"No configured targets matched failures for {config_file}.")
             continue
 
-        rust_rerun = any(record.get("engine") == "rust" for record in config_failures)
+        # Older Python artifacts omit the engine. Preserve provenance per target
+        # before combining scopes from multiple result files.
+        rust_failure_targets = {
+            name
+            for record in config_failures
+            if record.get("engine") == "rust"
+            and isinstance(name := record.get("target"), str)
+        }
+        python_failure_targets = {
+            name
+            for record in config_failures
+            if record.get("engine") != "rust"
+            and isinstance(name := record.get("target"), str)
+        }
+        if conflicts := rust_failure_targets & python_failure_targets:
+            raise ValueError(
+                f"Conflicting failure engines for {', '.join(sorted(conflicts))}. "
+                "Select one run with --results-file."
+            )
         rust_plan = None
-        if rust_rerun:
+        if rust_failure_targets:
             from anvil._rust_engine import plan_workflow
 
             rust_plan = plan_workflow(config_file)
-        prepared_rust = rust_plan is not None and rust_plan.prepared_providers
+        per_target = rust_plan is not None and (
+            rust_plan.mixed or bool(python_failure_targets)
+        )
+        prepared_rust = (
+            rust_plan is not None and rust_plan.prepared_providers and not per_target
+        )
         target_engines = (
             _target_engines(rerun_targets, frozenset())
             if any(record.get("engine") == "python" for record in config_failures)
@@ -1328,7 +1376,7 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
             rust_plan is not None
             and rust_plan.compatibility_reason is None
             and not prepared_rust
-            and not rust_plan.mixed
+            and not per_target
         ):
             from anvil._rust_engine import run_rust_rerun
 
@@ -1343,15 +1391,9 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
             engine = "rust"
         else:
             mixed_rust_targets = frozenset()
-            if rust_plan is not None and rust_plan.mixed:
+            if per_target:
                 from anvil._rust_engine import RUST_PROVIDERS
 
-                rust_failure_targets = {
-                    target_name
-                    for record in config_failures
-                    if record.get("engine") == "rust"
-                    and isinstance(target_name := record.get("target"), str)
-                }
                 mixed_rust_targets = frozenset(
                     target.name
                     for target in rerun_targets
@@ -1565,7 +1607,8 @@ def _validate_list_args(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Anvil config-driven provider target processing runner"
+        prog="anvil",
+        description="Anvil config-driven provider target processing runner",
     )
     parser.add_argument(
         "--version", action="version", version=f"anvil {_package_version('anvil')}"
@@ -1758,6 +1801,26 @@ def main() -> None:
         results_parser.error("--output requires --processor")
     if args.command == "validate" and args.auth and args.config_file is None:
         validate_parser.error("--config-file is required with --auth")
+    _execute_command(args, args.func)
+
+
+def _dispatch_native(handler: Callable[[argparse.Namespace], int]) -> None:
+    """Invoke the handler selected by Rust with parsed arguments."""
+    sys.argv[0] = __file__
+    values = json.loads(os.environ.pop("ANVIL_CLI_ARGUMENTS"))
+    for name in ("config_file", "results_file"):
+        if values.get(name) is not None:
+            values[name] = [Path(value) for value in values[name]]
+    if values.get("results_dir") is not None:
+        values["results_dir"] = Path(values["results_dir"])
+    if values.get("limit") is not None:
+        values["limit"] = int(values["limit"])
+    _execute_command(argparse.Namespace(**values), handler)
+
+
+def _execute_command(
+    args: argparse.Namespace, handler: Callable[[argparse.Namespace], int]
+) -> None:
     log_level = (
         "CRITICAL"
         if args.command == "validate" and getattr(args, "quiet", False)
@@ -1789,7 +1852,7 @@ def main() -> None:
     )
 
     try:
-        exit_code = args.func(args)
+        exit_code = handler(args)
         raise SystemExit(exit_code)
     except Exception as error:
         __LOGGER__.error(f"Execution failed: {error}")

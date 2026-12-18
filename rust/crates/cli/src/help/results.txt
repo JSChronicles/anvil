@@ -1,0 +1,43 @@
+usage: anvil results [-h] [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                     [--progress {auto,bar,off}]
+                     [--results-file RESULTS_FILE [RESULTS_FILE ...]]
+                     [--status STATUS] [--type {entity,task}]
+                     [--target TARGET] [--entity ENTITY] [--region REGION]
+                     [--task TASK] [--fields FIELDS] [--limit LIMIT] [--json |
+                     --jsonl] [--rerun] [--dry-run] [--benchmark]
+                     [--results-dir RESULTS_DIR] [--processor PROCESSOR]
+                     [--output OUTPUT]
+
+options:
+  -h, --help            show this help message and exit
+  --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
+                        Logging verbosity
+  --progress {auto,bar,off}
+                        When rerunning, show target progress automatically,
+                        force the live bar, or disable it
+  --results-file RESULTS_FILE [RESULTS_FILE ...]
+                        Result JSONL file(s) to query. Defaults to every
+                        results.jsonl file under ./results.
+  --status STATUS       Filter by status: success, error, interrupted, or
+                        failed
+  --type {entity,task}  Filter by result record type
+  --target TARGET       Filter by target name
+  --entity ENTITY       Filter by entity ID or entity name
+  --region REGION       Filter by provider region/location
+  --task TASK           Filter by task name
+  --fields FIELDS       Comma-separated result fields to include in output
+  --limit LIMIT         Maximum number of records to print after filtering
+  --json                Output JSON
+  --jsonl               Output JSONL
+  --rerun               Rerun failed targets narrowed to failed entities,
+                        regions, and tasks
+  --dry-run             With --rerun, run without making changes
+  --benchmark           With --rerun, Include diagnostic phase timings in
+                        result JSON. This can significantly increase output
+                        size.
+  --results-dir RESULTS_DIR
+                        Completed results run directory to process with
+                        --processor
+  --processor PROCESSOR
+                        Run a processor against a completed results directory
+  --output OUTPUT       Optional processor-owned output destination

@@ -1,0 +1,345 @@
+use std::collections::HashSet;
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use serde_json::{Value, json};
+
+pub(crate) fn write_run(
+    config: &Path,
+    payload: Value,
+    succeeded: bool,
+    elapsed: Option<f64>,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let mut files = Vec::new();
+    let resolved = path_text(&config.canonicalize()?);
+    let parent = Path::new("results").join(config.file_stem().ok_or("config has no filename")?);
+    fs::create_dir_all(&parent)?;
+    let id = Utc::now().format("%Y-%m-%dT%H%M%SZ").to_string();
+    let run = create_run(&parent, &id)?;
+    fs::create_dir(run.join("targets"))?;
+    let mut rows = BufWriter::new(File::create(run.join("results.jsonl"))?);
+    let generated_at = payload["generated_at"].clone();
+    let targets = payload["targets"]
+        .as_array()
+        .map_or(std::slice::from_ref(&payload), Vec::as_slice);
+    let mut auth = Vec::new();
+    let mut summaries = Vec::new();
+    let mut names = HashSet::new();
+    let mut auth_failed = false;
+    let mut counts = [0_u64; 5];
+    let display_path = path_text(config);
+    for wire in targets {
+        let mut target = wire.clone();
+        if let Some(check) = target
+            .as_object_mut()
+            .ok_or("invalid engine target")?
+            .remove("auth")
+        {
+            auth_failed |= check["status"] == "error";
+            let auth_fields = [
+                "target",
+                "status",
+                "source",
+                "started_at",
+                "ended_at",
+                "duration_seconds",
+                "message",
+                "remediation",
+            ];
+            let mut report = project(&check, &auth_fields);
+            let source = auth_source(check["profile"].as_str());
+            if check.get("profile").is_some() {
+                report["source"] = json!(source);
+            }
+            match check["service_code"].as_str() {
+                Some("AccessDenied" | "AccessDeniedException") => {
+                    report["message"] = json!("Access denied when calling AWS.");
+                    report["remediation"] = json!("Verify IAM permissions.");
+                }
+                Some("ExpiredToken" | "ExpiredTokenException") => {
+                    report["message"] = json!("AWS credentials have expired.");
+                    if source == "sso"
+                        && let Some(profile) = check["profile"].as_str()
+                    {
+                        report["remediation"] = json!(format!("aws sso login --profile {profile}"));
+                    }
+                }
+                _ if check["service_message"].is_string() => {
+                    report["message"] = check["service_message"].clone()
+                }
+                _ => {}
+            }
+            auth.push(report);
+            if check["status"] == "error" {
+                continue;
+            }
+        }
+        let name = target["target"]
+            .as_str()
+            .ok_or("engine result lacks target name")?;
+        let base_name = safe_name(name);
+        let mut filename = base_name.clone();
+        for suffix in 1.. {
+            if names.insert(filename.to_lowercase()) {
+                break;
+            }
+            filename = format!("{base_name}-{suffix}");
+        }
+        let path = run.join("targets").join(format!("{filename}.json"));
+        if elapsed.is_some() {
+            let start = std::time::Instant::now();
+            let encoded = serde_json::to_vec_pretty(&target)?;
+            let serialization = start.elapsed().as_secs_f64();
+            let write = std::time::Instant::now();
+            fs::write(path, &encoded)?;
+            files.push(json!({"target":name,"serialization_seconds":serialization,
+                "write_seconds":write.elapsed().as_secs_f64(),"bytes":encoded.len()}));
+        } else {
+            dump(&path, &target)?;
+        }
+
+        let entities = target["entities"]
+            .as_array()
+            .ok_or("engine result lacks entities")?;
+        let tasks = target["tasks"]
+            .as_array()
+            .ok_or("engine result lacks target tasks")?;
+        let all_tasks: Vec<_> = tasks
+            .iter()
+            .chain(
+                entities
+                    .iter()
+                    .flat_map(|entity| entity["tasks"].as_array().into_iter().flatten()),
+            )
+            .collect();
+        let current = [
+            entities
+                .iter()
+                .filter(|entity| entity["status"] == "error")
+                .count(),
+            entities
+                .iter()
+                .filter(|entity| entity["status"] == "interrupted")
+                .count(),
+            all_tasks
+                .iter()
+                .filter(|task| task["status"] == "error")
+                .count(),
+            all_tasks
+                .iter()
+                .filter(|task| task["status"] == "interrupted")
+                .count(),
+            all_tasks
+                .iter()
+                .filter(|task| task["status"] == "skipped")
+                .count(),
+        ];
+        for (total, count) in counts.iter_mut().zip(current) {
+            *total += count as u64;
+        }
+        summaries.push(json!({
+            "target": name, "total_entities": entities.len(), "total_tasks": all_tasks.len(),
+            "failed_entities": current[0], "interrupted_entities": current[1],
+            "failed_tasks": current[2], "interrupted_tasks": current[3], "skipped_tasks": current[4],
+            "has_failures": !target["error"].is_null() || current[0] + current[1] > 0 || all_tasks.iter().any(|t|crate::results::is_unsuccessful(t)),
+            "error": target["error"],
+        }));
+        let base = json!({
+            "target_type": "target", "target": name, "generated_at": target["generated_at"],
+            "dry_run": target["dry_run"], "provider": target["provider"], "engine": "rust",
+            "config_file": display_path, "config_file_resolved": resolved,
+        });
+        for entity in entities {
+            let mut row_base = base.clone();
+            row_base["provider"] = entity["provider"].clone();
+            row_base["entity_id"] = entity["id"].clone();
+            row_base["entity_name"] = entity["name"].clone();
+            row_base["entity_type"] = entity["type"].clone();
+            row_base["entity_metadata"] = entity["metadata"].clone();
+            row(&mut rows, &row_base, entity, "entity")?;
+            for task in entity["tasks"].as_array().into_iter().flatten() {
+                row(&mut rows, &row_base, task, "task")?;
+            }
+        }
+        let mut row_base = base;
+        row_base["entity_id"] = Value::Null;
+        row_base["entity_name"] = Value::Null;
+        row_base["entity_type"] = json!("configured_target");
+        row_base["entity_metadata"] = json!({});
+        for task in tasks {
+            row(&mut rows, &row_base, task, "task")?;
+        }
+    }
+    rows.flush()?;
+    let state = if auth_failed {
+        "auth_failed"
+    } else if succeeded {
+        "completed_success"
+    } else {
+        "completed_with_failures"
+    };
+    let mut summary = json!({
+        "state": state, "generated_at": generated_at, "engine": "rust", "auth": auth, "targets": summaries,
+        "total_failed_entities": counts[0], "total_interrupted_entities": counts[1],
+        "total_failed_tasks": counts[2], "total_interrupted_tasks": counts[3], "total_skipped_tasks": counts[4],
+    });
+    if let Some(seconds) = elapsed {
+        summary["benchmark"] =
+            json!({"rust_subprocess_seconds":seconds,"result_write":{"target_files":files}});
+    }
+    dump(&run.join("summary.json"), &summary)?;
+    Ok(run)
+}
+
+// Mirror the Python report's source labels. The SDK handles credential resolution.
+fn auth_source(profile: Option<&str>) -> &'static str {
+    let Some(profile) = profile else {
+        let present = |key| std::env::var_os(key).is_some_and(|v| !v.is_empty());
+        return if present("AWS_WEB_IDENTITY_TOKEN_FILE") && present("AWS_ROLE_ARN") {
+            "oidc"
+        } else if present("AWS_ACCESS_KEY_ID") {
+            "environment"
+        } else {
+            "unknown"
+        };
+    };
+    let Some(config) =
+        std::env::home_dir().and_then(|home| fs::read_to_string(home.join(".aws/config")).ok())
+    else {
+        return "unknown";
+    };
+    let header = format!("[profile {profile}]");
+    let keys: HashSet<_> = config
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != header)
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| {
+            line.split_once(['=', ':'])
+                .map(|(key, _)| key.trim().to_ascii_lowercase())
+        })
+        .collect();
+    if keys.contains("sso_start_url") || keys.contains("sso_session") {
+        "sso"
+    } else if keys.contains("role_arn") && keys.contains("source_profile") {
+        "profile_assume_role"
+    } else if keys.contains("aws_access_key_id") {
+        "profile_static"
+    } else {
+        "unknown"
+    }
+}
+
+fn project(value: &Value, fields: &[&str]) -> Value {
+    Value::Object(
+        fields
+            .iter()
+            .map(|field| ((*field).into(), value[*field].clone()))
+            .collect(),
+    )
+}
+
+fn row(
+    output: &mut impl Write,
+    base: &Value,
+    value: &Value,
+    kind: &str,
+) -> Result<(), Box<dyn Error>> {
+    let mut row = base.clone();
+    row["record_type"] = json!(kind);
+    for field in [
+        "status",
+        "started_at",
+        "ended_at",
+        "duration_seconds",
+        "error",
+    ] {
+        row[field] = value[field].clone();
+    }
+    if kind == "task" {
+        for field in [
+            "task_id",
+            "task_name",
+            "region",
+            "result",
+            "skip_reason",
+            "actions",
+        ] {
+            row[field] = value[field].clone();
+        }
+    }
+    serde_json::to_writer(&mut *output, &row)?;
+    writeln!(output)?;
+    Ok(())
+}
+
+fn dump(path: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
+    let mut file = BufWriter::new(File::create(path)?);
+    serde_json::to_writer_pretty(&mut file, value)?;
+    file.flush()?;
+    Ok(())
+}
+
+fn create_run(parent: &Path, id: &str) -> io::Result<PathBuf> {
+    for suffix in 0.. {
+        let directory = parent.join(if suffix == 0 {
+            id.into()
+        } else {
+            format!("{id}-{suffix}")
+        });
+        match fs::create_dir(&directory) {
+            Ok(()) => return Ok(directory),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
+}
+
+pub(crate) fn safe_name(name: &str) -> String {
+    let sanitized: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let sanitized = sanitized.trim_matches(['.', '_']);
+    let stem = sanitized
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if sanitized.is_empty()
+        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|port| port.len() == 1 && port.as_bytes()[0].is_ascii_digit())
+        })
+    {
+        "target".into()
+    } else {
+        sanitized.into()
+    }
+}
+
+fn path_text(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            return format!("//{}", unc.replace('\\', "/"));
+        }
+        return path
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&path)
+            .replace('\\', "/");
+    }
+    path.into_owned()
+}

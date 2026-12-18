@@ -1,0 +1,725 @@
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+use std::{env, fs};
+
+use super::{BRIDGE, Plan, Programs, Result, discover, find};
+use crate::artifacts::{safe_name, write_run};
+use crate::progress::{Live, Phase};
+use serde_json::{Value, json};
+
+fn exchange(
+    command: &mut Command,
+    request: &Value,
+    live: Option<&Live>,
+    offset: usize,
+    engine: bool,
+) -> Result<(bool, Value)> {
+    let input = serde_json::to_vec(request)?;
+    command.env("ANVIL_LOG_EVENTS", "1").stderr(Stdio::piped());
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not launch {:?}: {e}", command.get_program()))?;
+    // Drain logs and progress concurrently with both pipes, even for large workflows.
+    let output = std::thread::scope(|scope| -> std::io::Result<_> {
+        if let Some(stderr) = child.stderr.take() {
+            scope.spawn(move || {
+                for bytes in BufReader::new(stderr)
+                    .split(b'\n')
+                    .map_while(std::result::Result::ok)
+                {
+                    let line = String::from_utf8_lossy(&bytes)
+                        .trim_end_matches('\r')
+                        .to_owned();
+                    if let Some(live) = live {
+                        live.line(line, offset, engine);
+                    } else if let Some(text) = crate::logging::format_line(&line) {
+                        eprintln!("{text}");
+                    }
+                }
+            });
+        }
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let writer = scope.spawn(move || stdin.write_all(&input));
+        let output = child.wait_with_output()?;
+        let written = writer.join().expect("input writer");
+        if output.status.success() {
+            written?;
+        }
+        Ok(output)
+    })?;
+    if let Some(live) = live
+        && (output.status.code().is_none()
+            || matches!(output.status.code(), Some(130 | -1073741510)))
+    {
+        live.phase(offset, Phase::Cancelled, None);
+    }
+    if !output.status.success() && output.stdout.is_empty() {
+        return Err(format!("{:?} failed ({})", command.get_program(), output.status).into());
+    }
+    Ok((
+        output.status.success(),
+        serde_json::from_slice(&output.stdout)?,
+    ))
+}
+
+fn invoke(path: &Path, request: &Value, live: Option<&Live>) -> Result<Value> {
+    let (ok, result) = exchange(&mut Command::new(path), request, live, 0, false)?;
+    if !ok {
+        return Err(format!("component {} failed", path.display()).into());
+    }
+    Ok(result)
+}
+
+fn coordinates(
+    provider: &Path,
+    target: &Value,
+    args: &Value,
+    live: Option<&Live>,
+    index: usize,
+) -> Result<Vec<Value>> {
+    let mut effective = target.clone();
+    if args["dry_run"] == true {
+        effective["dry_run"] = json!(true);
+    }
+    let target = &effective;
+    if let Some(live) = live {
+        live.phase(index, Phase::Preparing, None);
+    }
+    let auth = invoke(provider, &json!({"operation":"auth","target":target}), live)?;
+    if auth["status"] != "success" {
+        return Err(format!("provider authentication failed: {}", auth["error"]).into());
+    }
+    if let Some(live) = live {
+        live.phase(index, Phase::Resolving, None);
+    }
+    let mut reply = invoke(
+        provider,
+        &json!({"operation":"resolve","target":target}),
+        live,
+    )?;
+    let targets = reply["targets"]
+        .as_array_mut()
+        .ok_or("provider must return a targets array")?;
+    let mut ids = HashSet::new();
+    for entity in targets.iter_mut() {
+        let id = entity["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("missing provider entity ID")?
+            .to_owned();
+        if !ids.insert(id.clone()) {
+            return Err(format!("duplicate entity {id}").into());
+        }
+        if entity["name"].is_null() {
+            entity["name"] = json!(id);
+        }
+        if entity["type"].is_null() {
+            entity["type"] = target["provider"]["mode"].clone();
+        }
+        if entity["metadata"].is_null() {
+            entity["metadata"] = json!({});
+        }
+        if entity["regions"].is_null() {
+            entity["regions"] = target["regions"].clone();
+        }
+        let regions = entity["regions"]
+            .as_array()
+            .filter(|r| !r.is_empty())
+            .ok_or("provider requires at least one region")?;
+        let mut seen = HashSet::new();
+        for region in regions {
+            let region = region
+                .as_str()
+                .filter(|r| !r.trim().is_empty())
+                .ok_or("empty region")?;
+            if !seen.insert(region) {
+                return Err("duplicate provider region".into());
+            }
+        }
+    }
+    targets.retain(|entity| {
+        [target, args].iter().all(|source| {
+            source["include"]
+                .as_array()
+                .is_none_or(|ids| ids.contains(&entity["id"]))
+                && !source["exclude"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&entity["id"]))
+        })
+    });
+    Ok(std::mem::take(targets))
+}
+
+fn adapter_request(operation: &str, target: &Value, args: &Value) -> Value {
+    json!({"operation":operation,"target":target,"include":args["include"],"exclude":args["exclude"],
+    "dry_run":args["dry_run"],"benchmark":args["benchmark"]==true})
+}
+
+fn adapter(
+    programs: &Programs,
+    request: &Value,
+    live: Option<&Live>,
+    index: usize,
+) -> Result<Value> {
+    let mut worker = Command::new(programs.python.as_ref().ok_or(BRIDGE)?);
+    if env::var_os("ANVIL_RUST_ENGINE").is_none_or(|v| v.is_empty()) {
+        worker.env(
+            "ANVIL_RUST_ENGINE",
+            env::current_exe()?
+                .with_file_name(format!("anvil-rust-engine{}", env::consts::EXE_SUFFIX)),
+        );
+    }
+    worker
+        .args(["-P", "-m", "anvil._target_worker"])
+        .env("ANVIL_CLI_FRONTEND", env::current_exe()?)
+        .env("ANVIL_CLI_NATIVE", "1");
+    let (ok, reply) = exchange(&mut worker, request, live, index, false)?;
+    if !ok {
+        return Err("Python provider adapter failed".into());
+    }
+    Ok(reply)
+}
+
+fn run_config(
+    engine: &Path,
+    config: &Value,
+    programs: &Programs,
+    args: &Value,
+    live: Option<&Live>,
+) -> Result<(bool, Value)> {
+    let run_aws = |config: &Value, offset: usize| -> Result<(bool, Value)> {
+        let mut command = Command::new(engine);
+        command.args(["run", "--config-file", "-"]);
+        if !programs.aws_scopes.is_empty() {
+            command
+                .arg("--python")
+                .arg(programs.python.as_ref().ok_or(BRIDGE)?);
+            for (name, scope) in &programs.aws_scopes {
+                command
+                    .arg("--python-task")
+                    .arg(name)
+                    .arg("--task-scope")
+                    .arg(format!("{name}={scope}"));
+            }
+        }
+        for (name, path) in &programs.tasks["aws"] {
+            command
+                .arg("--task-component")
+                .arg(format!("{name}={}", path.display()));
+        }
+        for key in ["include", "exclude"] {
+            if let Some(values) = args[key].as_array() {
+                command
+                    .arg(format!("--{key}"))
+                    .args(values.iter().filter_map(Value::as_str));
+            }
+        }
+        if args["dry_run"] == true {
+            command.arg("--dry-run");
+        }
+        if live.is_some() {
+            command.arg("--progress");
+        }
+        exchange(&mut command, config, live, offset, true)
+    };
+    if programs.tasks.keys().all(|provider| provider == "aws") {
+        return run_aws(config, 0);
+    }
+    let targets = config["targets"].as_array().ok_or("missing targets")?;
+    let run_one = |index: usize, target: &Value| -> Result<(bool, Value)> {
+        let name = target["provider"]["name"]
+            .as_str()
+            .ok_or("missing provider")?;
+        let (ok, payload) = if programs.adapters.contains(&index) {
+            let start = Instant::now();
+            if let Some(live) = live {
+                live.phase(index, Phase::Preparing, None);
+            }
+            let mut reply = adapter(programs, &adapter_request("run", target, args), live, index)?;
+            let ok = reply["success"] == true;
+            if let Some(live) = live {
+                live.phase(
+                    index,
+                    if ok { Phase::Completed } else { Phase::Failed },
+                    Some(start.elapsed().as_secs_f64()),
+                );
+            }
+            (ok, reply["payload"].take())
+        } else if name == "aws" {
+            run_aws(&json!({"schema_version":2,"targets":[target]}), index)?
+        } else {
+            let started = Instant::now();
+            let mut command = Command::new(engine);
+            let (targets, cloud) = if let Some(provider) = programs.providers.get(name) {
+                (coordinates(provider, target, args, live, index)?, None)
+            } else {
+                if let Some(live) = live {
+                    live.phase(index, Phase::Resolving, None);
+                }
+                if name == "gcp"
+                    && let Some(path) = target["provider"]["options"]["credentials_path"].as_str()
+                {
+                    command.env("GOOGLE_APPLICATION_CREDENTIALS", path);
+                }
+                (Vec::new(), Some(target))
+            };
+            let plan = json!({
+                "cloud":cloud,"include":args["include"],"exclude":args["exclude"],
+                "progress":live.is_some(),
+                "provider":name,"name":target["name"],"targets":targets,"tasks":target["tasks"],"scopes":[],
+                "executables":programs.tasks[name],"metadata":target["metadata"].as_object().cloned().unwrap_or_default(),
+                "dry_run":args["dry_run"]==true || target["dry_run"]==true,"fail_fast":target["fail_fast"]==true,
+                "max_workers":target["max_workers"].as_u64().unwrap_or(10),
+                "max_parallel_regions":target["max_parallel_regions"].as_u64().unwrap_or(1)
+            });
+            let result = exchange(command.arg("run-extensions"), &plan, live, index, true)?;
+            if let Some(live) = live {
+                live.phase(
+                    index,
+                    if result.0 {
+                        Phase::Completed
+                    } else {
+                        Phase::Failed
+                    },
+                    Some(started.elapsed().as_secs_f64()),
+                );
+            }
+            result
+        };
+        Ok((ok, payload))
+    };
+    // Limit simultaneous SDK owners and keep artifact order independent of completion order.
+    // SDK adapters cannot share their exclusive resource keys across processes.
+    // Serialize targets of one provider while allowing different providers to overlap.
+    let mut groups = std::collections::BTreeMap::new();
+    for (index, target) in targets.iter().enumerate() {
+        let provider = target["provider"]["name"]
+            .as_str()
+            .ok_or("missing provider")?;
+        groups
+            .entry(provider)
+            .or_insert_with(Vec::new)
+            .push((index, target));
+    }
+    let groups: Vec<_> = groups.into_values().collect();
+    let workers = groups
+        .len()
+        .min(config["max_parallel_targets"].as_u64().unwrap_or(1) as usize);
+    if workers == 0 {
+        return Err("expected targets and a positive max_parallel_targets".into());
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(group) = groups.get(i) else { break };
+                    for &(index, target) in group {
+                        let result = run_one(index, target).map_err(|e| e.to_string());
+                        if tx.send((index, result)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    drop(tx);
+    let mut completed: Vec<_> = rx.into_iter().collect();
+    completed.sort_unstable_by_key(|(i, _)| *i);
+    let mut success = true;
+    let mut results = Vec::new();
+    for (_, result) in completed {
+        let (ok, payload) = result?;
+        success &= ok;
+        results.push(payload);
+    }
+    Ok((
+        success,
+        json!({"generated_at":chrono::Utc::now().to_rfc3339(),"targets":results}),
+    ))
+}
+
+fn check(engine: &Path, config: &Value, args: &Value, auth: bool) -> Result<Value> {
+    let mut command = Command::new(engine);
+    command.args([
+        if auth { "check-auth" } else { "validate" },
+        "--config-file",
+        "-",
+    ]);
+    for key in ["include", "exclude"] {
+        if let Some(values) = args[key].as_array() {
+            command
+                .arg(format!("--{key}"))
+                .args(values.iter().filter_map(Value::as_str));
+        }
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let input = serde_json::to_writer(child.stdin.take().expect("piped stdin"), config);
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .to_owned()
+            .into());
+    }
+    input?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn python_processor(bridge: Option<&Command>, request: &Value) -> Result<()> {
+    let bridge = bridge.ok_or_else(|| {
+        format!(
+            "unknown native processor {}, {BRIDGE}",
+            request["processor"]
+        )
+    })?;
+    let mut worker = Command::new(bridge.get_program());
+    worker.args([
+        "-P",
+        "-c",
+        "from anvil._native_extensions import processor_worker; processor_worker()",
+    ]);
+    if !exchange(&mut worker, request, None, 0, false)?.0 {
+        return Err(format!("Python processor {} failed", request["processor"]).into());
+    }
+    Ok(())
+}
+
+pub fn run_all(
+    mut jobs: Vec<(PathBuf, Value)>,
+    args: &Value,
+    bridge: Option<&mut Command>,
+) -> Result<bool> {
+    if jobs.is_empty() {
+        return Ok(true);
+    }
+    crate::profiles::resolve(&mut jobs)?;
+    let all = discover()?;
+    let plans = jobs
+        .iter()
+        .map(|(_, config)| Plan::resolve(config, &all))
+        .collect::<Result<Vec<_>>>()?;
+    let mut prepared = Vec::new();
+    for ((_, config), plan) in jobs.iter().zip(plans) {
+        if let Some(reason) = plan.missing.as_ref()
+            && bridge.is_none()
+        {
+            return Err(format!("{reason}, {BRIDGE} for Python components").into());
+        }
+        let mut programs = Programs::prepare(config, plan.components)?;
+        programs.adapters = plan.adapters;
+        if plan.missing.is_some() {
+            programs.python = bridge.as_ref().map(|b| b.get_program().to_owned());
+        }
+        if !plan.aws.is_empty() {
+            let reply = adapter(
+                &programs,
+                &json!({"operation":"aws","target":null,"names":plan.aws}),
+                None,
+                0,
+            )?;
+            programs.aws_scopes = serde_json::from_value(reply)?;
+        }
+        prepared.push(programs);
+    }
+    let engine = match env::var_os("ANVIL_RUST_ENGINE").filter(|v| !v.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => env::current_exe()?
+            .with_file_name(format!("anvil-rust-engine{}", env::consts::EXE_SUFFIX)),
+    };
+    // Reject invalid dependency graphs and provider options across the whole batch
+    // before starting authentication, resolution or any task.
+    for ((path, config), programs) in jobs.iter().zip(&prepared) {
+        for &index in &programs.adapters {
+            adapter(
+                programs,
+                &adapter_request("validate", &config["targets"][index], args),
+                None,
+                index,
+            )?;
+        }
+        check(&engine, config, args, false).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut validated = HashSet::new();
+        if args["rerun"] != true {
+            for target in config["targets"].as_array().ok_or("missing targets")? {
+                for spec in target["post_run"].as_array().into_iter().flatten() {
+                    let name = spec["processor"].as_str().ok_or("missing processor")?;
+                    if spec["output"]
+                        .as_str()
+                        .is_some_and(|p| p.split(['/', '\\']).any(|part| part == ".."))
+                    {
+                        return Err("report path cannot contain '..'".into());
+                    }
+                    if !super::REPORTS.contains(&name)
+                        && !programs.processors.contains_key(name)
+                        && validated.insert(name)
+                    {
+                        python_processor(bridge.as_deref(), &json!({"processor":name}))?;
+                    }
+                }
+            }
+        }
+    }
+    let mut ok = true;
+    for ((path, config), programs) in jobs.into_iter().zip(prepared) {
+        if args["command"] == "validate" {
+            if args["auth"] == true {
+                let mut report = check(&engine, &config, args, true)?;
+                let checks = report["auth"]
+                    .as_array_mut()
+                    .ok_or("invalid auth response")?;
+                for (i, target) in config["targets"]
+                    .as_array()
+                    .ok_or("missing targets")?
+                    .iter()
+                    .enumerate()
+                {
+                    if programs.adapters.contains(&i)
+                        && !matches!(
+                            target["provider"]["name"].as_str(),
+                            Some("gcp" | "datadog" | "azure")
+                        )
+                    {
+                        checks.push(adapter(
+                            &programs,
+                            &adapter_request("auth", target, args),
+                            None,
+                            i,
+                        )?);
+                        continue;
+                    }
+                    let name = target["provider"]["name"]
+                        .as_str()
+                        .ok_or("missing provider")?;
+                    if let Some(provider) = programs.providers.get(name) {
+                        let mut result =
+                            invoke(provider, &json!({"operation":"auth","target":target}), None)?;
+                        if !result.is_object() {
+                            return Err("invalid provider authentication response".into());
+                        }
+                        result["target"] = target["name"].clone();
+                        checks.push(result);
+                    }
+                }
+                ok &= checks.iter().all(|check| check["status"] == "success");
+                if args["quiet"] != true {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+            } else if args["quiet"] != true {
+                println!("{} passed configuration validation", path.display());
+            }
+            continue;
+        }
+        let mut live = Live::start(&config, args);
+        let started = Instant::now();
+        let (success, payload) = run_config(&engine, &config, &programs, args, live.as_ref())?;
+        let elapsed = (args["benchmark"] == true).then(|| started.elapsed().as_secs_f64());
+        if let Some(display) = &mut live {
+            display.finish(if success {
+                Phase::Completed
+            } else {
+                Phase::Failed
+            });
+        }
+        let directory = write_run(&path, payload, success, elapsed)?;
+        crate::logging::info(&format!("Results: {}", directory.display()));
+        ok &= success;
+        if args["rerun"] != true
+            && config["targets"]
+                .as_array()
+                .is_some_and(|targets| targets.iter().any(|t| t["post_run"].is_array()))
+        {
+            let summary: Value =
+                serde_json::from_reader(fs::File::open(directory.join("summary.json"))?)?;
+            for status in summary["targets"].as_array().ok_or("invalid summary")? {
+                let target = config["targets"]
+                    .as_array()
+                    .and_then(|ts| ts.iter().find(|t| t["name"] == status["target"]))
+                    .ok_or("unknown processor target")?;
+                for spec in target["post_run"].as_array().into_iter().flatten() {
+                    if status["has_failures"] == true && spec["run_on_failure"] != true {
+                        continue;
+                    }
+                    let name = spec["processor"].as_str().ok_or("missing processor")?;
+                    if super::REPORTS.contains(&name) || programs.processors.contains_key(name) {
+                        process(
+                            programs.processors.get(name).map(PathBuf::as_path),
+                            &directory,
+                            spec,
+                            Some(target),
+                        )?;
+                    } else {
+                        let dir = directory.canonicalize()?;
+                        let output = spec["output"]
+                            .as_str()
+                            .map(|v| output_path(&dir, v, target["name"].as_str()))
+                            .transpose()?;
+                        python_processor(
+                            bridge.as_deref(),
+                            &json!({
+                                "processor":name,"directory":dir,"target":target["name"],"output":output,
+                                "metadata":spec["metadata"].as_object().cloned().unwrap_or_default(),
+                                "target_metadata":target["metadata"].as_object().cloned().unwrap_or_default()
+                            }),
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(ok)
+}
+
+fn output_path(dir: &Path, output: &str, target: Option<&str>) -> Result<PathBuf> {
+    let mut path = dir.join("reports");
+    let mut parts = output
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".")
+        .peekable();
+    if parts
+        .peek()
+        .is_some_and(|s| s.eq_ignore_ascii_case("reports"))
+    {
+        parts.next();
+    }
+    let mut name = "output".to_owned();
+    while let Some(part) = parts.next() {
+        if part == ".." {
+            return Err("report path cannot contain '..'".into());
+        }
+        if parts.peek().is_some() {
+            path.push(safe_name(part));
+        } else {
+            name = safe_name(part);
+        }
+    }
+    fs::create_dir_all(&path)?;
+    if !path.canonicalize()?.starts_with(dir.canonicalize()?) {
+        return Err("report directory escapes run".into());
+    }
+    if let Some(target) = target {
+        name = format!("{}-{name}", safe_name(target));
+    }
+    let file = Path::new(&name);
+    let stem = file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or("invalid output name")?;
+    let mut candidate = path.join(&name);
+    for i in 1.. {
+        if !candidate.try_exists()? && !candidate.is_symlink() {
+            break;
+        }
+        candidate = path.join(format!("{stem}-{i}{}", &name[stem.len()..]));
+    }
+    Ok(candidate)
+}
+
+fn process(program: Option<&Path>, dir: &Path, spec: &Value, target: Option<&Value>) -> Result<()> {
+    let dir = dir.canonicalize()?;
+    let summary: Value = serde_json::from_reader(fs::File::open(dir.join("summary.json"))?)?;
+    let name = target.and_then(|t| t["name"].as_str());
+    let mut paths = fs::read_dir(dir.join("targets"))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.sort();
+    let mut results = Vec::new();
+    for path in paths {
+        if path.extension().is_some_and(|x| x == "json") {
+            let value: Value = serde_json::from_reader(fs::File::open(path)?)?;
+            if name.is_none_or(|n| value["target"] == n) {
+                results.push(value);
+            }
+        }
+    }
+    let output = spec["output"]
+        .as_str()
+        .map(|v| output_path(&dir, v, name))
+        .transpose()?;
+    let Some(program) = program else {
+        let (default, report) = match spec["processor"].as_str() {
+            Some("html_report") => (
+                "html-report.html",
+                super::html::render(&results, &summary, &spec["metadata"])?,
+            ),
+            Some("inactive_account_html_report") => (
+                "inactive-account-status-report.html",
+                super::aws_reports::inactive(&results, &spec["metadata"])?,
+            ),
+            Some("non_org_cloudtrail_html_report") => (
+                "non-org-cloudtrail-report.html",
+                super::aws_reports::cloudtrail(&results, &spec["metadata"])?,
+            ),
+            Some("sarif_report") => (
+                "anvil.sarif",
+                serde_json::to_string_pretty(&super::sarif::render(&results, &spec["metadata"])?)?
+                    + "\n",
+            ),
+            _ => return Err("unknown built-in processor".into()),
+        };
+        let path = match output {
+            Some(path) => path,
+            None => output_path(&dir, default, None)?,
+        };
+        let mut file = fs::File::create_new(&path)?;
+        file.write_all(report.as_bytes())?;
+        crate::logging::info(&format!("Report: {}", path.display()));
+        return Ok(());
+    };
+    let reply = invoke(
+        program,
+        &json!({
+            "summary":summary,"run_dir":dir,"target_name":name,"target_results":results,
+            "target_metadata":target.and_then(|t|t["metadata"].as_object()).cloned().unwrap_or_default(),
+            "metadata":spec["metadata"].as_object().cloned().unwrap_or_default(),"output":output
+        }),
+        None,
+    )?;
+    if let Some(path) = output {
+        let mut file = fs::File::create_new(&path)?;
+        if let Some(s) = reply.as_str() {
+            file.write_all(s.as_bytes())?;
+        } else {
+            serde_json::to_writer_pretty(file, &reply)?;
+        }
+        crate::logging::info(&format!("Report: {}", path.display()));
+    } else {
+        println!("{reply}");
+    }
+    Ok(())
+}
+
+pub fn process_existing(args: &Value) -> Result<()> {
+    let name = args["processor"].as_str().ok_or("missing processor")?;
+    let all = discover()?;
+    let program = match (name, find(&all, "processor", "", name)?) {
+        (name, None) if super::REPORTS.contains(&name) => None,
+        (name, Some(_)) if super::REPORTS.contains(&name) => {
+            return Err(format!("cannot replace standard {name} processor").into());
+        }
+        (_, Some(component)) => Some(component.executable()?),
+        _ => return Err(format!("unknown native processor {name}, {BRIDGE}").into()),
+    };
+    process(
+        program.as_deref(),
+        Path::new(
+            args["results_dir"]
+                .as_str()
+                .ok_or("missing results directory")?,
+        ),
+        args,
+        None,
+    )
+}

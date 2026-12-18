@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import sleep
@@ -191,6 +193,26 @@ class AwsResponses(BaseHTTPRequestHandler):
                 "</ListUsersResult></ListUsersResponse>",
                 "text/xml",
             )
+            return
+        if action in {
+            "DescribeInstances",
+            "DescribeVolumes",
+            "DescribeDBInstances",
+            "DescribeLoadBalancers",
+        }:
+            self.calls.append((action, caller))
+            if action == "DescribeInstances":
+                self.respond(
+                    "<DescribeInstancesResponse><reservationSet><item><instancesSet>"
+                    "<item><instanceId>i-example</instanceId></item>"
+                    "</instancesSet></item></reservationSet></DescribeInstancesResponse>",
+                    "text/xml",
+                )
+            else:
+                self.respond(
+                    f"<{action}Response><{action}Result/></{action}Response>",
+                    "text/xml",
+                )
             return
         if action == "DescribeSubnets":
             region = authorization.split(",")[0].split("/")[-3]
@@ -400,7 +422,10 @@ def test_missing_python_is_rejected_before_aws(
     workflow_config: Path, aws_environment: dict[str, str]
 ) -> None:
     """Catch a configuration error before starting provider discovery."""
-    result = run_workflow(workflow_config, aws_environment)
+    set_tasks(workflow_config, [{"name": "python_only"}])
+    result = run_workflow(
+        workflow_config, aws_environment, "--python-task", "python_only"
+    )
     assert result.returncode != 0
     assert "require --python" in result.stderr
     assert AwsResponses.calls == []
@@ -1503,3 +1528,245 @@ def test_anvil_cli_preserves_organization_task_and_regional_dependency(
             "skipped",
             "skipped",
         ]
+
+
+def standalone_cli(
+    config: Path, environment: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the public Rust executable with no configured or discoverable Python."""
+    env = {**environment, "PATH": str(config.parent)}
+    for key in ("ANVIL_PYTHON", "ANVIL_CLI_NATIVE", "ANVIL_RUST_ENGINE", "PYTHONPATH"):
+        env.pop(key, None)
+    return subprocess.run(
+        [str(BINARY.with_name("anvil" + BINARY.suffix)), *args],
+        env=env,
+        cwd=config.parent,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+
+
+def test_standalone_run_query_and_rerun(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Retain scope and dry-run through a failed region and a successful retry."""
+    set_tasks(workflow_config, [{"name": "count_vpc", "id": "inventory"}])
+    original = workflow_config.read_bytes()
+
+    def cli(*args: str) -> subprocess.CompletedProcess[str]:
+        return standalone_cli(workflow_config, aws_environment, *args)
+
+    config = ("--config-file", workflow_config.name)
+    validated = cli("validate", *config)
+    assert validated.returncode == 0, validated.stderr
+    AwsResponses.fail_region = REGIONS[1]
+    failed = cli("run", *config, "--include", ACCOUNT, "--progress", "bar")
+    assert failed.returncode == 1, failed.stderr
+    assert "✗ failed · " in failed.stderr
+    assert "anvil-progress " not in failed.stderr
+    root = workflow_config.parent / "results" / workflow_config.stem
+    assert root.is_dir(), failed.stderr
+    (first,) = root.iterdir()
+    summary = json.loads((first / "summary.json").read_bytes())
+    assert summary["state"] == "completed_with_failures"
+    assert summary["total_failed_tasks"] == 1
+    assert summary["total_failed_entities"] == 1
+    assert (first / "targets" / "rust-aws-mixed.json").is_file()
+    query = cli("results", "--status", "failed", "--type", "task", "--jsonl")
+    assert query.returncode == 0, query.stderr
+    record = json.loads(query.stdout)
+    assert record["engine"] == "rust" and record["task_id"] == "inventory"
+    assert record["entity_id"] == ACCOUNT and record["region"] == REGIONS[1]
+    assert record["dry_run"] is True
+    AwsResponses.fail_region = None
+    AwsResponses.calls.clear()
+    retry = cli(
+        "results",
+        "--rerun",
+        "--results-file",
+        str(first / "results.jsonl"),
+        "--progress",
+        "bar",
+    )
+    assert retry.returncode == 0, retry.stderr
+    assert "✓ complete · " in retry.stderr
+    assert [region for op, region in AwsResponses.calls if op == "DescribeVpcs"] == [
+        REGIONS[1]
+    ]
+    (second,) = set(root.iterdir()) - {first}
+    assert (
+        json.loads((second / "summary.json").read_bytes())["state"]
+        == "completed_success"
+    )
+    projected = cli(
+        "results",
+        "--results-file",
+        str(second / "results.jsonl"),
+        "--json",
+        "--fields",
+        "entity_id,dry_run,status",
+        "--limit",
+        "1",
+    )
+    assert projected.returncode == 0, projected.stderr
+    assert json.loads(projected.stdout) == [
+        {"entity_id": ACCOUNT, "dry_run": True, "status": "success"}
+    ]
+    assert workflow_config.read_bytes() == original
+
+
+def test_standalone_progress_matches_rich(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Compare real CLI frames to the same execution counts rendered by Rich."""
+    from rich.console import Console
+    from anvil.progress import ProgressEvent, ProgressPhase, ProgressTarget
+    from anvil.terminal import TerminalProgress
+
+    set_tasks(workflow_config, [{"name": "count_vpc"}])
+    env = {
+        **aws_environment,
+        "CI": "true",
+        "TERM": "xterm-256color",
+        "COLUMNS": "96",
+        "LINES": "24",
+    }
+    env.pop("NO_COLOR", None)
+    args = ("run", "--config-file", workflow_config.name, "--include", ACCOUNT)
+    for mode in ("auto", "off"):
+        run = standalone_cli(workflow_config, env, *args, "--progress", mode)
+        assert run.returncode == 0, run.stderr
+        assert "PROGRESS" not in run.stderr and "\x1b" not in run.stderr
+    run = standalone_cli(workflow_config, env, *args, "--progress", "bar")
+    assert run.returncode == 0, run.stderr
+    assert not run.stdout and "anvil-progress " not in run.stderr
+    assert "\x1b[2;36mPROVIDER" in run.stderr and "\x1b[32m✓ complete" in run.stderr
+    assert "preparing…" in run.stderr and "resolving…" in run.stderr
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", run.stderr)
+    duration = re.search(r"✓ complete · ([0-9.]+)s", plain)
+    assert duration
+    target = ProgressTarget(0, "rust-aws-mixed", "aws", "AWS", "organization", True)
+    stream = StringIO()
+    console = Console(file=stream, width=96, color_system=None)
+    rich = TerminalProgress(console=console)
+    for event in [
+        ProgressEvent(target, ProgressPhase.QUEUED),
+        ProgressEvent(target, ProgressPhase.EXECUTING, 0, 1),
+        ProgressEvent(target, ProgressPhase.EXECUTING, 1, 1),
+        ProgressEvent(target, ProgressPhase.COMPLETED, 1, 1, float(duration[1])),
+    ]:
+        rich.handle(event)
+        console.print(rich._render())
+    for line in stream.getvalue().splitlines():
+        if line.strip():
+            assert line.rstrip() in plain
+
+
+def test_native_default_and_failure(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Use the universal default with no interpreter and retain failure artifacts."""
+    config = yaml.safe_load(workflow_config.read_text(encoding="utf-8"))
+    del config["targets"][0]["tasks"]
+    workflow_config.write_text(yaml.safe_dump(config), encoding="utf-8")
+    args = ("run", "--config-file", workflow_config.name, "--include", ACCOUNT)
+    result = standalone_cli(workflow_config, aws_environment, *args)
+    assert result.returncode == 0, result.stderr
+    root = workflow_config.parent / "results" / workflow_config.stem
+    (first,) = root.iterdir()
+    rows = [
+        json.loads(line) for line in (first / "results.jsonl").read_bytes().splitlines()
+    ]
+    assert rows[1]["result"] == {
+        "message": "noop",
+        "execution_target_id": ACCOUNT,
+        "dry_run": True,
+    }
+    assert not any(op == "DescribeVpcs" for op, _ in AwsResponses.calls)
+    set_tasks(workflow_config, [{"name": "noop_fail"}])
+    result = standalone_cli(workflow_config, aws_environment, *args)
+    assert result.returncode == 1
+    (second,) = set(root.iterdir()) - {first}
+    assert b"Intentional noop failure" in (second / "results.jsonl").read_bytes()
+
+
+def test_native_validation_and_auth(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Validate offline before authenticating and never execute workflow tasks."""
+    set_tasks(workflow_config, [{"name": "count_vpc"}])
+
+    def cli(*args: str) -> subprocess.CompletedProcess[str]:
+        return standalone_cli(
+            workflow_config,
+            aws_environment,
+            "validate",
+            "--config-file",
+            workflow_config.name,
+            *args,
+        )
+
+    assert cli().returncode == 0
+    assert not AwsResponses.calls
+    result = cli("--auth")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["auth"][0]["status"] == "success"
+    assert AwsResponses.calls == [("GetCallerIdentity", "")]
+    AwsResponses.deny_base_identity = True
+    denied = cli("--auth", "--quiet")
+    assert (denied.returncode, denied.stdout, denied.stderr) == (1, "", "")
+    AwsResponses.calls.clear()
+    set_tasks(workflow_config, [{"name": "count_vpc", "depends_on": ["missing"]}])
+    invalid = cli("--auth")
+    assert invalid.returncode == 1 and "unknown task ID" in invalid.stderr
+    assert not AwsResponses.calls and not (workflow_config.parent / "results").exists()
+
+
+@pytest.mark.parametrize("wheel", [False, True])
+def test_native_plan_skips_configured_python(
+    workflow_config: Path, aws_environment: dict[str, str], wheel: bool
+) -> None:
+    """Native plans must work even when the configured interpreter is unavailable."""
+    set_tasks(workflow_config, [{"name": "count_vpc"}])
+    root = workflow_config.parent
+    missing = str(root / "missing-python")
+    command = [str(BINARY.with_name("anvil" + BINARY.suffix))]
+    if wheel:
+        command.extend(["--python-bridge", missing, "test"])
+    command.extend(["run", "--config-file", workflow_config.name, "--include", ACCOUNT])
+    env = {**aws_environment, "ANVIL_PYTHON": missing, "PATH": str(root)}
+    for override in ([], ["--engine", "rust"], ["--engine", "python"]):
+        run = subprocess.run(
+            [*command, *override], cwd=root, env=env, capture_output=True, timeout=30
+        )
+        if override == ["--engine", "python"]:
+            assert run.returncode == 1 and b"Python runtime" in run.stderr
+        else:
+            assert run.returncode == 0, run.stderr
+    summaries = list((root / "results").glob("*/*/summary.json"))
+    assert len(summaries) == 2
+    assert all(json.loads(file.read_bytes())["engine"] == "rust" for file in summaries)
+
+
+def test_standalone_checks_all_configs_before_aws(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Reject Python tasks before launching an earlier native workflow."""
+    native = workflow_config.with_name("native.yaml")
+    native.write_bytes(workflow_config.read_bytes())
+    set_tasks(native, [{"name": "count_vpc"}])
+    set_tasks(workflow_config, [{"name": "python_only"}])
+    result = standalone_cli(
+        workflow_config,
+        aws_environment,
+        "run",
+        "--config-file",
+        native.name,
+        workflow_config.name,
+    )
+    assert result.returncode == 1
+    assert "ANVIL_PYTHON" in result.stderr
+    assert not AwsResponses.calls

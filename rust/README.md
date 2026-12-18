@@ -1,8 +1,270 @@
 # Anvil Rust workspace
 
 The workspace uses one Cargo lockfile and one build directory. The default build
-produces `anvil-rust-engine`, the executable bundled in native Anvil wheels.
+produces `anvil` and `anvil-rust-engine`. Keep both executables together.
 
+## Standalone CLI
+
+Extract the platform archive from the wheels workflow or build from the repository root
+with `cargo build --release --locked --manifest-path rust/Cargo.toml`.
+The standalone executable plans each config in Rust. Native workflows run
+without an interpreter, even if `ANVIL_PYTHON` is configured. Task lists default
+to `noop`. Both `noop` and the intentional failure task `noop_fail` work on
+any native provider. Folder components use the existing directory layout.
+
+| Provider | Native modes | Built-in tasks |
+| --- | --- | --- |
+| AWS | `organization`, `accounts` | `count_vpc`, `list_non_org_cloudtrail`, five inactive-account tasks below |
+| GCP | `projects` | `get_project_info` |
+| Datadog | `organization` | `list_user`, `list_monitor`, `list_dashboard`, `disable_user` |
+| Azure public cloud | `subscriptions`, `tenant` | `count_resource_groups` |
+
+AWS uses its SDK credential chain. GCP supports ADC, `credentials_path` and
+`quota_project_id`. Datadog uses `DD_API_KEY`, `DD_APP_KEY` and `DD_SITE` or
+the existing explicit site and credential variable names. Azure supports
+service principals through `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and
+`AZURE_CLIENT_SECRET` or the equivalent provider options. Prefer environment
+variables for secrets. Without a client secret, Azure uses federated workload identity when configured,
+then managed identity or developer credentials from Azure CLI or Azure Developer
+CLI. Explicit workload and managed identities fail closed if authentication
+fails. Developer credentials require the corresponding tool on PATH.
+
+### Native AWS reporting
+
+The [inactive-account example](../examples/34-aws-inactive-account-report.yaml)
+runs with the standalone distribution. Set the AWS profile, Athena database,
+table and S3 output location for your environment. The context, cost,
+CloudTrail activity and final assessment tasks run once per configured target.
+`inactive_account_resource_signal` runs per selected account and region.
+The final task combines those regional inventories. Incomplete inventory or
+unavailable telemetry produces warnings and neutral scores. Inspect the warnings
+before acting on the report.
+
+Use `inactive_account_html_report` in the example's `post_run` section for the
+specialized viewer. To inventory non-organization trails, use the regional
+`list_non_org_cloudtrail` task with `non_org_cloudtrail_html_report`. Set task
+metadata `include_cost: false` to skip Cost Explorer. These tasks collect data
+even in dry-run mode. Athena queries and AWS API requests may incur charges.
+The Python task modules remain available with `--engine python`.
+
+Datadog resolves `provider.options.profile` using the same sources as Python,
+in order of precedence. Set `ANVIL_CONFIG` to select a file explicitly. Otherwise
+Anvil checks `[tool.anvil.providers]` in the working directory's `pyproject.toml`,
+then `anvil.toml`, `.anvil/anvil.toml` and finally `~/.anvil/anvil.toml`. Profiles
+live under `[providers.datadog.NAME]` in standalone TOML files. When both the
+profile name and inline settings are absent, Anvil uses the `default` profile
+if available. A named profile cannot be combined with inline `site`,
+`api_key_env` or `app_key_env`. Store credential variable names in profiles.
+
+Save this example as `inventory.yaml` and replace the profile and account ID.
+
+```yaml
+schema_version: 2
+targets:
+  - name: inventory
+    provider:
+      name: aws
+      mode: organization
+      options: {profile: example}
+    include: ["123456789012"]
+    regions: [us-east-1]
+    dry_run: true
+    tasks: [{name: count_vpc}]
+```
+
+```powershell
+rust/target/release/anvil validate --config-file inventory.yaml
+rust/target/release/anvil run --config-file inventory.yaml
+rust/target/release/anvil results --target inventory --type task --json
+rust/target/release/anvil results --rerun --results-file results/inventory/<run-id>/results.jsonl
+```
+
+Standalone config validation checks YAML, schema v2, target and task names,
+component availability, dependency graphs, provider settings and filters.
+Use `validate --config-file inventory.yaml --auth` for authentication checks
+without task execution. GCP defers authentication to runtime. Custom providers
+own validation of their provider-specific options. Each run writes
+`summary.json`, `targets/*.json`, and `results.jsonl`. Without `--results-file`,
+queries and reruns search the entire local `results` directory, including older runs.
+Standalone reruns need the original config and identifiable failure scope.
+Older Python records can use `config_file` and an unambiguous task name.
+Missing dry-run flags default to dry-run. Select a single run when failure
+engines conflict. Reruns skip configured post-run processors.
+Add `--benchmark` to a run or rerun for engine elapsed time, per-target
+serialization and write durations, and byte counts in `summary.json`.
+Use `ANVIL_RUST_ENGINE` to override the sibling engine path.
+
+### Native terminal progress
+
+Standalone `run` and `results --rerun` display a live table on stderr with one
+row per configured target. The counter tracks completed execution targets,
+such as AWS accounts. The display keeps the YAML order and the existing Rich
+colors, dot spinners, 12-cell bars and elapsed times. Long names are truncated
+to fit. Narrow terminals prioritize the target and progress columns.
+
+The default `--progress auto` enables the table on interactive terminals outside
+CI. Use `--progress bar` to force it or `--progress off` for plain logs.
+`NO_COLOR` disables styling. Explicit Python engine runs retain Rich.
+
+### Logging from components
+
+Rust tasks, providers and processors can log from their existing source files.
+The helper captures the caller's filename and line number.
+
+```rust
+anvil_task_contract::log("INFO", format_args!("Resolved account {account_id}"));
+anvil_task_contract::log("WARNING", "Retrying https://example.org/status");
+```
+
+Python tasks can continue to use standard `logging` calls, including
+`logger.exception(...)`. The Python bridge routes worker records to its
+configured logging handler. Standalone Anvil renders the same records in Rust.
+The default threshold is `INFO`. Use `--log-level DEBUG` to see all five levels.
+The live display highlights paths, URLs, IP addresses, account IDs and numbers.
+Plain mode still filters records and shows source locations.
+
+When `ANVIL_LOG_EVENTS=1`, an executable worker can emit a single UTF-8
+line on stderr per diagnostic. Only `level` and `message` are required.
+Encode multiline exception text with JSON escapes. Keep stdout for results.
+
+```text
+anvil-log {"level":"ERROR","message":"Lookup failed","file":"inventory.py","line":42,"exception":"ValueError: missing region"}
+```
+
+The native renderer also recognizes lines starting with a standard level
+such as `WARNING: retrying`. Unclassified stderr passes through unchanged.
+Anvil does not synthesize stack frames when a worker reports only a message.
+
+## Add a Rust task without rebuilding Anvil
+
+In a checkout, build the CLI and engine once. The resulting CLI automatically
+scans this checkout's `src/anvil` every time it starts. Put a Rust task beside
+the Python tasks in `src/anvil/providers/aws/tasks/show_region.rs`.
+
+```rust
+use anvil_task_contract::{Invocation, TaskResult};
+use serde_json::json;
+
+pub fn run(call: &Invocation) -> TaskResult {
+    TaskResult::success(call, json!({"region": call.region}))
+}
+```
+
+Add `- name: show_region` to the target's YAML task list. A task can have a
+separate invocation `id`. Its filename determines its component name and
+the parent provider folder determines where it is available.
+
+```powershell
+rust/target/release/anvil list --tasks
+rust/target/release/anvil validate --tasks show_region
+rust/target/release/anvil run --config-file inventory.yaml
+```
+
+Listing scans filenames only. Validation and execution call Cargo for the
+selected sources. Cargo reuses incremental builds and checks included files
+and dependencies. Anvil caches executables by content under
+`~/.cache/anvil/components`. Use `ANVIL_COMPONENT_CACHE` to choose another
+writable path. A compiler error stops the run. No per-task registration or
+Cargo file is needed. The generated crate provides `anvil_task_contract`,
+`serde` and `serde_json`. For extra crates, a single optional `Cargo.toml`
+in the component root can supply a shared `[dependencies]` table with registry
+versions. Cargo may download crates on the first build.
+
+### Folder conventions
+
+| Path under the component root | Purpose |
+| --- | --- |
+| `providers/<provider>/tasks/<name>.rs` | Regional task for one provider |
+| `providers/tasks/<name>.rs` | Regional task available across providers |
+| `providers/<provider>/provider.rs` | Stateless provider adapter |
+| `processors/<name>.rs` | Report processor |
+
+Keep helper files private by starting their names with `_`. Give each
+component a unique name in its scope. A Python SDK session stays in Python.
+Rust AWS workers receive session settings in `call.aws_session` and can use
+their own SDK. Check `call.dry_run` before any mutation. Workers must reserve
+stdout for the protocol and send diagnostics to stderr.
+
+Provider and processor modules expose
+`pub fn run(request: &serde_json::Value) -> anvil_task_contract::ProtocolResult<serde_json::Value>`.
+Each invocation is a separate process. A provider receives the configured
+`target` and an `operation` of `auth` or `resolve`. Check the provider mode and
+return `{"status":"success"}` for successful authentication. For resolution,
+return `{"targets":[{"id":"device-1"}]}`. IDs must be unique. Optional entity
+fields are `name`, `type`, `regions` and `metadata`. Configure explicit regions
+for compatibility with both runtimes. Anvil applies include and exclude filters.
+
+Use the existing YAML form `post_run: [{processor: render_device, output: summary.json}]`.
+The processor receives `summary`, `run_dir`, `target_results`, `target_name`,
+`target_metadata`, `metadata` and `output`. Return the report as text or a JSON
+value. Anvil writes it under `reports/` when an output is specified and prints
+it otherwise. Use `run_on_failure: true` to include failed targets. To process
+completed results, use `anvil results --results-dir RUN_DIR --processor render_device --output summary.json`.
+
+See [the offline integration examples](tests/test_folder_components.py) for
+complete provider, task, processor and YAML examples.
+
+### Deploy compiled components
+
+Use `ANVIL_DEV_ROOT` to explicitly trust a different source root containing
+`providers/` and `processors/`. Installed builds require this opt-in to compile
+sources. Workflow paths and the current working directory never grant trust.
+Only use trusted code, dependencies and executables. They run with your permissions.
+
+```powershell
+rust/target/release/anvil build-components --output dist/components
+```
+
+This exports the discovered components to a new directory in the same layout.
+On the destination machine set `ANVIL_COMPONENT_ROOT` to that directory and
+leave `ANVIL_DEV_ROOT` unset. The production root accepts executables only,
+using `.exe` on Windows and executable files without extensions on Unix.
+Build for the destination OS and architecture. Deployment requires the CLI
+and engine alongside each other and needs no Cargo installation.
+
+## Python compatibility
+
+Set `ANVIL_PYTHON` to an interpreter with Anvil and any desired plugins.
+Rust plans each target and resolves Python task scopes before execution.
+AWS workers load the selected Python tasks. Other Python-backed targets
+use an isolated provider adapter and the Rust task scheduler. `--engine python` forces Python dispatch. `--engine rust`
+allows the Rust scheduler to use Python adapters. Once execution starts,
+errors do not trigger a second attempt on a different engine.
+When only a processor needs Python, Rust checks its entry point before
+execution and invokes it against the completed artifacts. Native processors
+and Python processors share YAML ordering and `run_on_failure` behavior.
+The standalone CLI supports four built-in processors in YAML `post_run` and
+against saved results. For example, `anvil results --results-dir PATH --processor
+html_report` writes a self-contained viewer under `reports/`.
+
+| Processor | Required results | Default file |
+| --- | --- | --- |
+| `html_report` | Any run | `html-report.html` |
+| `sarif_report` | Any run | `anvil.sarif` |
+| `inactive_account_html_report` | Target task with record type `inactive_account_report` | `inactive-account-status-report.html` |
+| `non_org_cloudtrail_html_report` | Entity task named `list_non_org_cloudtrail` | `non-org-cloudtrail-report.html` |
+
+Rust embeds the same HTML templates used by Python. Rendering saved results
+requires neither Python nor an AWS SDK. Collecting the data may still require
+a Python task or provider.
+
+When failures for one target come from both engines, select one run with
+`--results-file` to avoid ambiguous retries.
+
+Native wheels bundle the frontend under the private name `anvil-rust-cli`
+and select the installing interpreter automatically.
+
+- [CLI](crates/cli) is the front end for the installed `anvil` command. It
+  parses arguments, displays help and usage errors, and selects a command
+  handler. Native plans parse YAML and check the embedded schema in Rust.
+  Python-backed workflows retain Python's configuration and plugin loaders.
+  The front end also groups the task listing and selects named tasks for
+  `list --detail` and `validate --tasks` from the existing Python task catalog.
+  Read-only `results` queries scan and filter JSONL and render tables, JSON, and
+  JSONL in Rust. For `results --rerun`, Rust selects failures and plans the
+  narrowed entity, region, and task scopes, including dependencies. Retries use the
+  same adapters as regular runs, with only the selected scopes and dependencies.
+  Portable wheels use the Python CLI directly.
 - [Engine](crates/engine) contains the scheduler, providers, and built-in tasks, including `noop`.
 - [Task contract](crates/task-contract) defines the protocol shared by the engine and task plugins.
 - [Examples](examples) contains sample workflows and a standalone task plugin.
@@ -83,7 +345,7 @@ no live SDK session across processes.
 
 ## Azure, Datadog, and GCP workflows
 
-Python is the default engine. Use `--engine rust` to select Rust. The native
+The Python CLI without the Rust frontend defaults to Python. The native
 PyPI wheels bundle the engine for Windows x64, Linux x64 and ARM64, and macOS
 Intel and Apple Silicon. Anvil checks the bundled engine before looking in the
 checkout or on `PATH`. `ANVIL_RUST_ENGINE` takes precedence.
@@ -101,7 +363,7 @@ The Rust scheduler builds the task graph, enforces dependency and concurrency
 limits, and handles task eligibility and fail-fast. The CLI writes the standard
 result files and uses Rust when rerunning failures from these runs.
 
-- Azure uses its existing Python provider and SDK sessions.
+- Azure can use its existing Python provider and SDK sessions through the bridge.
 - Datadog uses Rust for its key-pair probe and stock user, monitor, dashboard,
   and disable-user tasks. Existing organization targets, named profiles, site
   selection, and credential environment variables still apply. Rust uses the
@@ -115,14 +377,14 @@ The Datadog and GCP stock Rust tasks do not require their Python SDK extras.
 Installed Python tasks continue to receive the corresponding SDK session and
 require the extra as before.
 
-One config can include AWS, Azure, and Cloudflare targets. With `--engine rust`,
-AWS uses the native AWS runner, Azure, Datadog, and GCP use the Rust scheduler
-for prepared targets, and Cloudflare and other providers use the Python engine.
-Mixed workflows share the configured `max_parallel_targets` limit and one
-results directory. The summary identifies the engine for each configured target.
-JSONL records carry their target's engine so reruns can reuse it. Native AWS
-organization targets in mixed workflows run one at a time because their Rust
-processes have independent organization locks.
+One config can include AWS, Azure, and Cloudflare targets. The Rust CLI owns
+scheduling, reporting and retries even when Python supplies a provider SDK.
+Targets share the configured `max_parallel_targets` limit and one results
+directory. In a mixed-provider run, different providers can run concurrently.
+Targets for the same provider run in sequence because their processes cannot
+share resource locks. AWS-only runs retain the engine's organization locks and
+normal parallelism. The engine recorded in the artifacts identifies the
+scheduler. Individual tasks can still use a Python SDK.
 
 The [mixed-provider dry-run example](examples/mixed-providers-dry-run.yaml)
 shows where to put each provider's target IDs. Replace the sample IDs and AWS

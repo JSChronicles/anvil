@@ -114,7 +114,21 @@ jobs:
             cargo build --release --locked \
               --manifest-path rust/Cargo.toml
           '
-      - name: Bundle the engine in the wheel
+      - name: Package the standalone CLI and engine
+        shell: bash
+        env:
+          ENGINE_NAME: ${{ matrix.executable }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          frontend="anvil${ENGINE_NAME#anvil-rust-engine}"
+          "rust/target/release/$frontend" --version
+          tar -czf "dist/anvil-$PLATFORM.tar.gz" -C rust/target/release "$frontend" "$ENGINE_NAME"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: anvil-standalone-${{ matrix.platform }}
+          path: dist/anvil-*.tar.gz
+          if-no-files-found: error
+      - name: Bundle the CLI and engine in the wheel
         shell: bash
         env:
           WHEEL_PLATFORM: ${{ matrix.platform }}

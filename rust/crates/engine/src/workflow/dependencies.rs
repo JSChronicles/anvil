@@ -25,6 +25,12 @@ impl<'a> TaskGraph<'a> {
             .enumerate()
             .map(|(index, task)| (task.id(), index))
             .collect();
+        if tasks.is_empty()
+            || by_id.len() != tasks.len()
+            || by_id.keys().any(|id| id.trim().is_empty())
+        {
+            return Err("provide at least one task with a unique, nonempty ID".into());
+        }
         let mut children = vec![Vec::new(); tasks.len()];
         let mut indegree = Vec::with_capacity(tasks.len());
         for (index, task) in tasks.iter().enumerate() {

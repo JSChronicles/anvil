@@ -234,6 +234,7 @@ def execute_prepared_provider(
     target: TargetDescriptor,
     context: ExecutionContext,
     execution_targets: list[ExecutionTarget],
+    configured_target: ExecutionTarget | None = None,
     benchmark_data: dict[str, object] | None,
 ) -> TargetResult:
     """Schedule provider tasks in Rust and dispatch each to its configured runtime."""
@@ -301,9 +302,19 @@ def execute_prepared_provider(
         "notify_coordinate_complete": True,
     }
     tasks = {task.id: task for task in context.tasks}
+    coordinates = list(execution_targets)
+    if configured_target is not None:
+        plan["configured"] = {
+            "id": configured_target.id,
+            "name": configured_target.name,
+            "type": configured_target.type,
+            "regions": configured_target.regions,
+            "metadata": configured_target.metadata,
+        }
+        coordinates.append(configured_target)
     runtimes = [
         _TargetRuntime(provider=provider, target=target, entity=entity, context=context)
-        for entity in execution_targets
+        for entity in coordinates
     ]
     results: dict[int, TaskResult] = {}
     output_lock = Lock()
@@ -347,7 +358,7 @@ def execute_prepared_provider(
                             request=request,
                             tasks=tasks,
                             context=context,
-                            entity=execution_targets[index],
+                            entity=coordinates[index],
                             runtime=runtimes[index],
                             results=results,
                             output=child.stdin,
@@ -380,6 +391,9 @@ def execute_prepared_provider(
             for runtime in runtimes:
                 _close_runtime(runtime)
 
+    payload["tasks"] = [
+        _restore_task(task, results).to_dict() for task in payload["tasks"]
+    ]
     for entity in payload["entities"]:
         entity["tasks"] = [
             _restore_task(task, results).to_dict() for task in entity["tasks"]

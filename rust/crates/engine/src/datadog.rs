@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 pub(crate) struct Settings {
-    site: String,
+    pub(crate) site: String,
     api_key_env: String,
     app_key_env: String,
 }
@@ -35,7 +35,7 @@ impl std::fmt::Display for HttpFailure {
 impl std::error::Error for HttpFailure {}
 
 impl Settings {
-    pub(crate) fn open(&self, client: Client) -> ProtocolResult<Session> {
+    pub(crate) fn validate_settings(&self) -> ProtocolResult<()> {
         if !matches!(
             self.site.as_str(),
             "datadoghq.com"
@@ -50,6 +50,19 @@ impl Settings {
         ) {
             return Err("unsupported Datadog site".into());
         }
+        for key in [&self.api_key_env, &self.app_key_env] {
+            if key.is_empty()
+                || key.starts_with(|c: char| c.is_ascii_digit())
+                || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return Err("invalid Datadog credential environment variable name".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open(&self, client: Client) -> ProtocolResult<Session> {
+        self.validate_settings()?;
         let endpoint = Url::parse(&format!("https://api.{}/", self.site))?;
         let mut headers = HeaderMap::new();
         let mut missing = Vec::new();

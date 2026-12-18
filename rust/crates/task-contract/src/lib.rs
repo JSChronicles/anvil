@@ -12,6 +12,21 @@ use serde_json::{Map, Value};
 pub type ProtocolResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Report a diagnostic on stderr without interfering with worker protocol messages.
+#[track_caller]
+pub fn log(level: &str, message: impl std::fmt::Display) {
+    if std::env::var_os("ANVIL_LOG_EVENTS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let source = std::panic::Location::caller();
+        let event = serde_json::json!({
+            "level": level, "message": message.to_string(),
+            "file": source.file().rsplit(['/', '\\']).next(), "line": source.line()
+        });
+        eprintln!("anvil-log {event}");
+    } else {
+        eprintln!("{level} {message}");
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct WorkerHello {
     pub protocol_version: u32,
@@ -147,4 +162,24 @@ pub fn write_message(message: &impl Serialize, writer: &mut impl Write) -> Proto
     writer.write_all(b"\n")?;
     writer.flush()?;
     Ok(())
+}
+
+/// Built-in AWS tasks that run once for the configured target.
+pub const AWS_CONFIGURED_TASKS: &[&str] = &[
+    "inactive_account_context",
+    "inactive_account_cost_signal",
+    "inactive_account_cloudtrail_signal",
+    "inactive_account_report",
+];
+/// Built-in AWS tasks that run per account and region.
+pub const AWS_REGIONAL_TASKS: &[&str] = &[
+    "count_vpc",
+    "list_non_org_cloudtrail",
+    "inactive_account_resource_signal",
+];
+pub fn aws_tasks() -> impl Iterator<Item = &'static str> {
+    AWS_REGIONAL_TASKS
+        .iter()
+        .chain(AWS_CONFIGURED_TASKS)
+        .copied()
 }

@@ -400,3 +400,116 @@ def test_mixed_aws_azure_and_cloudflare_run_and_rerun(
     assert [call.kwargs["target"].name for call in prepared_rust.call_args_list] == [
         "azure"
     ]
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_standalone_matches_python_writer(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    denied: bool,
+) -> None:
+    """Compare both writers with the same native engine and local AWS fixture."""
+    from test_aws_workflow import standalone_cli
+
+    monkeypatch.chdir(tmp_path)
+    settings = _configure_provider("aws", request, monkeypatch, tmp_path)
+    environment = request.getfixturevalue("aws_environment")
+    monkeypatch.setattr(AwsResponses, "deny_base_identity", denied)
+    config = tmp_path / "inventory.yaml"
+    target = {**settings, "name": "inventory", "tasks": [{"name": "count_vpc"}]}
+    config.write_text(
+        yaml.safe_dump({"schema_version": 2, "targets": [target]}), encoding="utf-8"
+    )
+    args = ("run", "--engine", "rust", "--config-file", str(config), "--dry-run")
+    root = tmp_path / "results/inventory"
+    previous: set[Path] = set()
+
+    def read_run() -> object:
+        run = _latest_run(root, previous)
+        return _normalize(
+            {
+                "targets": [
+                    json.loads(path.read_bytes())
+                    for path in (run / "targets").glob("*.json")
+                ],
+                "summary": json.loads((run / "summary.json").read_bytes()),
+                "rows": [
+                    json.loads(row)
+                    for row in (run / "results.jsonl").read_bytes().splitlines()
+                ],
+            }
+        )
+
+    assert _invoke(monkeypatch, *args) == int(denied)
+    expected = read_run()
+    result = standalone_cli(config, environment, *args)
+    assert result.returncode == int(denied), result.stderr
+    assert read_run() == expected
+
+
+def test_conflicting_rerun_history_stops_before_execution(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A legacy Python failure for the same target cannot silently switch engines."""
+    monkeypatch.chdir(tmp_path)
+    settings = _configure_provider("aws", request, monkeypatch, tmp_path)
+    config = tmp_path / "history.yaml"
+    target = {**settings, "name": "inventory", "tasks": [{"name": "count_vpc"}]}
+    config.write_text(
+        yaml.safe_dump({"schema_version": 2, "targets": [target]}), encoding="utf-8"
+    )
+    path = tmp_path / "results.jsonl"
+    record = {
+        "config_file_resolved": str(config),
+        "record_type": "entity",
+        "target": "inventory",
+        "entity_id": ACCOUNT,
+        "status": "error",
+    }
+    path.write_text(
+        json.dumps(record) + "\n" + json.dumps({**record, "engine": "rust"}),
+        encoding="utf-8",
+    )
+    assert _invoke(monkeypatch, "results", "--rerun", "--results-file", str(path)) == 1
+    assert "Conflicting failure engines" in capsys.readouterr().err
+    assert not AwsResponses.calls
+
+
+def test_aws_rerun_routes_each_target_by_history(
+    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep a legacy Python target on Python alongside a Rust target in one AWS file."""
+    monkeypatch.chdir(tmp_path)
+    settings = _configure_provider("aws", request, monkeypatch, tmp_path)
+    config = tmp_path / "mixed-history.yaml"
+    target = {**settings, "tasks": [{"name": "count_vpc"}], "dry_run": True}
+    targets = [{**target, "name": name} for name in ("native", "legacy")]
+    config.write_text(
+        yaml.safe_dump({"schema_version": 2, "targets": targets}), encoding="utf-8"
+    )
+    record = {
+        "config_file_resolved": str(config),
+        "record_type": "entity",
+        "entity_id": ACCOUNT,
+        "status": "error",
+    }
+    history = tmp_path / "history.jsonl"
+    history.write_text(
+        json.dumps({**record, "target": "legacy"})
+        + "\n"
+        + json.dumps({**record, "target": "native", "engine": "rust"}),
+        encoding="utf-8",
+    )
+    native = Mock(wraps=_rust_engine.run_rust_aws_target)
+    monkeypatch.setattr(_rust_engine, "run_rust_aws_target", native)
+    assert (
+        _invoke(monkeypatch, "results", "--rerun", "--results-file", str(history)) == 0
+    )
+    assert [call.kwargs["target"].name for call in native.call_args_list] == ["native"]
+    (run,) = (tmp_path / "results/mixed-history").iterdir()
+    summary = json.loads((run / "summary.json").read_bytes())
+    assert summary["target_engines"] == {"native": "rust", "legacy": "python"}

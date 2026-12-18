@@ -21,6 +21,7 @@ struct Plan {
     name: String,
     provider: String,
     targets: Vec<ScopedTarget>,
+    configured: Option<ScopedTarget>,
     tasks: Vec<Task>,
     scopes: Vec<String>,
     dry_run: bool,
@@ -118,11 +119,15 @@ impl Adapter {
 
 pub async fn run() -> ProtocolResult<()> {
     let plan = read_message::<Plan>(&mut io::stdin().lock())?;
-    if !matches!(plan.provider.as_str(), "azure" | "gcp" | "datadog")
+    if plan.provider.trim().is_empty()
         || plan.tasks.len() != plan.scopes.len()
         || plan.max_workers == 0
         || !(1..=4).contains(&plan.max_parallel_regions)
-        || plan.targets.iter().any(|target| target.regions.is_empty())
+        || plan
+            .targets
+            .iter()
+            .chain(&plan.configured)
+            .any(|target| target.regions.is_empty())
     {
         return Err("invalid prepared provider workflow".into());
     }
@@ -155,7 +160,7 @@ pub async fn run() -> ProtocolResult<()> {
     let (_, entities, tasks) = execution
         .run(
             &plan.targets,
-            None,
+            plan.configured.as_ref(),
             |target| {
                 let _ = write_message(
                     &json!({"type": "complete", "target": target}),
@@ -168,7 +173,7 @@ pub async fn run() -> ProtocolResult<()> {
                         &json!({
                             "type": "coordinate_complete",
                             "target": target,
-                            "region": plan.targets[target].regions[region],
+                            "region": plan.targets.get(target).or(plan.configured.as_ref()).expect("planned target").regions[region],
                         }),
                         &mut io::stdout().lock(),
                     );
@@ -225,4 +230,153 @@ pub async fn run() -> ProtocolResult<()> {
         }),
         &mut io::stdout().lock(),
     )
+}
+
+/// Run coordinates returned by an external provider through the normal DAG scheduler.
+pub async fn run_extensions() -> ProtocolResult<()> {
+    #[derive(Deserialize)]
+    struct ExtensionPlan {
+        #[serde(flatten)]
+        plan: Plan,
+        #[serde(default)]
+        progress: bool,
+        executables: HashMap<String, String>,
+        cloud: Option<Value>,
+        include: Option<Vec<String>>,
+        exclude: Option<Vec<String>>,
+        #[serde(default)]
+        metadata: Map<String, Value>,
+    }
+    let ExtensionPlan {
+        mut plan,
+        cloud,
+        include,
+        exclude,
+        progress,
+        executables,
+        metadata,
+    } = read_message(&mut io::stdin().lock())?;
+    let session = if let Some(target) = cloud {
+        let config = super::cloud::Cloud::parse(&target, include.as_deref(), exclude.as_deref())?;
+        let (runtime, targets) = match config.resolve().await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                let message = error.to_string();
+                anvil_task_contract::log("ERROR", &message);
+                write_message(
+                    &json!({
+                        "target":plan.name,"provider":plan.provider,"generated_at":timestamp(),
+                        "dry_run":plan.dry_run,"total_entities":0,"tasks":[],"entities":[],"error":message
+                    }),
+                    &mut io::stdout().lock(),
+                )?;
+                std::process::exit(1);
+            }
+        };
+        plan.targets = targets;
+        Some(runtime)
+    } else {
+        None
+    };
+    let mut ids = std::collections::HashSet::new();
+    if plan.tasks.is_empty()
+        || plan.max_workers == 0
+        || !(1..=4).contains(&plan.max_parallel_regions)
+        || plan
+            .tasks
+            .iter()
+            .any(|task| task.id().is_empty() || !ids.insert(task.id()))
+        || plan.targets.iter().any(|t| t.regions.is_empty())
+    {
+        return Err("invalid extension workflow or duplicate task ID".into());
+    }
+    let pools = plan
+        .tasks
+        .iter()
+        .map(|task| {
+            if matches!(task.name.as_str(), "noop" | "noop_fail")
+                || (session.is_some() && !executables.contains_key(&task.name))
+            {
+                return Ok(None);
+            }
+            let program = executables
+                .get(&task.name)
+                .ok_or("missing task executable")?;
+            Ok(Some(Arc::new(super::WorkerPool::new(program, &[]))))
+        })
+        .collect::<ProtocolResult<Vec<_>>>()?;
+    let graph = TaskGraph::plan(&plan.tasks)?;
+    let metadata: Vec<_> = plan
+        .tasks
+        .iter()
+        .map(|task| super::merge_metadata(&metadata, &task.metadata))
+        .collect();
+    let execution = ScopedExecution {
+        provider: &plan.provider,
+        tasks: &plan.tasks,
+        graph: &graph,
+        scopes: &plan
+            .tasks
+            .iter()
+            .map(|task| {
+                if plan.provider == "azure" && task.name == "count_resource_groups" {
+                    Scope::Target
+                } else {
+                    Scope::Region
+                }
+            })
+            .collect::<Vec<_>>(),
+        metadata: &metadata,
+        max_workers: plan.max_workers,
+        max_parallel_regions: plan.max_parallel_regions,
+        dry_run: plan.dry_run,
+        fail_fast: plan.fail_fast,
+        stopped: &Cell::new(false),
+        adapter_dependencies: false,
+    };
+    let reporter = super::Progress {
+        index: 0,
+        enabled: progress,
+        completed: Cell::new(0),
+        total: Cell::new(Some(plan.targets.len())),
+    };
+    reporter.emit("executing", None);
+    let (success, entities, tasks) = execution
+        .run(
+            &plan.targets,
+            None,
+            |_| reporter.complete_account(),
+            |_, _, _| {},
+            async |index, _, _, invocation, _| match &pools[index] {
+                Some(pool) => pool.run(&invocation).await,
+                None if matches!(invocation.task_name.as_str(), "noop" | "noop_fail") => {
+                    super::universal_task(&invocation)
+                }
+                None => {
+                    session
+                        .as_ref()
+                        .expect("native cloud session")
+                        .task(&invocation)
+                        .await
+                }
+            },
+        )
+        .await?;
+    let errors: Vec<_> = pools
+        .iter()
+        .flatten()
+        .flat_map(|pool| pool.finish().1)
+        .collect();
+    write_message(
+        &json!({
+            "target": plan.name, "provider": plan.provider, "generated_at": timestamp(),
+            "dry_run": plan.dry_run, "total_entities": entities.len(), "entities": entities,
+            "tasks": tasks, "error": (!errors.is_empty()).then(|| errors.join(", ")),
+        }),
+        &mut io::stdout().lock(),
+    )?;
+    if !success || !errors.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
 }

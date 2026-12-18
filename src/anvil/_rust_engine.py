@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -14,6 +15,8 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 import yaml
+
+from anvil._worker_logging import relay_diagnostic
 
 from anvil.progress import (
     ProgressCallback,
@@ -205,17 +208,24 @@ def run_rust_workflow(
         command.extend(("--exclude", *exclude))
     if dry_run:
         command.append("--dry-run")
-    for name, scope in python_tasks:
-        command.extend(("--python-task", name, "--task-scope", f"{name}={scope}"))
+    if python_tasks:
+        from anvil._native_extensions import inventory, prepare
+
+        native = {
+            item.name: item
+            for item in inventory()
+            if item.kind == "task" and item.provider in {"", "aws"}
+        }
+        for name, scope in python_tasks:
+            if name in native:
+                command.extend(("--task-component", f"{name}={prepare(native[name])}"))
+            else:
+                command.extend(
+                    ("--python-task", name, "--task-scope", f"{name}={scope}")
+                )
     started = perf_counter()
     if terminal_progress is None and progress_callback is None:
-        process = subprocess.run(
-            command,
-            input=config_input,
-            stdout=subprocess.PIPE,
-            encoding="utf-8",
-            check=False,
-        )
+        process = _run_with_diagnostics(command, config_input, None, [])
     else:
         config_text = config_input
         if config_text is None and config_file is not None:
@@ -234,12 +244,12 @@ def run_rust_workflow(
         ]
         if terminal_progress is not None:
             with terminal_progress:
-                process = _run_with_progress(
+                process = _run_with_diagnostics(
                     command, config_input, terminal_progress.handle, progress_targets
                 )
         else:
             assert progress_callback is not None
-            process = _run_with_progress(
+            process = _run_with_diagnostics(
                 command, config_input, progress_callback, progress_targets
             )
     elapsed = perf_counter() - started
@@ -273,14 +283,15 @@ def run_rust_workflow(
     )
 
 
-def _run_with_progress(
+def _run_with_diagnostics(
     command: list[str],
     config_input: str | None,
-    callback: ProgressCallback,
+    callback: ProgressCallback | None,
     targets: list[ProgressTarget],
 ) -> subprocess.CompletedProcess[str]:
-    """Render Rust progress while collecting the target result document."""
-    command.append("--progress")
+    """Relay worker logs and optional progress while collecting target results."""
+    if callback is not None:
+        command = [*command, "--progress"]
     with (
         TemporaryFile(mode="w+t", encoding="utf-8") as config,
         TemporaryFile(mode="w+t", encoding="utf-8") as results,
@@ -290,6 +301,11 @@ def _run_with_progress(
             config.seek(0)
         with subprocess.Popen(
             command,
+            env={
+                **os.environ,
+                "ANVIL_LOG_EVENTS": "1",
+                "ANVIL_LOG_THRESHOLD": str(logging.getLogger().getEffectiveLevel()),
+            },
             stdin=config if config_input is not None else None,
             stdout=results,
             stderr=subprocess.PIPE,
@@ -299,8 +315,8 @@ def _run_with_progress(
             assert child.stderr is not None
             for line in child.stderr:
                 prefix = "anvil-progress "
-                if not line.startswith(prefix):
-                    sys.stderr.write(line)
+                if callback is None or not line.startswith(prefix):
+                    relay_diagnostic(line)
                     continue
                 event = json.loads(line.removeprefix(prefix))
                 callback(

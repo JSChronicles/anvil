@@ -1,0 +1,16 @@
+usage: anvil [-h] [--version] {run,list,validate,results} ...
+
+Anvil config-driven provider target processing runner
+
+positional arguments:
+  {run,list,validate,results}
+    run                 Execute tasks from an organization or provider target
+                        config
+    list                List discovered tasks or processors
+    validate            Validate tasks, processors, providers, and
+                        authentication
+    results             Query flattened run results
+
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit

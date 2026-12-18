@@ -2,7 +2,7 @@
 # requires-python = ">=3.14"
 # dependencies = ["wheel==0.48.0"]
 # ///
-"""Add the Rust engine to a staged Anvil wheel without changing package metadata."""
+"""Bundle Anvil's Rust front end and engine in a platform wheel."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 
 def main() -> None:
-    """Build a platform wheel from a universal wheel and a native executable."""
+    """Build a platform wheel using the two executables from one Cargo build."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("executable", type=Path)
@@ -39,6 +39,14 @@ def main() -> None:
     )
     if args.executable.name != executable_name or not args.executable.is_file():
         parser.error(f"expected a built {executable_name} executable")
+    frontend_name = (
+        "anvil-rust-cli.exe" if args.platform == "win_amd64" else "anvil-rust-cli"
+    )
+    frontend = args.executable.with_name(
+        "anvil.exe" if args.platform == "win_amd64" else "anvil"
+    )
+    if not frontend.is_file():
+        parser.error(f"expected a built {frontend.name} alongside {executable_name}")
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory() as directory:
@@ -70,12 +78,17 @@ def main() -> None:
             newline="\n",
         )
 
-        destination = unpacked / "anvil" / "_bin" / executable_name
-        destination.parent.mkdir()
-        shutil.copyfile(args.executable, destination)
-        destination.chmod(
-            stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
-        )
+        binary_directory = unpacked / "anvil" / "_bin"
+        binary_directory.mkdir()
+        for executable, name in (
+            (args.executable, executable_name),
+            (frontend, frontend_name),
+        ):
+            destination = binary_directory / name
+            shutil.copyfile(executable, destination)
+            destination.chmod(
+                stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+            )
         subprocess.run(
             [
                 sys.executable,

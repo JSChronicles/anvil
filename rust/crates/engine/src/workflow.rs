@@ -1,9 +1,11 @@
+mod cloud;
 mod dependencies;
 mod prepared;
 mod scoped;
 mod workers;
 
 pub use prepared::run as run_prepared;
+pub use prepared::run_extensions;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -118,6 +120,7 @@ struct Options<'a> {
     python_tasks: HashSet<&'a str>,
     task_scopes: BTreeMap<&'a str, Scope>,
     executables: BTreeMap<&'a str, &'a str>,
+    components: BTreeMap<&'a str, &'a str>,
     dry_run: bool,
     progress: bool,
 }
@@ -131,6 +134,7 @@ impl<'a> Options<'a> {
         let mut python_tasks = HashSet::new();
         let mut task_scopes = BTreeMap::new();
         let mut executables = BTreeMap::new();
+        let mut components = BTreeMap::new();
         let mut dry_run = false;
         let mut progress = false;
         while let Some((flag, remaining)) = args.split_first() {
@@ -165,14 +169,19 @@ impl<'a> Options<'a> {
             let [value, rest @ ..] = remaining else {
                 return Err(format!("expected a value for {flag}; usage: {USAGE}").into());
             };
-            if flag == "--task-executable" {
+            if flag == "--task-executable" || flag == "--task-component" {
                 let (task_id, executable) = value
                     .split_once('=')
                     .filter(|(task, path)| {
                         !task.is_empty() && !path.is_empty() && !task.starts_with("--")
                     })
                     .ok_or("expected --task-executable TASK_ID=PATH")?;
-                if executables.insert(task_id, executable).is_some() {
+                let mappings = if flag == "--task-component" {
+                    &mut components
+                } else {
+                    &mut executables
+                };
+                if mappings.insert(task_id, executable).is_some() {
                     return Err(
                         format!("task {task_id:?} has more than one executable mapping").into(),
                     );
@@ -213,6 +222,7 @@ impl<'a> Options<'a> {
             python_tasks,
             task_scopes,
             executables,
+            components,
             dry_run,
             progress,
         })
@@ -221,13 +231,14 @@ impl<'a> Options<'a> {
 
 enum Backend {
     Rust,
+    Universal,
     Python,
     Executable(String),
 }
 
 fn standard_backend(name: &str) -> Option<Backend> {
     match name {
-        "count_vpc" => Some(Backend::Rust),
+        name if anvil_task_contract::aws_tasks().any(|n| n == name) => Some(Backend::Rust),
         "noop" => Some(Backend::Python),
         _ => None,
     }
@@ -243,11 +254,21 @@ impl Task {
     }
 
     fn backend(&self, options: &Options<'_>) -> ProtocolResult<Backend> {
+        if matches!(self.name.as_str(), "noop" | "noop_fail")
+            && (options.python.is_none() || !options.python_tasks.is_empty())
+            && !options.python_tasks.contains(self.name.as_str())
+            && !options.executables.contains_key(self.id())
+        {
+            return Ok(Backend::Universal);
+        }
         if let Some(&path) = options.executables.get(self.id()) {
             return Ok(Backend::Executable(path.to_owned()));
         }
         if let Some(backend) = standard_backend(&self.name) {
             return Ok(backend);
+        }
+        if let Some(&path) = options.components.get(self.name.as_str()) {
+            return Ok(Backend::Executable(path.to_owned()));
         }
         if let Some(executable) = registered_executable(&self.name)? {
             return Ok(Backend::Executable(executable));
@@ -515,8 +536,33 @@ struct Execution<'a> {
 
 enum Dispatch {
     Native,
+    Universal,
     Python(Arc<WorkerPool>),
     Executable(Arc<WorkerPool>),
+}
+
+fn universal_task(invocation: &Invocation) -> TaskResult {
+    if invocation.task_name == "noop_fail" {
+        return TaskResult::failure(invocation, "Intentional noop failure for testing".into());
+    }
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "No-op task executed for {} {} {} ({}), region={}, dry_run={}",
+            invocation.provider,
+            invocation.execution_target_type,
+            invocation.execution_target_name,
+            invocation.execution_target_id,
+            invocation.region,
+            if invocation.dry_run { "True" } else { "False" }
+        ),
+    );
+    TaskResult::success(
+        invocation,
+        json!({
+            "message":"noop", "execution_target_id": invocation.execution_target_id, "dry_run": invocation.dry_run
+        }),
+    )
 }
 
 impl Execution<'_> {
@@ -552,6 +598,7 @@ impl Execution<'_> {
         session: Option<&RegionalSession>,
     ) -> TaskResult {
         match &self.dispatch[index] {
+            Dispatch::Universal => universal_task(&invocation),
             Dispatch::Python(worker) | Dispatch::Executable(worker) => {
                 if invocation.task_name != "noop" {
                     invocation.aws_session =
@@ -712,6 +759,10 @@ fn prepare_target<'a>(
     let mut dispatch = Vec::with_capacity(backends.len());
     for backend in &backends {
         let (program, args): (&str, &[&str]) = match backend {
+            Backend::Universal => {
+                dispatch.push(Dispatch::Universal);
+                continue;
+            }
             Backend::Rust => {
                 dispatch.push(Dispatch::Native);
                 continue;
@@ -738,6 +789,9 @@ fn prepare_target<'a>(
         .tasks
         .iter()
         .map(|task| {
+            if anvil_task_contract::AWS_CONFIGURED_TASKS.contains(&task.name.as_str()) {
+                return Scope::ConfiguredTarget;
+            }
             options
                 .task_scopes
                 .get(task.name.as_str())
@@ -804,21 +858,55 @@ impl Progress {
     }
 }
 
-async fn execute(
-    prepared: PreparedTarget<'_>,
-    organizations: &OrganizationLocks,
-    discovery: &OrganizationDiscoveryCache,
-    progress: &Progress,
-) -> (bool, Value, usize) {
-    let PreparedTarget {
-        execution,
-        filters,
-        pools,
-    } = prepared;
-    let target = execution.target;
+/// Check a resolved configuration without constructing workers or executing tasks.
+pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
+    let options = Options::parse(args)?;
+    let config: Value = serde_json::from_reader(io::stdin().lock())?;
+    let mut checks = Vec::new();
+    for target in config["targets"].as_array().ok_or("missing targets")? {
+        if target["provider"]["name"] == "aws" {
+            let target: Target = serde_json::from_value(target.clone())?;
+            target.validate()?;
+            let filters = AccountFilters::resolve(&target, &options)?;
+            if matches!(target.provider.mode, AwsMode::Accounts)
+                && target.tasks.iter().any(|task| {
+                    anvil_task_contract::AWS_CONFIGURED_TASKS.contains(&task.name.as_str())
+                })
+                && filters.include.as_ref().map_or(0, Vec::len) != 1
+            {
+                return Err(
+                    "configured-target tasks in accounts mode require exactly one explicit account"
+                        .into(),
+                );
+            }
+            TaskGraph::plan(&target.tasks)?;
+            if auth {
+                checks.push(authenticate(&target).await.1);
+            }
+        } else {
+            let tasks: Vec<Task> = serde_json::from_value(target["tasks"].clone())?;
+            TaskGraph::plan(&tasks)?;
+            if target["include"].is_array() && target["exclude"].is_array() {
+                return Err("include and exclude filters are mutually exclusive".into());
+            }
+            if matches!(
+                target["provider"]["name"].as_str(),
+                Some("gcp" | "datadog" | "azure")
+            ) {
+                let cloud = cloud::Cloud::parse(target, options.include, options.exclude)?;
+                if auth {
+                    checks.push(cloud.auth().await);
+                }
+            }
+        }
+    }
+    println!("{}", json!({"generated_at": timestamp(), "auth": checks}));
+    Ok(())
+}
+
+async fn authenticate(target: &Target) -> (ProtocolResult<AwsIdentity>, Value) {
     let auth_started_at = timestamp();
     let auth_started = Instant::now();
-    progress.emit("preparing", None);
     let identity = AwsIdentity::authenticate(&target.provider.options, &target.regions).await;
     let service_error = identity
         .as_ref()
@@ -840,6 +928,23 @@ async fn execute(
         ),
         "remediation": null,
     });
+    (identity, auth)
+}
+
+async fn execute(
+    prepared: PreparedTarget<'_>,
+    organizations: &OrganizationLocks,
+    discovery: &OrganizationDiscoveryCache,
+    progress: &Progress,
+) -> (bool, Value, usize) {
+    let PreparedTarget {
+        execution,
+        filters,
+        pools,
+    } = prepared;
+    let target = execution.target;
+    progress.emit("preparing", None);
+    let (identity, auth) = authenticate(target).await;
     let identity = match identity {
         Ok(identity) => identity,
         Err(error) => {

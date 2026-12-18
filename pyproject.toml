@@ -100,7 +100,7 @@ Issues = "https://github.com/JSChronicles/anvil/issues"
 Documentation = "https://opsfoundry.dev/anvil/"
 
 [project.scripts]
-anvil = "anvil.cli:main"
+anvil = "anvil._cli_launcher:main"
 
 [dependency-groups]
 dev = [

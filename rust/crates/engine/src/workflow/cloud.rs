@@ -1,0 +1,300 @@
+//! Provider policy for the standalone scheduler. Credentials stay in the engine.
+use std::collections::BTreeMap;
+
+use anvil_task_contract::{Invocation, ProtocolResult, TaskResult};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::scoped::ScopedTarget;
+use crate::{
+    azure,
+    native_cloud::{Session, Settings},
+    provider::{is_region_selector, select_regions},
+};
+
+#[derive(Deserialize)]
+pub struct Cloud {
+    name: String,
+    provider: Provider,
+    include: Option<Vec<String>>,
+    exclude: Option<Vec<String>>,
+    #[serde(default)]
+    regions: Vec<String>,
+    #[serde(skip)]
+    discover: bool,
+}
+#[derive(Deserialize)]
+struct Provider {
+    name: String,
+    mode: String,
+    #[serde(default)]
+    options: Value,
+}
+
+pub enum Runtime {
+    Cloud(Session),
+    Azure(azure::Session),
+}
+impl Runtime {
+    pub async fn task(&self, call: &Invocation) -> TaskResult {
+        match self {
+            Self::Cloud(session) => session.run(call).await,
+            Self::Azure(session) => session
+                .count(call)
+                .await
+                .unwrap_or_else(|err| TaskResult::failure(call, err.to_string())),
+        }
+    }
+}
+
+impl Cloud {
+    pub fn parse(
+        target: &Value,
+        include: Option<&[String]>,
+        exclude: Option<&[String]>,
+    ) -> ProtocolResult<Self> {
+        let mut plan: Self = serde_json::from_value(target.clone())?;
+        let options = &plan.provider.options;
+        let (allowed, default): (&[&str], &str) =
+            match (plan.provider.name.as_str(), plan.provider.mode.as_str()) {
+                ("datadog", "organization") => {
+                    if plan.include.is_some()
+                        || plan.exclude.is_some()
+                        || include.is_some()
+                        || exclude.is_some()
+                        || (!plan.regions.is_empty() && plan.regions != ["global"])
+                    {
+                        return Err("Datadog requires global and no target filters".into());
+                    }
+                    if let Settings::Datadog(settings) = plan.settings()? {
+                        settings.validate_settings()?;
+                    }
+                    for task in target["tasks"].as_array().into_iter().flatten() {
+                        let name = task["name"].as_str().unwrap_or_default();
+                        let field = |key: &str| {
+                            task["metadata"]
+                                .get(key)
+                                .or_else(|| target["metadata"].get(key))
+                        };
+                        if name == "disable_user"
+                            || (name == "list_user" && field("users").is_some())
+                        {
+                            let users = field("users").and_then(Value::as_array);
+                            if users.is_none_or(|items| {
+                                items.is_empty()
+                                    || items.iter().any(|item| {
+                                        item.as_str().is_none_or(|s| s.trim().is_empty())
+                                    })
+                            }) {
+                                return Err(
+                                    format!("{name} requires nonempty metadata.users").into()
+                                );
+                            }
+                        }
+                        if matches!(name, "list_user" | "list_monitor" | "list_dashboard")
+                            && field("max_results")
+                                .is_some_and(|v| v.as_u64().unwrap_or_default() == 0)
+                        {
+                            return Err(
+                                format!("{name} requires a positive metadata.max_results").into()
+                            );
+                        }
+                    }
+                    (&["site", "api_key_env", "app_key_env"], "global")
+                }
+                ("gcp", "projects") => {
+                    plan.discover = plan.include.is_none();
+                    (&["quota_project_id", "credentials_path"], "us-central1")
+                }
+                ("azure", mode @ ("subscriptions" | "tenant")) => {
+                    plan.discover = mode == "tenant";
+                    if !plan.discover && plan.include.as_ref().is_none_or(Vec::is_empty) {
+                        return Err("Azure subscriptions requires include".into());
+                    }
+                    if options.get("client_secret").is_some() != options.get("tenant_id").is_some()
+                        || options.get("client_secret").is_some()
+                            && options.get("client_id").is_none()
+                    {
+                        return Err("Azure client_secret requires tenant_id and client_id".into());
+                    }
+                    (&["tenant_id", "client_id", "client_secret"], "eastus")
+                }
+                _ => return Err("unsupported native cloud provider mode".into()),
+            };
+        if let Some(map) = options.as_object() {
+            for (key, value) in map {
+                if !allowed.contains(&key.as_str())
+                    || value.as_str().is_none_or(|v| v.trim().is_empty())
+                {
+                    return Err(
+                        format!("invalid {} provider option {key}", plan.provider.name).into(),
+                    );
+                }
+            }
+        }
+        if plan.regions.is_empty() {
+            plan.regions.push(default.into());
+        }
+        if plan.regions.len() > 1 && plan.regions.iter().any(|r| r == "all") {
+            return Err("all must be the only region selector".into());
+        }
+        if plan.discover {
+            if let Some(ids) = include {
+                plan.include = Some(ids.to_vec());
+            }
+            if let Some(ids) = exclude {
+                plan.exclude = Some(ids.to_vec());
+            }
+        } else if let Some(ids) = plan.include.as_mut() {
+            if exclude.is_some() {
+                return Err("explicit targets do not support --exclude".into());
+            }
+            if let Some(filter) = include {
+                ids.retain(|id| filter.contains(id));
+                if ids.is_empty() {
+                    return Err("no configured target matches --include".into());
+                }
+            }
+        }
+        if plan.include.is_some() && plan.exclude.is_some() {
+            return Err("include and exclude are mutually exclusive".into());
+        }
+        Ok(plan)
+    }
+
+    fn settings(&self) -> ProtocolResult<Settings> {
+        let options = &self.provider.options;
+        let site = options["site"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| std::env::var("DD_SITE").ok())
+            .unwrap_or_else(|| "datadoghq.com".into());
+        Ok(serde_json::from_value(if self.provider.name == "gcp" {
+            json!({"provider":"gcp","quota_project_id":options["quota_project_id"]})
+        } else {
+            json!({"provider":"datadog","site":site.trim().to_ascii_lowercase(),
+                "api_key_env":options["api_key_env"].as_str().unwrap_or("DD_API_KEY"),
+                "app_key_env":options["app_key_env"].as_str().unwrap_or("DD_APP_KEY")})
+        })?)
+    }
+
+    async fn open(&self) -> ProtocolResult<Runtime> {
+        if self.provider.name == "azure" {
+            return Ok(Runtime::Azure(
+                azure::Session::login(&self.provider.options).await?,
+            ));
+        }
+        let session = self.settings()?.open(&self.provider.name)?;
+        if let Session::Datadog(client) = &session {
+            client.validate().await?;
+        }
+        Ok(Runtime::Cloud(session))
+    }
+
+    pub async fn auth(&self) -> Value {
+        let source = if self.provider.name == "gcp" {
+            "deferred"
+        } else {
+            "native"
+        };
+        let error = if source == "deferred" {
+            None
+        } else {
+            self.open().await.err().map(|e| e.to_string())
+        };
+        json!({"target":self.name,"source":source,"status":if error.is_some() {"error"} else {"success"},
+            "message":error.unwrap_or_else(|| if source=="deferred" {"GCP authentication is validated at runtime.".into()} else {"Authenticated successfully.".into()})})
+    }
+
+    pub async fn resolve(&self) -> ProtocolResult<(Runtime, Vec<ScopedTarget>)> {
+        let session = self.open().await?;
+        if self.provider.name == "datadog" {
+            let settings = self.settings()?;
+            let Settings::Datadog(dd) = settings else {
+                unreachable!()
+            };
+            let target = ScopedTarget {
+                id: self.name.clone(),
+                name: self.name.clone(),
+                kind: "organization".into(),
+                regions: self.regions.clone(),
+                metadata: serde_json::from_value(
+                    json!({"datadog_organization":self.name,"datadog_site":dd.site}),
+                )?,
+            };
+            return Ok((session, vec![target]));
+        }
+        let azure = self.provider.name == "azure";
+        let mut ids = BTreeMap::new();
+        if self.discover {
+            let rows = match &session {
+                Runtime::Cloud(Session::Gcp(client)) => client.projects().await?,
+                Runtime::Azure(client) => client.subscriptions().await?,
+                _ => unreachable!(),
+            };
+            for row in rows {
+                if let Some(id) = row[if azure { "subscriptionId" } else { "projectId" }]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                {
+                    let name = if azure {
+                        row["displayName"].as_str().unwrap_or(id)
+                    } else {
+                        id
+                    };
+                    ids.insert(id.to_owned(), name.to_owned());
+                }
+            }
+            for id in self.include.iter().chain(self.exclude.iter()).flatten() {
+                if !ids.contains_key(id) {
+                    return Err(format!("unknown {} target {id}", self.provider.name).into());
+                }
+            }
+        }
+        let selected = self
+            .include
+            .clone()
+            .unwrap_or_else(|| ids.keys().cloned().collect());
+        let mut targets = Vec::new();
+        for id in selected {
+            if self.exclude.as_ref().is_some_and(|list| list.contains(&id)) {
+                continue;
+            }
+            let regions = if self.regions.iter().any(|r| is_region_selector(r)) {
+                let rows = match &session {
+                    Runtime::Cloud(Session::Gcp(client)) => client.regions(&id).await?,
+                    Runtime::Azure(client) => client.locations(&id).await?,
+                    _ => unreachable!(),
+                };
+                let available = rows
+                    .iter()
+                    .filter_map(|row| {
+                        Some((
+                            row["name"].as_str()?.to_owned(),
+                            azure || row["status"] == "UP",
+                        ))
+                    })
+                    .collect();
+                select_regions(&self.provider.name, &self.regions, &available)?
+            } else {
+                self.regions.clone()
+            };
+            targets.push(ScopedTarget {
+                name: ids.remove(&id).unwrap_or_else(|| id.clone()),
+                kind: if azure { "subscription" } else { "project" }.into(),
+                metadata: serde_json::Map::from_iter([(
+                    if azure {
+                        "subscription_id"
+                    } else {
+                        "project_id"
+                    }
+                    .into(),
+                    json!(id),
+                )]),
+                id,
+                regions,
+            });
+        }
+        Ok((session, targets))
+    }
+}

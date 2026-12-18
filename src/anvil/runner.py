@@ -2011,6 +2011,7 @@ def _run_prepared_target(
                 provider=provider,
                 target=target,
                 execution_targets=execution_plan.execution_targets,
+                configured_target=execution_plan.configured_target,
                 benchmark_data=benchmark_data,
                 context=context,
             )

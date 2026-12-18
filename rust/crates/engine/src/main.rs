@@ -1,3 +1,4 @@
+mod azure;
 mod datadog;
 mod gcp;
 mod native_cloud;
@@ -37,7 +38,10 @@ async fn main() -> RunResult<()> {
     if let [command, options @ ..] = args.as_slice() {
         match command.as_str() {
             "run" => return workflow::run(options, false).await,
+            "validate" => return workflow::validate(options, false).await,
+            "check-auth" => return workflow::validate(options, true).await,
             "run-prepared" if options.is_empty() => return workflow::run_prepared().await,
+            "run-extensions" if options.is_empty() => return workflow::run_extensions().await,
             "provider-operation" if options.is_empty() => return native_cloud::operation().await,
             "register-task-plugin" => return task_plugins::register(options),
             "benchmark-workflow" => {

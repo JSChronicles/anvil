@@ -322,7 +322,12 @@ def _load_processor_from_package(
 def _processor_catalog_for_entry_points(
     plugin_entry_points: tuple[EntryPoint, ...],
 ) -> ComponentCatalog[Callable]:
-    descriptors = []
+    from anvil._native_extensions import (
+        descriptors as native_descriptors,
+        load_processor,
+    )
+
+    descriptors = native_descriptors("processor", None, load_processor)
     issues: list[CatalogDiscoveryIssue] = []
     stock_source = ComponentSource(
         origin=ComponentOrigin.STOCK, package="anvil.processors", label="stock"

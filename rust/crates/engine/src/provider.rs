@@ -1,3 +1,4 @@
+mod reporting;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -422,6 +423,14 @@ fn resolve_regions(
     configured: &[String],
     available: &BTreeMap<String, bool>,
 ) -> RunResult<Vec<String>> {
+    select_regions("AWS", configured, available)
+}
+
+pub(crate) fn select_regions(
+    provider: &str,
+    configured: &[String],
+    available: &BTreeMap<String, bool>,
+) -> RunResult<Vec<String>> {
     let mut effective = Vec::new();
     let mut seen = HashSet::new();
     for selector in configured {
@@ -437,9 +446,10 @@ fn resolve_regions(
                 .filter(|region| matcher.is_match(region))
                 .collect();
             if matches.is_empty() {
-                return Err(
-                    format!("AWS region selector {selector:?} matched no known regions").into(),
-                );
+                return Err(format!(
+                    "{provider} region selector {selector:?} matched no known regions"
+                )
+                .into());
             }
             matches
         } else {
@@ -450,13 +460,18 @@ fn resolve_regions(
                 if available.get(region) == Some(&true) {
                     effective.push(region.clone());
                 } else if selector != "all" {
-                    eprintln!("AWS region {region:?} is unavailable and will be skipped");
+                    anvil_task_contract::log(
+                        "WARNING",
+                        format_args!(
+                            "{provider} region {region:?} is unavailable and will be skipped"
+                        ),
+                    );
                 }
             }
         }
     }
     if effective.is_empty() {
-        return Err("no effective AWS regions remain after validation".into());
+        return Err(format!("no effective {provider} regions remain after validation").into());
     }
     Ok(effective)
 }
@@ -506,7 +521,10 @@ fn filter_accounts(
             filter
         };
         if !discovered.contains_key(id) {
-            eprintln!("AWS account filter {filter:?} matched no active account");
+            anvil_task_contract::log(
+                "WARNING",
+                format_args!("AWS account filter {filter:?} matched no active account"),
+            );
         }
     }
     discovered
@@ -559,7 +577,7 @@ pub async fn run_native_task(
             }),
         )),
         "count_vpc" => count_vpc(invocation, session).await,
-        _ => Err("unsupported AWS task".into()),
+        _ => reporting::run(invocation, session).await,
     }
 }
 
