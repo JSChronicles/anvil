@@ -166,6 +166,8 @@ pub fn write_message(message: &impl Serialize, writer: &mut impl Write) -> Proto
 
 /// Built-in AWS tasks that run once for the configured target.
 pub const AWS_CONFIGURED_TASKS: &[&str] = &[
+    "remove_idc_user",
+    "remove_missing_group_assignments",
     "get_aws_sso_inline_policies",
     "get_organization_structure",
     "inactive_account_context",
@@ -174,9 +176,20 @@ pub const AWS_CONFIGURED_TASKS: &[&str] = &[
     "inactive_account_report",
 ];
 /// Built-in AWS tasks that run once per account across all selected regions.
-pub const AWS_ACCOUNT_TASKS: &[&str] = &["get_aws_inline_policies"];
+pub const AWS_ACCOUNT_TASKS: &[&str] = &[
+    "remove_cloudformation_stack",
+    "remove_iam_role",
+    "remove_iam_user",
+    "set_iam_account_alias",
+    "get_aws_inline_policies",
+];
 /// Built-in AWS tasks that run per account and region.
 pub const AWS_REGIONAL_TASKS: &[&str] = &[
+    "remove_non_org_cloudtrail",
+    "count_subnets_with_timings",
+    "compare_asg_to_cluster_instances",
+    "detect_deprecated_lambda_runtimes",
+    "list_lambdas_by_runtime",
     "count_vpc",
     "list_non_org_cloudtrail",
     "inactive_account_resource_signal",

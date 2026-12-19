@@ -25,7 +25,7 @@ any native provider. Folder components use the existing directory layout.
 
 | Provider | Native modes | Built-in tasks |
 | --- | --- | --- |
-| AWS | `organization`, `accounts` | `count_vpc`, `get_aws_inline_policies`, `get_aws_sso_inline_policies`, `get_organization_structure`, `list_non_org_cloudtrail`, five inactive-account tasks below |
+| AWS | `organization`, `accounts` | [AWS inventories, reports, and cleanup](#native-aws-tasks) |
 | Cloudflare | `accounts`, `zones` | `list_zone`, `list_account_member`, `list_dns_record`, `remove_account_member` |
 | GitHub via Octocrab | `organizations`, `repositories` | `list_member`, `list_team`, `list_team_member`, `audit_branch_protection`, `audit_repo_security_settings`, `audit_rulesets`, `list_code_scanning_alert`, `list_dependabot_alert`, `list_secret_scanning_alert` |
 | GCP | `projects` | `get_project_info` |
@@ -63,6 +63,29 @@ variables for secrets. Without a client secret, Azure uses federated workload id
 then managed identity or developer credentials from Azure CLI or Azure Developer
 CLI. Explicit workload and managed identities fail closed if authentication
 fails. Developer credentials require the corresponding tool on PATH.
+
+### Native AWS tasks
+
+The standalone CLI runs these stock tasks with the Rust SDK. All corresponding
+Python tasks remain available. To run a workflow through Python, install Anvil
+and its AWS dependencies in the selected Python environment and use
+`anvil run --config-file workflow.yaml --engine python`. Use a fresh run to
+compare implementations. Check `task_engine` in the task records.
+
+| Scope | Inventory and reporting | Changes resources unless dry-run is enabled |
+| --- | --- | --- |
+| Region | `count_vpc`, `count_subnets_with_timings`, `compare_asg_to_cluster_instances`, `list_lambdas_by_runtime`, `detect_deprecated_lambda_runtimes`, `list_non_org_cloudtrail`, `inactive_account_resource_signal` | `remove_non_org_cloudtrail` |
+| Account | `get_aws_inline_policies` | `remove_cloudformation_stack`, `remove_iam_role`, `remove_iam_user`, `set_iam_account_alias` |
+| Configured target | `get_aws_sso_inline_policies`, `get_organization_structure`, `inactive_account_context`, `inactive_account_cost_signal`, `inactive_account_cloudtrail_signal`, `inactive_account_report` | `remove_idc_user`, `remove_missing_group_assignments` |
+
+Use `--dry-run` to inspect the selected resources and actions before running
+cleanup. Account tasks use the first resolved region, including CloudFormation.
+The Identity Center cleanup tasks require the active instance's owner account.
+CloudTrail linked-resource cleanup is opt-in. The Rust task keeps trails when
+it cannot inventory enabled regions, treats references in other home regions
+as blockers, and skips roles with additional trust principals. Review linked
+S3 bucket ownership and sharing warnings carefully. Emptying a bucket includes
+its object versions and delete markers.
 
 ### Native AWS reporting
 

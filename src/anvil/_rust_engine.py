@@ -76,6 +76,17 @@ def plan_workflow(config_file: Path) -> WorkflowPlan:
         for task in target.get("tasks", [])
     } - {
         "count_vpc",
+        "count_subnets_with_timings",
+        "compare_asg_to_cluster_instances",
+        "detect_deprecated_lambda_runtimes",
+        "list_lambdas_by_runtime",
+        "remove_iam_role",
+        "remove_iam_user",
+        "set_iam_account_alias",
+        "remove_cloudformation_stack",
+        "remove_idc_user",
+        "remove_missing_group_assignments",
+        "remove_non_org_cloudtrail",
         "get_aws_inline_policies",
         "get_aws_sso_inline_policies",
         "get_organization_structure",

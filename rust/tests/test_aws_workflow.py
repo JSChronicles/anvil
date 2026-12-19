@@ -1373,10 +1373,10 @@ def test_anvil_cli_writes_rust_run_artifacts(
         assert set(AwsResponses.ec2_accounts) == {(ACCOUNT, REGIONS[0])}
 
 
-def test_anvil_cli_runs_existing_boto3_task_and_postprocessor(
+def test_anvil_cli_runs_native_subnets_and_postprocessor(
     workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
 ) -> None:
-    """Run Python and native tasks against both direct and assumed AWS accounts."""
+    """Run native inventories against both direct and assumed AWS accounts."""
     AwsResponses.member_accounts = True
     set_tasks(
         workflow_config, [{"name": "count_vpc"}, {"name": "count_subnets_with_timings"}]
@@ -1400,6 +1400,7 @@ def test_anvil_cli_runs_existing_boto3_task_and_postprocessor(
             entity["tasks"][::2], entity["tasks"][1::2], strict=True
         ):
             assert count["status"] == subnet["status"] == "success"
+            assert subnet["task_engine"] == "rust"
             assert subnet["result"]["summary"]["total_subnets"] == 1
             assert subnet["actions"] == [
                 f"Counted 1 subnet(s) in account {entity['id']} region {subnet['region']}"

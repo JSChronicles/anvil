@@ -5,7 +5,10 @@ use aws_sdk_ssoadmin::Client;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
-async fn permission_sets(client: &Client, instance: &str) -> Result<Vec<String>, String> {
+pub(super) async fn permission_sets(
+    client: &Client,
+    instance: &str,
+) -> Result<Vec<String>, String> {
     let mut pages = client
         .list_permission_sets()
         .instance_arn(instance)

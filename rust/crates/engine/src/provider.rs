@@ -1,7 +1,14 @@
+mod cleanup;
+mod iam_cleanup;
+mod identity_cleanup;
 mod inline_policies;
+mod inventory;
+mod lambda_inventory;
 mod organization;
 mod reporting;
 mod sso_policies;
+mod stacks;
+mod trail_cleanup;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -154,10 +161,12 @@ pub struct OrganizationDiscoveryCache {
 }
 
 pub struct AwsRuntime {
+    trail_snapshot: trail_cleanup::Snapshot,
     config: SdkConfig,
 }
 
 pub struct RegionalSession {
+    trail_snapshot: trail_cleanup::Snapshot,
     config: SdkConfig,
     ec2: OnceCell<aws_sdk_ec2::Client>,
 }
@@ -351,7 +360,10 @@ impl AwsPlan {
             )
             .into());
         }
-        Ok(AwsRuntime { config })
+        Ok(AwsRuntime {
+            config,
+            trail_snapshot: Default::default(),
+        })
     }
 }
 
@@ -366,6 +378,7 @@ impl AwsRuntime {
         RegionalSession {
             config,
             ec2: OnceCell::new(),
+            trail_snapshot: self.trail_snapshot.clone(),
         }
     }
 }
@@ -594,6 +607,18 @@ pub async fn run_native_task(
         "get_aws_inline_policies" => inline_policies::run(invocation, session).await,
         "get_aws_sso_inline_policies" => sso_policies::run(invocation, session).await,
         "get_organization_structure" => organization::run(invocation, session).await,
+        "count_subnets_with_timings" => inventory::subnets(invocation, session).await,
+        "compare_asg_to_cluster_instances" => inventory::compare(invocation, session).await,
+        "detect_deprecated_lambda_runtimes" | "list_lambdas_by_runtime" => {
+            lambda_inventory::run(invocation, session).await
+        }
+        "remove_iam_user" | "remove_iam_role" => iam_cleanup::remove(invocation, session).await,
+        "set_iam_account_alias" => iam_cleanup::alias(invocation, session).await,
+        "remove_cloudformation_stack" => stacks::run(invocation, session).await,
+        "remove_idc_user" | "remove_missing_group_assignments" => {
+            identity_cleanup::run(invocation, session).await
+        }
+        "remove_non_org_cloudtrail" => trail_cleanup::run(invocation, session).await,
         _ => reporting::run(invocation, session).await,
     }
 }

@@ -223,7 +223,7 @@ def test_mixed_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:
             "options": {"profile": "fixture"},
         },
         "regions": ["us-east-1"],
-        "tasks": [{"name": "count_subnets_with_timings"}, {"name": "noop_fail"}],
+        "tasks": [{"name": "list_iam_user"}, {"name": "noop_fail"}],
     }
     config.write_text(
         json.dumps({"schema_version": 2, "targets": [target]}), encoding="utf-8"
