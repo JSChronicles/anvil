@@ -49,7 +49,7 @@ Task scope comes from task discovery and dispatch. Use
 [the scope reference](task-scopes.md) for Python declarations and Rust wiring.
 
 For a complete configured-target fan-out/fan-in and recovery example, see
-`examples/33-aws-config-cleanup-workflow.yaml`.
+`examples/37-aws-config-cleanup-workflow.yaml`.
 
 ## Region Selection
 

@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 <!-- version list -->
 
+## v0.45.0 (2026-12-19)
+
+### Bug Fixes
+
+- Consolidate and reorder AWS governance examples
+  ([#171](https://github.com/JSChronicles/anvil/pull/171),
+  [`cac3cd4`](https://github.com/JSChronicles/anvil/commit/cac3cd4e375fe74f24ef981b3281ebe3af56df9d))
+
+- Iam role reporting ([#171](https://github.com/JSChronicles/anvil/pull/171),
+  [`cac3cd4`](https://github.com/JSChronicles/anvil/commit/cac3cd4e375fe74f24ef981b3281ebe3af56df9d))
+
+### Features
+
+- Add AWS and Cloudflare audit tasks and reports
+  ([#171](https://github.com/JSChronicles/anvil/pull/171),
+  [`cac3cd4`](https://github.com/JSChronicles/anvil/commit/cac3cd4e375fe74f24ef981b3281ebe3af56df9d))
+
+- **aws**: Add IAM and network cleanup tasks
+  ([#171](https://github.com/JSChronicles/anvil/pull/171),
+  [`cac3cd4`](https://github.com/JSChronicles/anvil/commit/cac3cd4e375fe74f24ef981b3281ebe3af56df9d))
+
+
 ## v0.44.1 (2026-12-13)
 
 ### Bug Fixes

@@ -1,0 +1,65 @@
+schema_version: 2
+
+# Build the combined AWS and Cloudflare WAF report after this run finishes.
+# anvil results --results-dir <run-directory> --processor waf_dashboard
+targets:
+  - name: aws-inventory
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: management-account
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+    dry_run: true
+    tasks:
+      - name: list_iam_user
+      - name: list_route53_domain
+      - name: list_sso_permission_assignment
+        metadata:
+          # Optional. Defaults to the Identity Center owner's AWS account name.
+          organization_name: Example Organization
+      - name: list_storage_lens_usage
+        metadata:
+          bucket: example-storage-lens-exports
+          bucket_account_id: '111122223333'
+          orgs:
+            - org: Example Organization
+              prefix: exports/StorageLens/111122223333/example-dashboard/V_1/
+      - name: list_waf_cloudfront_resource
+      - name: list_waf_regional_resource
+    post_run:
+      - processor: iam_users_report
+      - processor: r53_domain_billing_report
+      - processor: s3_storage_report
+      - processor: sso_permissions_report
+
+  - name: cloudflare-account-inventory
+    provider:
+      name: cloudflare
+      mode: accounts
+      options:
+        api_token_env: CLOUDFLARE_API_TOKEN
+    include:
+      - '11111111111111111111111111111111'
+    regions:
+      - global
+    dry_run: true
+    tasks:
+      - name: list_zone
+      - name: list_account_waf_ruleset
+
+  - name: cloudflare-zone-inventory
+    provider:
+      name: cloudflare
+      mode: zones
+      options:
+        api_token_env: CLOUDFLARE_API_TOKEN
+        account_id: '11111111111111111111111111111111'
+    regions:
+      - global
+    dry_run: true
+    tasks:
+      - name: list_dns_record
+      - name: list_zone_waf_ruleset
