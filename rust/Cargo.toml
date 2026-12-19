@@ -10,4 +10,4 @@ publish = false
 [workspace.dependencies]
 anvil-task-contract = { path = "crates/task-contract" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }

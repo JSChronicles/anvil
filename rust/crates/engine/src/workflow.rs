@@ -471,9 +471,9 @@ struct TimedTask {
     ended_at: String,
     duration_seconds: f64,
     result: Option<Value>,
-    actions: Vec<String>,
     error: Option<String>,
     skip_reason: Option<String>,
+    actions: Vec<String>,
 }
 
 struct SettledTask {
@@ -1070,9 +1070,9 @@ fn target_result(
         "dry_run": dry_run,
         "total_entities": entities.len(),
         "tasks": tasks,
+        "entities": entities,
         "error": error,
         "auth": auth,
-        "entities": entities,
     })
 }
 

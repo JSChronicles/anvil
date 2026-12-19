@@ -251,8 +251,8 @@ impl Client {
                     metadata.insert("account_id".into(), json!(parent));
                 }
                 for (key, field) in [
-                    ("zone_status", &row["status"]),
                     ("account_name", &row["account"]["name"]),
+                    ("zone_status", &row["status"]),
                 ] {
                     if field.is_string() {
                         metadata.insert(key.into(), field.clone());

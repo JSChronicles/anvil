@@ -36,7 +36,7 @@ pub(crate) fn write_run(
         if let Some(check) = target
             .as_object_mut()
             .ok_or("invalid engine target")?
-            .remove("auth")
+            .shift_remove("auth")
         {
             auth_failed |= check["status"] == "error";
             let auth_fields = [
@@ -141,15 +141,18 @@ pub(crate) fn write_run(
             *total += count as u64;
         }
         summaries.push(json!({
-            "target": name, "total_entities": entities.len(), "total_tasks": all_tasks.len(),
+            "target": name, "total_entities": entities.len(),
             "failed_entities": current[0], "interrupted_entities": current[1],
+            "total_tasks": all_tasks.len(),
             "failed_tasks": current[2], "interrupted_tasks": current[3], "skipped_tasks": current[4],
             "has_failures": !target["error"].is_null() || current[0] + current[1] > 0 || all_tasks.iter().any(|t|crate::results::is_unsuccessful(t)),
             "error": target["error"],
         }));
         let base = json!({
             "target_type": "target", "target": name, "generated_at": target["generated_at"],
-            "dry_run": target["dry_run"], "provider": target["provider"], "engine": "rust",
+            "dry_run": target["dry_run"],
+            "entity_id": null, "entity_name": null, "entity_type": "configured_target",
+            "provider": target["provider"], "entity_metadata": {},
             "config_file": display_path, "config_file_resolved": resolved,
         });
         for entity in entities {
@@ -164,13 +167,8 @@ pub(crate) fn write_run(
                 row(&mut rows, &row_base, task, "task")?;
             }
         }
-        let mut row_base = base;
-        row_base["entity_id"] = Value::Null;
-        row_base["entity_name"] = Value::Null;
-        row_base["entity_type"] = json!("configured_target");
-        row_base["entity_metadata"] = json!({});
         for task in tasks {
-            row(&mut rows, &row_base, task, "task")?;
+            row(&mut rows, &base, task, "task")?;
         }
     }
     rows.flush()?;
@@ -182,7 +180,7 @@ pub(crate) fn write_run(
         "completed_with_failures"
     };
     let mut summary = json!({
-        "state": state, "generated_at": generated_at, "engine": "rust", "auth": auth, "targets": summaries,
+        "state": state, "generated_at": generated_at, "auth": auth, "targets": summaries,
         "total_failed_entities": counts[0], "total_interrupted_entities": counts[1],
         "total_failed_tasks": counts[2], "total_interrupted_tasks": counts[3], "total_skipped_tasks": counts[4],
     });
@@ -190,6 +188,7 @@ pub(crate) fn write_run(
         summary["benchmark"] =
             json!({"rust_subprocess_seconds":seconds,"result_write":{"target_files":files}});
     }
+    summary["engine"] = json!("rust");
     dump(&run.join("summary.json"), &summary)?;
     Ok(run)
 }
@@ -251,27 +250,24 @@ fn row(
 ) -> Result<(), Box<dyn Error>> {
     let mut row = base.clone();
     row["record_type"] = json!(kind);
-    for field in [
-        "status",
-        "started_at",
-        "ended_at",
-        "duration_seconds",
-        "error",
-    ] {
-        row[field] = value[field].clone();
-    }
+    // Keep the result fields in the same order as Python's JSONL records.
     if kind == "task" {
-        for field in [
-            "task_id",
-            "task_name",
-            "region",
-            "result",
-            "skip_reason",
-            "actions",
-        ] {
+        for field in ["task_id", "task_name", "region"] {
             row[field] = value[field].clone();
         }
     }
+    for field in ["status", "started_at", "ended_at", "duration_seconds"] {
+        row[field] = value[field].clone();
+    }
+    if kind == "task" {
+        row["result"] = value["result"].clone();
+    }
+    row["error"] = value["error"].clone();
+    if kind == "task" {
+        row["skip_reason"] = value["skip_reason"].clone();
+        row["actions"] = value["actions"].clone();
+    }
+    row["engine"] = json!("rust");
     serde_json::to_writer(&mut *output, &row)?;
     writeln!(output)?;
     Ok(())

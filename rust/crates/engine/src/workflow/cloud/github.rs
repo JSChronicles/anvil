@@ -574,9 +574,12 @@ fn selectors(value: Option<&Value>) -> ProtocolResult<Vec<&str>> {
 }
 
 fn project(row: &Value, fields: &[&str]) -> ProtocolResult<Value> {
-    let mut obj = row.as_object().ok_or("expected GitHub object")?.clone();
-    obj.retain(|key, _| fields.contains(&key.as_str()));
-    Ok(Value::Object(obj))
+    let obj = row.as_object().ok_or("expected GitHub object")?;
+    let projected = fields
+        .iter()
+        .filter_map(|&key| obj.get(key).map(|value| (key.to_owned(), value.clone())))
+        .collect();
+    Ok(Value::Object(projected))
 }
 fn identity(row: &Value) -> ProtocolResult<Value> {
     let mut value = project(

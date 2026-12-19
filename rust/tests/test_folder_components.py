@@ -114,6 +114,19 @@ def test_edit_and_deploy(tmp_path: Path, folders: dict[str, str]) -> None:
             for line in (run / "results.jsonl").read_bytes().splitlines()
         ]
         assert [r["entity_id"] for r in rows] == ["test-a", "test-a"]
+        target = json.loads((run / "targets/fixture.json").read_bytes())
+        assert list(target) == [
+            "target",
+            "provider",
+            "generated_at",
+            "dry_run",
+            "total_entities",
+            "tasks",
+            "entities",
+            "error",
+        ]
+        for payload in (target["entities"][0]["tasks"][0], rows[1], report):
+            assert list(payload["result"]) == ["version", "dry", "region"]
         return run
 
     assert "Building" in run_cli(tmp_path, env, *args).stderr

@@ -89,6 +89,7 @@ version = "1"
 features = ["derive"]
 [dependencies.serde_json]
 version = "1"
+features = ["preserve_order"]
 {shared}
 "#
     );

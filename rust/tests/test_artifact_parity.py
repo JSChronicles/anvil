@@ -26,6 +26,7 @@ def _invoke(monkeypatch: pytest.MonkeyPatch, *arguments: str) -> int:
     monkeypatch.setattr("sys.argv", ["anvil", *arguments])
     with pytest.raises(SystemExit) as captured:
         cli.main()
+    assert isinstance(captured.value.code, int)
     return captured.value.code
 
 
@@ -402,6 +403,19 @@ def test_mixed_aws_azure_and_cloudflare_run_and_rerun(
     ]
 
 
+def _assert_field_order(actual: object, expected: object, path: str = "$") -> None:
+    """Check serialized object order at every level, independent of timing values."""
+    if isinstance(expected, dict):
+        assert isinstance(actual, dict), path
+        assert list(actual) == list(expected), path
+        for key, value in expected.items():
+            _assert_field_order(actual[key], value, f"{path}.{key}")
+    elif isinstance(expected, list):
+        assert isinstance(actual, list), path
+        for index, (item, reference) in enumerate(zip(actual, expected, strict=True)):
+            _assert_field_order(item, reference, f"{path}[{index}]")
+
+
 @pytest.mark.parametrize("denied", [False, True])
 def test_standalone_matches_python_writer(
     tmp_path: Path,
@@ -427,25 +441,64 @@ def test_standalone_matches_python_writer(
 
     def read_run() -> object:
         run = _latest_run(root, previous)
-        return _normalize(
-            {
-                "targets": [
-                    json.loads(path.read_bytes())
-                    for path in (run / "targets").glob("*.json")
-                ],
-                "summary": json.loads((run / "summary.json").read_bytes()),
-                "rows": [
-                    json.loads(row)
-                    for row in (run / "results.jsonl").read_bytes().splitlines()
-                ],
-            }
-        )
+        return {
+            "targets": [
+                json.loads(path.read_bytes())
+                for path in (run / "targets").glob("*.json")
+            ],
+            "summary": json.loads((run / "summary.json").read_bytes()),
+            "rows": [
+                json.loads(row)
+                for row in (run / "results.jsonl").read_bytes().splitlines()
+            ],
+        }
 
     assert _invoke(monkeypatch, *args) == int(denied)
     expected = read_run()
     result = standalone_cli(config, environment, *args)
     assert result.returncode == int(denied), result.stderr
-    assert read_run() == expected
+    actual = read_run()
+    assert _normalize(actual) == _normalize(expected)
+    _assert_field_order(actual, expected)
+
+
+def test_standalone_noop_field_order(
+    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare native AWS smoke output to Python, including provider and task data."""
+    from test_aws_workflow import standalone_cli
+
+    monkeypatch.chdir(tmp_path)
+    settings = _configure_provider("aws", request, monkeypatch, tmp_path)
+    target = {**settings, "name": "smoke", "tasks": [{"name": "noop"}]}
+    config = tmp_path / "noop.yaml"
+    config.write_text(
+        yaml.safe_dump({"schema_version": 2, "targets": [target]}), encoding="utf-8"
+    )
+    args = ("run", "--config-file", str(config), "--dry-run")
+    previous: set[Path] = set()
+    root = tmp_path / "results/noop"
+    assert _invoke(monkeypatch, *args, "--engine", "python") == 0
+    reference = _latest_run(root, previous)
+    result = standalone_cli(config, request.getfixturevalue("aws_environment"), *args)
+    assert result.returncode == 0, result.stderr
+    native = _latest_run(root, previous)
+
+    def records(directory: Path, name: str) -> list[dict[str, object]]:
+        data = (directory / name).read_bytes()
+        if name.endswith(".jsonl"):
+            return [json.loads(line) for line in data.splitlines()]
+        return [json.loads(data)]
+
+    for filename in ("summary.json", "targets/smoke.json", "results.jsonl"):
+        expected = records(reference, filename)
+        actual = records(native, filename)
+        if filename != "targets/smoke.json":
+            for record in actual:
+                assert list(record)[-1] == "engine"
+                assert record.pop("engine") == "rust"
+        _assert_field_order(actual, expected, filename)
+        assert _normalize(actual) == _normalize(expected)
 
 
 def test_conflicting_rerun_history_stops_before_execution(

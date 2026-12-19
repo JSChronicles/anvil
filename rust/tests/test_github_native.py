@@ -200,6 +200,10 @@ def test_native_github(tmp_path: Path, github: list[str]) -> None:
         "protected": False,
         "protection": None,
     }
+    assert list(tasks["audit_repo_security_settings"]["settings"]) == [
+        "visibility",
+        "default_branch",
+    ]
     assert tasks["audit_repo_security_settings"] == {
         "settings": {"default_branch": "feature/test", "visibility": "private"}
     }

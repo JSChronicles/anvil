@@ -370,8 +370,8 @@ pub async fn run_extensions() -> ProtocolResult<()> {
     write_message(
         &json!({
             "target": plan.name, "provider": plan.provider, "generated_at": timestamp(),
-            "dry_run": plan.dry_run, "total_entities": entities.len(), "entities": entities,
-            "tasks": tasks, "error": (!errors.is_empty()).then(|| errors.join(", ")),
+            "dry_run": plan.dry_run, "total_entities": entities.len(), "tasks": tasks,
+            "entities": entities, "error": (!errors.is_empty()).then(|| errors.join(", ")),
         }),
         &mut io::stdout().lock(),
     )?;

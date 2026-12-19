@@ -47,7 +47,12 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
             elif url.path == "/v4/zones":
                 assert query["account.id"] == [ACCOUNT]
                 result = [
-                    {"id": ZONE, "name": "example.org", "account": {"id": ACCOUNT}}
+                    {
+                        "id": ZONE,
+                        "name": "example.org",
+                        "status": "active",
+                        "account": {"id": ACCOUNT, "name": "Fixture"},
+                    }
                 ]
             elif url.path == f"/v4/accounts/{ACCOUNT}/members":
                 pages = 2
@@ -154,6 +159,13 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
         assert "fixture-token" not in file.read_text(encoding="utf-8")
         entities = json.loads(file.read_bytes())["entities"]
         assert len(entities) == 1
+        if entities[0]["type"] == "zone":
+            assert list(entities[0]["metadata"]) == [
+                "zone_id",
+                "account_id",
+                "account_name",
+                "zone_status",
+            ]
         for task in entities[0]["tasks"]:
             tasks[task["task_name"]] = task["result"]
     assert tasks["list_zone"]["zone_count"] == 1
