@@ -251,7 +251,7 @@ def test_mixed_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:
         "rust",
     ]
     summary = json.loads((run / "summary.json").read_bytes())
-    assert summary["targets"][0]["task_engines"] == {"python": 1, "rust": 1}
+    assert summary["targets"][0]["task_engines"] == ["rust", "python"]
     assert [task["status"] for task in payload["entities"][0]["tasks"]] == [
         "success",
         "error",

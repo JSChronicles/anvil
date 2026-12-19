@@ -373,12 +373,12 @@ class EngineResult:
                 *target_result.tasks,
                 *(task for entity_result in entities for task in entity_result.tasks),
             ]
-            task_engines: dict[str, int] = {}
-            for task in tasks:
-                if task.task_engine is not None:
-                    task_engines[task.task_engine] = (
-                        task_engines.get(task.task_engine, 0) + 1
-                    )
+            invoked_engines = {task.task_engine for task in tasks}
+            task_engines = [
+                engine
+                for engine in ("rust", "python", "external")
+                if engine in invoked_engines
+            ]
             failed_tasks = sum(1 for task in tasks if task.status.is_error)
             interrupted_tasks = sum(1 for task in tasks if task.status.is_interrupted)
             skipped_tasks = sum(1 for task in tasks if task.status.is_skipped)

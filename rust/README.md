@@ -443,11 +443,12 @@ can still call a Python task or processor.
 
 Check `provider_engine` on the target and JSONL records and `task_engine` on
 each task, including tasks directly under a target. Each target in
-`summary.json` includes `task_engines` counts and, when configured, a final
-`processors` list with each processor's name, `processor_engine` and status.
-Counts include failed calls. Skipped components have a null engine and
-do not contribute to counts. Engines are `rust`, `python` or `external`
-for standalone executables whose implementation language is unknown.
+`summary.json` lists the task engines used in `task_engines`. Each appears
+once, in the order `rust`, `python`, `external`. Failed calls count as
+invocations. Skipped tasks have a null engine. If no tasks ran, the list
+is empty. Standalone executables whose language is unknown use `external`.
+When configured, the `processors` list gives each processor's name,
+`processor_engine` and status.
 Older results may omit these fields.
 
 The offline tests cover CLI dispatch, artifact parity, and native HTTP operations.

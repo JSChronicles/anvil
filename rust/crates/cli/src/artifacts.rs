@@ -177,14 +177,10 @@ pub(crate) fn write_run(
         for (total, count) in counts.iter_mut().zip(current) {
             *total += count as u64;
         }
-        let mut task_engines = serde_json::Map::new();
-        for engine in all_tasks
-            .iter()
-            .filter_map(|task| task["task_engine"].as_str())
-        {
-            let count = task_engines.entry(engine).or_insert(json!(0));
-            *count = json!(count.as_u64().unwrap_or_default() + 1);
-        }
+        let task_engines: Vec<_> = ["rust", "python", "external"]
+            .into_iter()
+            .filter(|engine| all_tasks.iter().any(|task| task["task_engine"] == *engine))
+            .collect();
         summaries.push(json!({
             "target": name, "provider":provider,"provider_engine":target["provider_engine"],"total_entities": entities.len(),
             "failed_entities": current[0], "interrupted_entities": current[1],

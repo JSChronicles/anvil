@@ -134,7 +134,7 @@ def test_edit_and_deploy(tmp_path: Path, folders: dict[str, str]) -> None:
             == implementation
         )
         summary = json.loads((run / "summary.json").read_bytes())["targets"][0]
-        assert summary["task_engines"] == {implementation: 1}
+        assert summary["task_engines"] == [implementation]
         assert summary["processors"] == [
             {
                 "name": "render_device",

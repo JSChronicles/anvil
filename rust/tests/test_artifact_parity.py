@@ -100,7 +100,7 @@ def _read_artifacts(
             row["provider_engine"] == targets["fixture.json"]["provider_engine"]
             for row in results
         )
-        counts: dict[str, int] = {}
+        engines: set[str] = set()
         for row in results:
             if row["record_type"] == "task":
                 implementation = row["task_engine"]
@@ -108,8 +108,10 @@ def _read_artifacts(
                     assert implementation is None
                     continue
                 assert implementation in {"rust", "python"}
-                counts[implementation] = counts.get(implementation, 0) + 1
-        assert summary["targets"][0]["task_engines"] == counts
+                engines.add(implementation)
+        assert summary["targets"][0]["task_engines"] == [
+            engine for engine in ("rust", "python") if engine in engines
+        ]
     assert all(row.get("engine") == summary.get("engine") for row in results)
     report = run / "reports/html-report.html"
     assert report.is_file() is has_report
@@ -535,8 +537,8 @@ def test_standalone_noop_field_order(
                 assert record["engine"] == engine
         if filename == "summary.json":
             for items, impl in ((actual, "rust"), (expected, "python")):
-                assert items[0]["targets"][0]["task_engines"] == {impl: 1}
-                items[0]["targets"][0]["task_engines"] = {}
+                assert items[0]["targets"][0]["task_engines"] == [impl]
+                items[0]["targets"][0]["task_engines"] = []
         if filename == "targets/smoke.json":
             for items, impl in ((actual, "rust"), (expected, "python")):
                 assert items[0]["provider_engine"] == impl

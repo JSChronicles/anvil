@@ -77,7 +77,7 @@ def test_failed_target_engines(tmp_path: Path) -> None:
     assert result.returncode != 0
     (path,) = (tmp_path / "results/cloud").glob("*/summary.json")
     (target,) = json.loads(path.read_bytes())["targets"]
-    assert target["task_engines"]["rust"] > 0
+    assert target["task_engines"] == ["rust"]
     assert target["processors"] == [
         {"name": "html_report", "processor_engine": None, "status": "skipped"},
         {"name": "sarif_report", "processor_engine": "rust", "status": "success"},
