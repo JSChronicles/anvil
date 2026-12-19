@@ -171,6 +171,8 @@ pub const AWS_CONFIGURED_TASKS: &[&str] = &[
     "inactive_account_cloudtrail_signal",
     "inactive_account_report",
 ];
+/// Built-in AWS tasks that run once per account across all selected regions.
+pub const AWS_ACCOUNT_TASKS: &[&str] = &["get_aws_inline_policies"];
 /// Built-in AWS tasks that run per account and region.
 pub const AWS_REGIONAL_TASKS: &[&str] = &[
     "count_vpc",
@@ -180,6 +182,7 @@ pub const AWS_REGIONAL_TASKS: &[&str] = &[
 pub fn aws_tasks() -> impl Iterator<Item = &'static str> {
     AWS_REGIONAL_TASKS
         .iter()
+        .chain(AWS_ACCOUNT_TASKS)
         .chain(AWS_CONFIGURED_TASKS)
         .copied()
 }

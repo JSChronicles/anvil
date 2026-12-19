@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from time import sleep
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
 import pytest
 import yaml
@@ -1447,9 +1447,165 @@ def test_anvil_cli_preserves_account_scoped_tasks(
         ("count_vpc", "success"),
         ("get_aws_inline_policies", "success"),
     ]
+    assert entity["tasks"][-1]["task_engine"] == "rust"
     assert [call for call in AwsResponses.calls if call[0] == "ListUsers"] == [
         ("ListUsers", ACCOUNT)
     ]
+
+
+def test_inline_policy_uses_each_accounts_credentials(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """IAM must use each account's session only once across all regions."""
+    AwsResponses.member_accounts = True
+    configure_aws(
+        workflow_config,
+        regions=["all"],
+        tasks=[{"name": "get_aws_inline_policies", "metadata": {"types": ["user"]}}],
+    )
+    run = run_workflow(workflow_config, aws_environment, include=None)
+    assert run.returncode == 0, run.stderr
+    assert sorted(
+        caller for action, caller in AwsResponses.calls if action == "ListUsers"
+    ) == sorted([ACCOUNT, MEMBER])
+    for entity in json.loads(run.stdout)["entities"]:
+        (task,) = entity["tasks"]
+        assert task["task_engine"] == "rust"
+        assert task["result"] == {
+            "policies": {"User": []},
+            "policy_count": 0,
+            "error_count": 0,
+            "errors": [],
+        }
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_native_inline_policy_parity(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    partial: bool,
+) -> None:
+    """Compare both SDKs with pagination, escaped JSON and partial IAM failures."""
+    # A single allowed attempt makes botocore append a retry note even for AccessDenied.
+    aws_environment["AWS_MAX_ATTEMPTS"] = "2"
+    original = AwsResponses.do_POST
+    document = {"Version": "2012-10-17", "Statement": [], "Id": "literal+%20"}
+    encoded = quote(json.dumps(document), safe="")
+
+    def handle(self: AwsResponses) -> None:
+        if "/iam/aws4_request" not in self.headers.get("Authorization", ""):
+            original(self)
+            return
+        params = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        action = params["Action"][0]
+        kind = next(item for item in ("User", "Group", "Role") if item in action)
+        next_page = "Marker" in params
+        if partial and (
+            action == "ListGroups"
+            or params.get("PolicyName") == ["z"]
+            or params.get("UserName") == ["second"]
+        ):
+            self.respond(
+                '<ErrorResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>fixture denied</Message></Error></ErrorResponse>',
+                "text/xml",
+                status=403,
+            )
+            return
+        if action == f"List{kind}s":
+            name = "second" if next_page else "first"
+            body = (
+                f"<{kind}s><member><Path>/</Path><{kind}Name>{name}</{kind}Name>"
+                f"<{kind}Id>fixture</{kind}Id><Arn>arn:aws:iam::{ACCOUNT}:{kind.lower()}/{name}</Arn>"
+                f"<CreateDate>2025-01-01T00:00:00Z</CreateDate></member></{kind}s>"
+            )
+        elif action.startswith("List"):
+            body = f"<PolicyNames><member>{'a' if next_page else 'z'}</member></PolicyNames>"
+        else:
+            body = (
+                f"<{kind}Name>{params[kind + 'Name'][0]}</{kind}Name>"
+                f"<PolicyName>{params['PolicyName'][0]}</PolicyName><PolicyDocument>{encoded}</PolicyDocument>"
+            )
+        if action.startswith("List"):
+            body += (
+                "<IsTruncated>false</IsTruncated>"
+                if next_page
+                else "<IsTruncated>true</IsTruncated><Marker>next</Marker>"
+            )
+        self.respond(
+            f'<{action}Response xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><{action}Result>{body}</{action}Result></{action}Response>',
+            "text/xml",
+        )
+
+    monkeypatch.setattr(AwsResponses, "do_POST", handle)
+    configure_aws(
+        workflow_config,
+        mode="accounts",
+        include=[ACCOUNT],
+        regions=list(REGIONS[:2]),
+        tasks=[
+            {
+                "name": "get_aws_inline_policies",
+                "metadata": {}
+                if partial
+                else {"types": [" USER ", "role", "user", "group"]},
+            }
+        ],
+    )
+    results = []
+    parent = tmp_path / "results/mixed"
+    for engine in ("python", "rust"):
+        before = set(parent.glob("*"))
+        run = (
+            run_anvil_cli(workflow_config, aws_environment, engine="python")
+            if engine == "python"
+            else standalone_cli(
+                workflow_config,
+                aws_environment,
+                "run",
+                "--config-file",
+                workflow_config.name,
+            )
+        )
+        assert (run.returncode != 0) == partial, run.stderr
+        (directory,) = set(parent.glob("*")) - before
+        (entity,) = json.loads(
+            (directory / "targets/rust-aws-mixed.json").read_bytes()
+        )["entities"]
+        (task,) = entity["tasks"]
+        assert task["task_engine"] == engine
+        assert task["result"]["policy_count"] == (3 if partial else 12)
+        assert task["result"]["error_count"] == (5 if partial else 0)
+        assert task["result"]["policies"]["User"][0]["PolicyDocument"] == document
+        results.append(
+            {
+                key: task[key]
+                for key in ("status", "result", "actions", "error", "region")
+            }
+        )
+    assert results[0] == results[1]
+
+
+@pytest.mark.parametrize("types", [[], "user", [""], [1], ["unsupported"]])
+def test_inline_policy_invalid_types(
+    workflow_config: Path, aws_environment: dict[str, str], types: object
+) -> None:
+    """Reject bad metadata before making any IAM requests."""
+    configure_aws(
+        workflow_config,
+        regions=list(REGIONS[:2]),
+        tasks=[{"name": "get_aws_inline_policies", "metadata": {"types": types}}],
+    )
+    run = run_workflow(workflow_config, aws_environment)
+    assert run.returncode != 0
+    (task,) = json.loads(run.stdout)["entities"][0]["tasks"]
+    assert task["status"] == "error" and task["task_engine"] == "rust"
+    assert (
+        "metadata.types" in task["error"]
+        or "Unsupported IAM policy type" in task["error"]
+    )
+    assert not any(action == "ListUsers" for action, _ in AwsResponses.calls)
 
 
 def test_anvil_cli_records_aws_authentication_failure(

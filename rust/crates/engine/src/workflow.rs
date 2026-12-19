@@ -805,6 +805,9 @@ fn prepare_target<'a>(
             if anvil_task_contract::AWS_CONFIGURED_TASKS.contains(&task.name.as_str()) {
                 return Scope::ConfiguredTarget;
             }
+            if anvil_task_contract::AWS_ACCOUNT_TASKS.contains(&task.name.as_str()) {
+                return Scope::Target;
+            }
             options
                 .task_scopes
                 .get(task.name.as_str())

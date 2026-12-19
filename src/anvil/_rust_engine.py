@@ -74,7 +74,7 @@ def plan_workflow(config_file: Path) -> WorkflowPlan:
         for target in targets
         if target["provider"]["name"].strip().lower() == "aws"
         for task in target.get("tasks", [])
-    } - {"count_vpc", "noop"}
+    } - {"count_vpc", "get_aws_inline_policies", "noop"}
     python_tasks: list[tuple[str, str]] = []
     if task_names:
         from anvil.task_loader import (

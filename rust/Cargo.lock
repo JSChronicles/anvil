@@ -106,6 +106,7 @@ dependencies = [
  "aws-sdk-ecs",
  "aws-sdk-eks",
  "aws-sdk-elasticloadbalancingv2",
+ "aws-sdk-iam",
  "aws-sdk-lambda",
  "aws-sdk-organizations",
  "aws-sdk-rds",
@@ -118,6 +119,7 @@ dependencies = [
  "globset",
  "google-cloud-auth",
  "octocrab",
+ "percent-encoding",
  "reqwest 0.12.28",
  "rust_decimal",
  "serde",
@@ -463,6 +465,32 @@ name = "aws-sdk-elasticloadbalancingv2"
 version = "1.142.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed811436f7c223e67e0ff1061d9e5d8a97a714307a1250a533c2dd21d9d090c4"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-query",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
+ "aws-types",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-iam"
+version = "1.144.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb8b2b6a3da51837b5f9ecb6d3ed1374e137db000d2d0abe47ceb4129886323b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",

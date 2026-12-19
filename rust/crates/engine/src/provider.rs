@@ -1,3 +1,4 @@
+mod inline_policies;
 mod reporting;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
@@ -577,6 +578,7 @@ pub async fn run_native_task(
             }),
         )),
         "count_vpc" => count_vpc(invocation, session).await,
+        "get_aws_inline_policies" => inline_policies::run(invocation, session).await,
         _ => reporting::run(invocation, session).await,
     }
 }
