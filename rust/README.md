@@ -108,7 +108,7 @@ single explicit account.
   Control Tower controls. A non-management account returns `{"skipped": true}`.
   Unregistered OUs have an empty list of enabled controls.
 
-The [inactive-account example](../examples/34-aws-inactive-account-report.yaml)
+The [inactive-account example](../examples/38-aws-inactive-account-report.yaml)
 runs with the standalone distribution. Set the AWS profile, Athena database,
 table and S3 output location for your environment. The context, cost,
 CloudTrail activity and final assessment tasks run once per configured target.

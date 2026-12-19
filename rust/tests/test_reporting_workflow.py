@@ -155,7 +155,7 @@ def test_reports(
     monkeypatch.setattr(AwsResponses, "do_GET", handle, raising=False)
     config = tmp_path / "report.yaml"
     data = yaml.safe_load(
-        (ROOT / "examples/34-aws-inactive-account-report.yaml").read_bytes()
+        (ROOT / "examples/38-aws-inactive-account-report.yaml").read_bytes()
     )
     target = data["targets"][0]
     target["provider"]["options"] = {"profile": "fixture"}
