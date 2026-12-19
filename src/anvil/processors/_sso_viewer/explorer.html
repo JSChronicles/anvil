@@ -1,0 +1,2079 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AWS Permissions Explorer</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        :root {
+            --primary: #2563eb;
+            --primary-dark: #1e40af;
+            --text: #1f2937;
+            --text-light: #6b7280;
+            --bg: #ffffff;
+            --bg-secondary: #f9fafb;
+            --border: #e5e7eb;
+            --hover: #f3f4f6;
+            --success: #10b981;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+        }
+
+        .dark-mode {
+            --text: #f3f4f6;
+            --text-light: #9ca3af;
+            --bg: #111827;
+            --bg-secondary: #1f2937;
+            --border: #374151;
+            --hover: #273343;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Inter', -apple-system, sans-serif;
+            font-size: 14px;
+            color: var(--text);
+            background: var(--bg);
+            transition: background 0.2s, color 0.2s;
+        }
+
+        /* Top bar */
+        .top-bar {
+            background: var(--primary);
+            color: white;
+            padding: 1rem 0;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        .top-bar-content {
+            max-width: calc(1400px + 3rem);
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            gap: 1.5rem;
+            width: 100%;
+            padding: 0 1.5rem;
+        }
+
+        .app-title {
+            font-size: 1.25rem;
+            font-weight: 600;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+
+        .app-title:hover {
+            opacity: 0.85;
+        }
+
+        .universal-search {
+            flex: 1;
+            max-width: 600px;
+            position: relative;
+            z-index: 200;
+            transition: opacity 0.3s, transform 0.3s;
+        }
+
+        .universal-search.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .universal-search input {
+            width: 100%;
+            padding: 0.625rem 2.5rem 0.625rem 2.5rem;
+            border: none;
+            border-radius: 6px;
+            background: rgba(255,255,255,0.2);
+            color: white;
+            font-size: 14px;
+            outline: none;
+            transition: background 0.2s;
+        }
+
+        .universal-search input::placeholder {
+            color: rgba(255,255,255,0.7);
+        }
+
+        .universal-search input:focus {
+            background: rgba(255,255,255,0.25);
+        }
+
+        .universal-search i.fa-search {
+            position: absolute;
+            left: 0.875rem;
+            top: 50%;
+            transform: translateY(-50%);
+            opacity: 0.7;
+        }
+
+        .search-clear {
+            position: absolute;
+            right: 0.875rem;
+            top: 50%;
+            transform: translateY(-50%);
+            background: none;
+            border: none;
+            color: white;
+            cursor: pointer;
+            opacity: 0.7;
+            font-size: 1.125rem;
+            display: none;
+        }
+
+        .search-clear:hover {
+            opacity: 1;
+        }
+
+        /* Home page hero search */
+        .home-search-hero {
+            text-align: center;
+            position: absolute;
+            top: 35%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 100%;
+            max-width: 700px;
+            animation: fadeIn 0.5s ease-in;
+            z-index: 1000;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translate(-50%, -50%) translateY(-10px); }
+            to { opacity: 1; transform: translate(-50%, -50%) translateY(0); }
+        }
+
+        .home-search-container {
+            position: relative;
+            padding: 0 1.5rem;
+        }
+
+        .home-search-input {
+            width: 100%;
+            padding: 1.25rem 3.5rem 1.25rem 3.5rem;
+            border: 1px solid rgba(0, 0, 0, 0.1);
+            border-radius: 24px;
+            background: var(--bg);
+            color: var(--text);
+            font-size: 1.125rem;
+            outline: none;
+            transition: all 0.2s;
+            box-shadow: 0 1px 6px rgba(0,0,0,0.08);
+        }
+
+        .dark-mode .home-search-input {
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 1px 6px rgba(0,0,0,0.4);
+        }
+
+        .home-search-input:hover {
+            box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+        }
+
+        .dark-mode .home-search-input:hover {
+            box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+        }
+
+        .home-search-input:focus {
+            border-color: rgba(37, 99, 235, 0.3);
+            box-shadow: 0 4px 16px rgba(37,99,235,0.15);
+        }
+
+        .dark-mode .home-search-input:focus {
+            border-color: rgba(37, 99, 235, 0.5);
+            box-shadow: 0 4px 16px rgba(37,99,235,0.3);
+        }
+
+        .home-search-input::placeholder {
+            color: #9ca3af;
+        }
+
+        .dark-mode .home-search-input::placeholder {
+            color: #6b7280;
+        }
+
+        .home-search-container i.fa-search {
+            position: absolute;
+            left: 2.75rem;
+            top: 50%;
+            transform: translateY(-50%);
+            font-size: 1.25rem;
+            color: #9ca3af;
+            pointer-events: none;
+        }
+
+        .dark-mode .home-search-container i.fa-search {
+            color: #6b7280;
+        }
+
+        .home-search-clear {
+            position: absolute;
+            right: 2.75rem;
+            top: 50%;
+            transform: translateY(-50%);
+            background: none;
+            border: none;
+            color: #9ca3af;
+            cursor: pointer;
+            font-size: 1.5rem;
+            display: none;
+            transition: color 0.2s;
+        }
+
+        .home-search-clear:hover {
+            color: var(--text);
+        }
+
+        .dark-mode .home-search-clear {
+            color: #6b7280;
+        }
+
+        .home-search-results {
+            position: absolute;
+            top: calc(100% + 0.75rem);
+            left: 0;
+            right: 0;
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.15);
+            max-height: 500px;
+            overflow-y: auto;
+            display: none;
+            z-index: 10000;
+        }
+
+        .dark-mode .home-search-results {
+            background: #1f2937;
+            border-color: #374151;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+        }
+
+        .home-search-results.active {
+            display: block;
+        }
+
+        .top-bar-actions {
+            display: flex;
+            gap: 0.75rem;
+            align-items: center;
+            margin-left: auto;
+        }
+
+        .icon-btn {
+            background: none;
+            border: none;
+            color: white;
+            cursor: pointer;
+            padding: 0.5rem;
+            border-radius: 6px;
+            transition: background 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .icon-btn:hover {
+            background: rgba(255,255,255,0.15);
+        }
+
+        /* Main content */
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            padding: 2rem 1.5rem;
+        }
+
+        .container.home-container {
+            position: relative;
+            height: calc(100vh - 70px);
+            padding: 0;
+            overflow: hidden;
+        }
+
+        /* Breadcrumbs */
+        .breadcrumbs {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin-bottom: 1.5rem;
+            font-size: 0.875rem;
+            color: var(--text-light);
+        }
+
+        .breadcrumbs a {
+            color: var(--primary);
+            text-decoration: none;
+            transition: color 0.2s;
+        }
+
+        .breadcrumbs a:hover {
+            color: var(--primary-dark);
+            text-decoration: underline;
+        }
+
+        .breadcrumbs .separator {
+            color: var(--text-light);
+        }
+
+        /* Entity header */
+        .entity-header {
+            margin-bottom: 2rem;
+        }
+
+        .entity-title {
+            font-size: 1.875rem;
+            font-weight: 700;
+            margin-bottom: 0.5rem;
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+        }
+
+        .entity-badge {
+            font-size: 0.75rem;
+            font-weight: 500;
+            padding: 0.25rem 0.625rem;
+            border-radius: 4px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .entity-badge.user { background: #dbeafe; color: #1e40af; }
+        .entity-badge.group { background: #dcfce7; color: #166534; }
+        .entity-badge.account { background: #fef3c7; color: #92400e; }
+        .entity-badge.org { background: #f3e8ff; color: #6b21a8; }
+
+        .dark-mode .entity-badge.user { background: #1e3a8a; color: #93c5fd; }
+        .dark-mode .entity-badge.group { background: #14532d; color: #86efac; }
+        .dark-mode .entity-badge.account { background: #78350f; color: #fde68a; }
+        .dark-mode .entity-badge.org { background: #581c87; color: #e9d5ff; }
+
+        .entity-meta {
+            color: var(--text-light);
+            font-size: 0.875rem;
+        }
+
+        .back-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.5rem 1rem;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            color: var(--text);
+            text-decoration: none;
+            font-size: 0.875rem;
+            transition: all 0.2s;
+            margin-bottom: 1rem;
+        }
+
+        .back-btn:hover {
+            background: var(--hover);
+            border-color: var(--primary);
+        }
+
+        /* Card */
+        .card {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 1.5rem;
+            margin-bottom: 1.5rem;
+        }
+
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 1rem;
+            padding-bottom: 1rem;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .card-title {
+            font-size: 1.125rem;
+            font-weight: 600;
+        }
+
+        .card-actions {
+            display: flex;
+            gap: 0.75rem;
+        }
+
+        .export-btn {
+            padding: 0.5rem 1rem;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            color: var(--text);
+            cursor: pointer;
+            font-size: 0.875rem;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            transition: all 0.2s;
+        }
+
+        .export-btn:hover {
+            background: var(--hover);
+            border-color: var(--primary);
+        }
+
+        .export-btn i {
+            font-size: 0.875rem;
+        }
+
+        /* Filter bar */
+        .filter-bar {
+            display: flex;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            margin-bottom: 1rem;
+        }
+
+        .filter-input {
+            padding: 0.5rem 0.75rem;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--bg);
+            color: var(--text);
+            font-size: 0.875rem;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        .filter-input:focus {
+            border-color: var(--primary);
+        }
+
+        /* Table */
+        .data-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        .data-table th,
+        .data-table td {
+            padding: 0.75rem;
+            text-align: left;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .data-table th {
+            font-weight: 600;
+            font-size: 0.875rem;
+            color: var(--text-light);
+            background: var(--bg-secondary);
+            cursor: pointer;
+            user-select: none;
+            position: relative;
+            padding-right: 1.5rem;
+        }
+
+        .data-table th:hover {
+            background: var(--hover);
+        }
+
+        .data-table th::after {
+            content: '⇅';
+            position: absolute;
+            right: 0.5rem;
+            opacity: 0.3;
+        }
+
+        .data-table th.sort-asc::after {
+            content: '↑';
+            opacity: 1;
+        }
+
+        .data-table th.sort-desc::after {
+            content: '↓';
+            opacity: 1;
+        }
+
+        .data-table th:first-child,
+        .data-table td:first-child {
+            width: 40%;
+        }
+
+        .data-table tr:hover {
+            background: var(--hover);
+        }
+
+        .data-table a {
+            color: var(--primary);
+            text-decoration: none;
+            transition: color 0.2s;
+        }
+
+        .data-table a:hover {
+            color: var(--primary-dark);
+            text-decoration: underline;
+        }
+
+        /* List items */
+        .list-item {
+            padding: 0.75rem;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            transition: background 0.2s;
+        }
+
+        .list-item:hover {
+            background: var(--hover);
+        }
+
+        .list-item:last-child {
+            border-bottom: none;
+        }
+
+        .list-item-content {
+            flex: 1;
+        }
+
+        .list-item-title {
+            font-weight: 500;
+            margin-bottom: 0.25rem;
+        }
+
+        .list-item-subtitle {
+            font-size: 0.875rem;
+            color: var(--text-light);
+        }
+
+        .list-item a {
+            color: var(--primary);
+            text-decoration: none;
+            transition: color 0.2s;
+        }
+
+        .list-item a:hover {
+            color: var(--primary-dark);
+            text-decoration: underline;
+        }
+
+        /* Badge */
+        .badge {
+            display: inline-block;
+            padding: 0.25rem 0.625rem;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 500;
+        }
+
+        .badge.primary { background: #dbeafe; color: #1e40af; }
+        .badge.success { background: #dcfce7; color: #166534; }
+        .badge.warning { background: #fef3c7; color: #92400e; }
+        .badge.danger { background: #fee2e2; color: #991b1b; }
+
+        .dark-mode .badge.primary { background: #1e3a8a; color: #93c5fd; }
+        .dark-mode .badge.success { background: #14532d; color: #86efac; }
+        .dark-mode .badge.warning { background: #78350f; color: #fde68a; }
+        .dark-mode .badge.danger { background: #7f1d1d; color: #fecaca; }
+
+        /* Count badge */
+        .count-badge {
+            background: var(--primary);
+            color: white;
+            padding: 0.125rem 0.5rem;
+            border-radius: 12px;
+            font-size: 0.75rem;
+            font-weight: 600;
+        }
+
+        /* Empty state */
+        .empty-state {
+            text-align: center;
+            padding: 3rem 1rem;
+            color: var(--text-light);
+        }
+
+        .empty-state i {
+            font-size: 3rem;
+            margin-bottom: 1rem;
+            opacity: 0.5;
+        }
+
+        /* Home view */
+        .home-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 1.5rem;
+            position: absolute;
+            bottom: 3rem;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 100%;
+            max-width: calc(1400px + 3rem);
+            padding: 0 1.5rem;
+        }
+
+        .stat-card {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 1.5rem;
+            transition: all 0.2s;
+            cursor: pointer;
+            position: relative;
+        }
+
+        .stat-card:hover {
+            border-color: var(--primary);
+            box-shadow: 0 4px 6px rgba(0,0,0,0.07);
+        }
+
+        .stat-card::after {
+            content: '\f35d';
+            font-family: 'Font Awesome 6 Free';
+            font-weight: 900;
+            position: absolute;
+            top: 1rem;
+            right: 1rem;
+            font-size: 0.875rem;
+            color: var(--text-light);
+            opacity: 0.5;
+            transition: all 0.2s;
+        }
+
+        .stat-card:hover::after {
+            opacity: 1;
+            color: var(--primary);
+            transform: translate(2px, -2px);
+        }
+
+        .stat-card-danger {
+            border-color: var(--danger);
+            background: rgba(239, 68, 68, 0.05);
+        }
+
+        .stat-card-danger:hover {
+            border-color: var(--danger);
+            box-shadow: 0 4px 6px rgba(239, 68, 68, 0.2);
+        }
+
+        .stat-card-danger:hover::after {
+            color: var(--danger);
+        }
+
+        .stat-card-danger .stat-value {
+            color: var(--danger);
+        }
+
+        .stat-value {
+            font-size: 2.25rem;
+            font-weight: 700;
+            color: var(--primary);
+            margin-bottom: 0.5rem;
+        }
+
+        .stat-label {
+            font-size: 0.875rem;
+            color: var(--text-light);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        /* Search results */
+        .search-results {
+            position: absolute;
+            top: 100%;
+            left: 0;
+            right: 0;
+            margin-top: 0.5rem;
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.15);
+            max-height: 400px;
+            overflow-y: auto;
+            display: none;
+            z-index: 10000;
+        }
+
+        .dark-mode .search-results {
+            background: #1f2937;
+            border-color: #374151;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+        }
+
+        .search-results.active {
+            display: block;
+        }
+
+        .search-result-group {
+            padding: 0.75rem;
+            border-bottom: 1px solid #e5e7eb;
+        }
+
+        .dark-mode .search-result-group {
+            border-bottom-color: #374151;
+        }
+
+        .search-result-group:last-child {
+            border-bottom: none;
+        }
+
+        .search-result-header {
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: #6b7280;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 0.5rem;
+            padding: 0.25rem 0.5rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .dark-mode .search-result-header {
+            color: #9ca3af;
+        }
+
+        .search-result-header::before {
+            content: '';
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+
+        .search-result-header.accounts::before {
+            background: #f59e0b;
+        }
+
+        .search-result-header.groups::before {
+            background: #10b981;
+        }
+
+        .search-result-header.users::before {
+            background: #ef4444;
+        }
+
+        .search-result-header.orgs::before {
+            background: #8b5cf6;
+        }
+
+        .search-result-item {
+            padding: 0.625rem 0.75rem;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background 0.2s;
+            color: #1f2937;
+        }
+
+        .dark-mode .search-result-item {
+            color: #f3f4f6;
+        }
+
+        .search-result-item:hover {
+            background: #f3f4f6;
+        }
+
+        .dark-mode .search-result-item:hover {
+            background: #374151;
+        }
+
+        .expandable-section {
+            margin-top: 0.5rem;
+        }
+
+        .expand-btn {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            padding: 0.5rem 1rem;
+            border-radius: 6px;
+            cursor: pointer;
+            color: var(--primary);
+            font-weight: 500;
+            font-size: 0.875rem;
+            transition: all 0.2s;
+        }
+
+        .expand-btn:hover {
+            background: var(--hover);
+            border-color: var(--primary);
+        }
+
+        .expanded-content {
+            margin-top: 0.75rem;
+            padding: 0.75rem;
+            background: var(--bg-secondary);
+            border-radius: 6px;
+            display: none;
+        }
+
+        .expanded-content.active {
+            display: block;
+        }
+
+        /* Loading state */
+        .loading {
+            text-align: center;
+            padding: 3rem;
+            color: var(--text-light);
+        }
+
+        .spinner {
+            border: 3px solid var(--border);
+            border-top: 3px solid var(--primary);
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 1rem;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        /* Responsive */
+        @media (max-width: 768px) {
+            .top-bar-content {
+                flex-direction: column;
+                gap: 1rem;
+                padding: 0 1rem;
+            }
+
+            .universal-search {
+                max-width: 100%;
+            }
+
+            .container {
+                padding: 1rem;
+            }
+
+            .entity-title {
+                font-size: 1.5rem;
+            }
+
+            .home-grid {
+                grid-template-columns: 1fr;
+                padding: 1rem;
+                position: static;
+                transform: none;
+                bottom: auto;
+            }
+
+            .home-search-hero {
+                top: 30%;
+            }
+
+            .home-search-container {
+                padding: 0 1rem;
+            }
+
+            .home-search-container i.fa-search {
+                left: 2.25rem;
+                font-size: 1rem;
+            }
+
+            .home-search-clear {
+                right: 2.25rem;
+            }
+
+            .home-search-input {
+                font-size: 1rem;
+                padding: 1rem 3rem 1rem 3rem;
+            }
+
+            .container.home-container {
+                height: auto;
+                min-height: calc(100vh - 70px);
+                overflow: visible;
+            }
+
+            .home-search-hero {
+                position: static;
+                transform: none;
+                padding: 4rem 0 2rem;
+            }
+
+            .card-header {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 0.75rem;
+            }
+
+            .export-btn {
+                width: 100%;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="top-bar">
+        <div class="top-bar-content">
+            <div class="app-title" onclick="navigateTo('home')">AWS Permissions Explorer</div>
+            <div class="universal-search">
+                <i class="fas fa-search"></i>
+                <input type="text" id="universalSearch" placeholder="Search accounts, users, groups, orgs...">
+                <button class="search-clear" id="searchClear">×</button>
+                <div class="search-results" id="searchResults"></div>
+            </div>
+            <div class="top-bar-actions">
+                <button class="icon-btn" id="darkModeToggle" title="Toggle dark mode">
+                    <i class="fas fa-moon"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="container">
+        <div id="app">
+            <div class="loading">
+                <div class="spinner"></div>
+                <div>Loading permissions data...</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Data storage
+        let permissionsData = {
+            accounts: [],
+            groups: new Map(),
+            users: new Map(),
+            orgs: new Map(),
+            permissionSets: new Set()
+        };
+
+        // State management
+        let currentView = 'home';
+        let currentEntity = null;
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', async () => {
+            checkDarkMode();
+            setupEventListeners();
+            await loadData();
+            handleRouting();
+
+            // Listen for back/forward navigation
+            window.addEventListener('popstate', handleRouting);
+        });
+
+        // Dark mode
+        function checkDarkMode() {
+            if (localStorage.getItem('darkMode') === 'enabled') {
+                document.body.classList.add('dark-mode');
+                document.querySelector('#darkModeToggle i').classList.replace('fa-moon', 'fa-sun');
+            }
+        }
+
+        function toggleDarkMode() {
+            document.body.classList.toggle('dark-mode');
+            const icon = document.querySelector('#darkModeToggle i');
+            if (document.body.classList.contains('dark-mode')) {
+                icon.classList.replace('fa-moon', 'fa-sun');
+                localStorage.setItem('darkMode', 'enabled');
+            } else {
+                icon.classList.replace('fa-sun', 'fa-moon');
+                localStorage.setItem('darkMode', 'disabled');
+            }
+        }
+
+        // Event listeners
+        function setupEventListeners() {
+            document.getElementById('darkModeToggle').addEventListener('click', toggleDarkMode);
+
+            const searchInput = document.getElementById('universalSearch');
+            const searchClear = document.getElementById('searchClear');
+
+            searchInput.addEventListener('input', handleSearch);
+            searchClear.addEventListener('click', clearSearch);
+
+            // Close search results when clicking outside
+            document.addEventListener('click', (e) => {
+                if (!e.target.closest('.universal-search')) {
+                    document.getElementById('searchResults').classList.remove('active');
+                }
+            });
+        }
+
+        function loadData() {
+            for (const [organization, data] of Object.entries(window.__SSO_DATA__)) {
+                processOrgData(organization, data);
+            }
+        }
+
+        function escapeHtml(value) {
+            return String(value)
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#39;');
+        }
+
+        function encodeRouteValue(value) {
+            return encodeURIComponent(value).replaceAll("'", '%27');
+        }
+
+        function processOrgData(orgName, data) {
+            // Store org info
+            if (!permissionsData.orgs.has(orgName)) {
+                permissionsData.orgs.set(orgName, {
+                    name: orgName,
+                    accounts: [],
+                    generatedAt: data.generated_at
+                });
+            }
+
+            // Process each account
+            data.accounts.forEach(account => {
+                const accountData = {
+                    number: account.account_number,
+                    alias: account.account_alias,
+                    org: orgName,
+                    permissionSets: []
+                };
+
+                // Process permission sets
+                account.permission_sets.forEach(ps => {
+                    permissionsData.permissionSets.add(ps.permission_set);
+
+                    accountData.permissionSets.push({
+                        name: ps.permission_set,
+                        arn: ps.arn,
+                        groups: ps.assigned_to_groups,
+                        users: ps.assigned_to_users
+                    });
+
+                    // Track groups
+                    ps.assigned_to_groups.forEach(group => {
+                        if (!permissionsData.groups.has(group)) {
+                            permissionsData.groups.set(group, {
+                                name: group,
+                                accounts: [],
+                                members: new Set()
+                            });
+                        }
+                        permissionsData.groups.get(group).accounts.push({
+                            number: account.account_number,
+                            alias: account.account_alias,
+                            org: orgName,
+                            role: ps.permission_set
+                        });
+                    });
+
+                    // Track users
+                    ps.assigned_to_users
+                        .forEach(user => {
+                            if (!permissionsData.users.has(user)) {
+                                permissionsData.users.set(user, {
+                                    name: user,
+                                    accounts: [],
+                                    groups: new Set()
+                                });
+                            }
+                            permissionsData.users.get(user).accounts.push({
+                                number: account.account_number,
+                                alias: account.account_alias,
+                                org: orgName,
+                                role: ps.permission_set,
+                                viaGroups: ps.assigned_to_groups
+                            });
+                            ps.assigned_to_groups.forEach(g => {
+                                permissionsData.users.get(user).groups.add(g);
+                            });
+                        });
+                });
+
+                permissionsData.accounts.push(accountData);
+                permissionsData.orgs.get(orgName).accounts.push(accountData);
+            });
+        }
+
+        // Routing
+        function handleRouting() {
+            const hash = window.location.hash.slice(1) || 'home';
+            const [view, ...params] = hash.split('/');
+
+            currentView = view;
+            currentEntity = params.length > 0 ? decodeURIComponent(params.join('/')) : null;
+
+            renderView();
+        }
+
+        function navigateTo(path) {
+            window.location.hash = path;
+        }
+
+        // Render views
+        function renderView() {
+            const app = document.getElementById('app');
+            const titlebarSearch = document.querySelector('.universal-search');
+            const container = document.querySelector('.container');
+
+            // Toggle titlebar search visibility and container class
+            if (currentView === 'home') {
+                titlebarSearch.classList.add('hidden');
+                container.classList.add('home-container');
+            } else {
+                titlebarSearch.classList.remove('hidden');
+                container.classList.remove('home-container');
+            }
+
+            switch (currentView) {
+                case 'home':
+                    app.innerHTML = renderHome();
+                    break;
+                case 'user':
+                    app.innerHTML = renderUser(currentEntity);
+                    break;
+                case 'group':
+                    app.innerHTML = renderGroup(currentEntity);
+                    break;
+                case 'account':
+                    app.innerHTML = renderAccount(currentEntity);
+                    break;
+                case 'org':
+                    app.innerHTML = renderOrg(currentEntity);
+                    break;
+                case 'accounts-list':
+                    app.innerHTML = renderAccountsList();
+                    break;
+                case 'groups-list':
+                    app.innerHTML = renderGroupsList();
+                    break;
+                case 'direct-assignments':
+                    app.innerHTML = renderDirectAssignmentsList();
+                    break;
+                case 'orgs-list':
+                    app.innerHTML = renderOrgsList2();
+                    break;
+                default:
+                    app.innerHTML = renderHome();
+            }
+
+            // Attach event listeners for dynamic content
+            attachDynamicListeners();
+        }
+
+        function renderHome() {
+            const totalAccounts = permissionsData.accounts.length;
+            const totalGroups = permissionsData.groups.size;
+            const totalUsers = permissionsData.users.size;
+            const totalOrgs = permissionsData.orgs.size;
+
+            return `
+                <div class="home-search-hero">
+                    <div class="home-search-container">
+                        <i class="fas fa-search"></i>
+                        <input type="text" id="homeSearch" class="home-search-input" placeholder="Search accounts, groups, users, and organizations">
+                        <button class="home-search-clear" id="homeSearchClear">×</button>
+                        <div class="home-search-results" id="homeSearchResults"></div>
+                    </div>
+                </div>
+
+                <div class="home-grid">
+                    <div class="stat-card" onclick="showAllAccounts()">
+                        <div class="stat-value">${totalAccounts}</div>
+                        <div class="stat-label">Accounts</div>
+                    </div>
+                    <div class="stat-card" onclick="showAllGroups()">
+                        <div class="stat-value">${totalGroups}</div>
+                        <div class="stat-label">Groups</div>
+                    </div>
+                    <div class="stat-card stat-card-danger" onclick="showAllUsers()">
+                        <div class="stat-value">${totalUsers}</div>
+                        <div class="stat-label">Direct Assignments</div>
+                    </div>
+                    <div class="stat-card" onclick="showAllOrgs()">
+                        <div class="stat-value">${totalOrgs}</div>
+                        <div class="stat-label">Organizations</div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderUser(userName) {
+            const user = permissionsData.users.get(userName);
+            if (!user) {
+                return `
+                    <div class="empty-state">
+                        <i class="fas fa-user-slash"></i>
+                        <h3>User not found</h3>
+                        <p>${escapeHtml(userName)}</p>
+                    </div>
+                `;
+            }
+
+            const groups = Array.from(user.groups);
+            const accountsCount = user.accounts.length;
+
+            return `
+                <div class="breadcrumbs">
+                    <a href="#home">Home</a>
+                    <span class="separator">/</span>
+                    <a href="#direct-assignments">Direct Assignments</a>
+                    <span class="separator">/</span>
+                    <span>${escapeHtml(userName)}</span>
+                </div>
+
+                <a href="#direct-assignments" class="back-btn">
+                    <i class="fas fa-arrow-left"></i> Back to Direct Assignments
+                </a>
+
+                <div class="entity-header">
+                    <div class="entity-title">
+                        ${escapeHtml(userName)}
+                        <span class="entity-badge danger">Direct Access</span>
+                    </div>
+                    <div class="entity-meta">${accountsCount} direct account assignment${accountsCount !== 1 ? 's' : ''}</div>
+                </div>
+
+                ${groups.length > 0 ? `
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">Also member of ${groups.length} group${groups.length !== 1 ? 's' : ''}</div>
+                    </div>
+                    ${groups.map(g => `
+                        <div class="list-item">
+                            <div class="list-item-content">
+                                <div class="list-item-title">
+                                    <a href="#group/${encodeRouteValue(g)}">${escapeHtml(g)}</a>
+                                </div>
+                                <div class="list-item-subtitle">Click to see group's account access</div>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+                ` : ''}
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">Direct assignments to ${accountsCount} account${accountsCount !== 1 ? 's' : ''}</div>
+                        <div class="card-actions">
+                            <button class="export-btn" onclick="exportTableToCSV('userAccountsTable', 'user-accounts.csv')">
+                                <i class="fas fa-download"></i> Export CSV
+                            </button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input type="text" class="filter-input" placeholder="Filter by account, org, or role..." onkeyup="filterUserAccounts(this.value)">
+                    </div>
+                    <table class="data-table" id="userAccountsTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('userAccountsTable', 0)">Account</th>
+                                <th onclick="sortTableByColumn('userAccountsTable', 1)">Org</th>
+                                <th onclick="sortTableByColumn('userAccountsTable', 2)">Role (Direct Assignment)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${user.accounts.map(acc => `
+                                <tr>
+                                    <td><a href="#account/${encodeRouteValue(acc.number)}">${escapeHtml(acc.alias)}</a></td>
+                                    <td><a href="#org/${encodeRouteValue(acc.org)}">${escapeHtml(acc.org)}</a></td>
+                                    <td><span class="badge danger">${escapeHtml(acc.role)}</span></td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        function renderGroup(groupName) {
+            const group = permissionsData.groups.get(groupName);
+            if (!group) {
+                return `
+                    <div class="empty-state">
+                        <i class="fas fa-users-slash"></i>
+                        <h3>Group not found</h3>
+                        <p>${escapeHtml(groupName)}</p>
+                    </div>
+                `;
+            }
+
+            const uniqueAccounts = [...new Set(group.accounts.map(a => a.number))];
+            const accountsCount = uniqueAccounts.length;
+            const uniqueOrgs = [...new Set(group.accounts.map(a => a.org))];
+
+            return `
+                <div class="breadcrumbs">
+                    <a href="#home">Home</a>
+                    <span class="separator">/</span>
+                    <span>${escapeHtml(groupName)}</span>
+                </div>
+
+                <a href="#home" class="back-btn">
+                    <i class="fas fa-arrow-left"></i> Back
+                </a>
+
+                <div class="entity-header">
+                    <div class="entity-title">
+                        ${escapeHtml(groupName)}
+                        <span class="entity-badge group">Group</span>
+                    </div>
+                    <div class="entity-meta">Grants access to ${accountsCount} account${accountsCount !== 1 ? 's' : ''} across ${uniqueOrgs.length} org${uniqueOrgs.length !== 1 ? 's' : ''}</div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">Grants access to ${accountsCount} account${accountsCount !== 1 ? 's' : ''}</div>
+                        <div class="card-actions">
+                            <button class="export-btn" onclick="exportTableToCSV('groupAccountsTable', 'group-${encodeRouteValue(groupName)}-accounts.csv')">
+                                <i class="fas fa-download"></i> Export CSV
+                            </button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input type="text" class="filter-input" placeholder="Filter by account, org, or role..." onkeyup="filterGroupAccounts(this.value)">
+                    </div>
+                    <table class="data-table" id="groupAccountsTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('groupAccountsTable', 0)">Account</th>
+                                <th onclick="sortTableByColumn('groupAccountsTable', 1)">Org</th>
+                                <th onclick="sortTableByColumn('groupAccountsTable', 2)">Role</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${group.accounts.map(acc => `
+                                <tr>
+                                    <td><a href="#account/${encodeRouteValue(acc.number)}">${escapeHtml(acc.alias)} (${escapeHtml(acc.number)})</a></td>
+                                    <td><a href="#org/${encodeRouteValue(acc.org)}">${escapeHtml(acc.org)}</a></td>
+                                    <td><span class="badge warning">${escapeHtml(acc.role)}</span></td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        function renderAccount(accountNumber) {
+            const account = permissionsData.accounts.find(a => a.number === accountNumber);
+            if (!account) {
+                return `
+                    <div class="empty-state">
+                        <i class="fas fa-building-slash"></i>
+                        <h3>Account not found</h3>
+                        <p>${escapeHtml(accountNumber)}</p>
+                    </div>
+                `;
+            }
+
+            // Aggregate groups and users
+            const groupsMap = new Map();
+            const usersMap = new Map();
+
+            account.permissionSets.forEach(ps => {
+                ps.groups.forEach(g => {
+                    if (!groupsMap.has(g)) {
+                        groupsMap.set(g, []);
+                    }
+                    groupsMap.get(g).push(ps.name);
+                });
+                ps.users.forEach(u => {
+                    if (!usersMap.has(u)) {
+                        usersMap.set(u, []);
+                    }
+                    usersMap.get(u).push(ps.name);
+                });
+            });
+
+            return `
+                <div class="breadcrumbs">
+                    <a href="#home">Home</a>
+                    <span class="separator">/</span>
+                    <a href="#org/${encodeRouteValue(account.org)}">${escapeHtml(account.org)}</a>
+                    <span class="separator">/</span>
+                    <span>${escapeHtml(account.alias)}</span>
+                </div>
+
+                <a href="#org/${encodeRouteValue(account.org)}" class="back-btn">
+                    <i class="fas fa-arrow-left"></i> Back to ${escapeHtml(account.org)}
+                </a>
+
+                <div class="entity-header">
+                    <div class="entity-title">
+                        ${escapeHtml(account.alias)}
+                        <span class="entity-badge account">Account</span>
+                    </div>
+                    <div class="entity-meta">
+                        Account ID: ${escapeHtml(account.number)} •
+                        Org: <a href="#org/${encodeRouteValue(account.org)}">${escapeHtml(account.org)}</a>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">${groupsMap.size} group${groupsMap.size !== 1 ? 's' : ''} have access</div>
+                        <div class="card-actions">
+                            <button class="export-btn" onclick="exportTableToCSV('accountGroupsTable', 'account-${encodeRouteValue(accountNumber)}-groups.csv')">
+                                <i class="fas fa-download"></i> Export CSV
+                            </button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input type="text" class="filter-input" placeholder="Filter by group or role..." onkeyup="filterAccountGroups(this.value)">
+                    </div>
+                    <table class="data-table" id="accountGroupsTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('accountGroupsTable', 0)">Group</th>
+                                <th onclick="sortTableByColumn('accountGroupsTable', 1)">Roles</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${Array.from(groupsMap.entries()).map(([group, roles]) => `
+                                <tr>
+                                    <td><a href="#group/${encodeRouteValue(group)}">${escapeHtml(group)}</a></td>
+                                    <td>${roles.map(r => `<span class="badge warning">${escapeHtml(r)}</span>`).join(' ')}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+
+                ${usersMap.size > 0 ? `
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">${usersMap.size} direct user assignment${usersMap.size !== 1 ? 's' : ''}</div>
+                    </div>
+                    <table class="data-table" id="accountUsersTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('accountUsersTable', 0)">User</th>
+                                <th onclick="sortTableByColumn('accountUsersTable', 1)">Roles</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${Array.from(usersMap.entries()).map(([user, roles]) => `
+                                <tr>
+                                    <td><a href="#user/${encodeRouteValue(user)}">${escapeHtml(user)}</a></td>
+                                    <td>${roles.map(r => `<span class="badge danger">${escapeHtml(r)}</span>`).join(' ')}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+                ` : ''}
+            `;
+        }
+
+        function renderOrg(orgName) {
+            const org = permissionsData.orgs.get(orgName);
+            if (!org) {
+                return `
+                    <div class="empty-state">
+                        <i class="fas fa-sitemap"></i>
+                        <h3>Organization not found</h3>
+                        <p>${escapeHtml(orgName)}</p>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="breadcrumbs">
+                    <a href="#home">Home</a>
+                    <span class="separator">/</span>
+                    <span>${escapeHtml(orgName)}</span>
+                </div>
+
+                <a href="#home" class="back-btn">
+                    <i class="fas fa-arrow-left"></i> Back
+                </a>
+
+                <div class="entity-header">
+                    <div class="entity-title">
+                        ${escapeHtml(orgName)}
+                        <span class="entity-badge org">Organization</span>
+                    </div>
+                    <div class="entity-meta">
+                        ${org.accounts.length} accounts • Generated ${new Date(org.generatedAt).toLocaleString()}
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">${org.accounts.length} account${org.accounts.length !== 1 ? 's' : ''}</div>
+                        <div class="card-actions">
+                            <button class="export-btn" onclick="exportTableToCSV('orgAccountsTable', 'org-${encodeRouteValue(orgName)}-accounts.csv')">
+                                <i class="fas fa-download"></i> Export CSV
+                            </button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input type="text" class="filter-input" placeholder="Filter by account name or number..." onkeyup="filterOrgAccounts(this.value)">
+                    </div>
+                    <table class="data-table" id="orgAccountsTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('orgAccountsTable', 0)">Account</th>
+                                <th onclick="sortTableByColumn('orgAccountsTable', 1)">Account Number</th>
+                                <th onclick="sortTableByColumn('orgAccountsTable', 2)">Permission Sets</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${org.accounts.map(acc => `
+                                <tr>
+                                    <td><a href="#account/${encodeRouteValue(acc.number)}">${escapeHtml(acc.alias)}</a></td>
+                                    <td>${escapeHtml(acc.number)}</td>
+                                    <td><span class="count-badge">${acc.permissionSets.length}</span></td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        function renderAccountsList() {
+            const accounts = permissionsData.accounts;
+            return `
+                <div class="breadcrumbs">
+                    <a href="#home">Home</a>
+                    <span class="separator">/</span>
+                    <span>All Accounts</span>
+                </div>
+
+                <a href="#home" class="back-btn">
+                    <i class="fas fa-arrow-left"></i> Back
+                </a>
+
+                <div class="entity-header">
+                    <div class="entity-title">
+                        All Accounts
+                        <span class="entity-badge account">Accounts</span>
+                    </div>
+                    <div class="entity-meta">${accounts.length} total accounts</div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">${accounts.length} AWS Accounts</div>
+                        <div class="card-actions">
+                            <button class="export-btn" onclick="exportTableToCSV('accountsListTable', 'all-accounts.csv')">
+                                <i class="fas fa-download"></i> Export CSV
+                            </button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input type="text" class="filter-input" placeholder="Filter by name, number, or org..." onkeyup="filterAccountsListTable(this.value)">
+                    </div>
+                    <table class="data-table" id="accountsListTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('accountsListTable', 0)">Account</th>
+                                <th onclick="sortTableByColumn('accountsListTable', 1)">Account Number</th>
+                                <th onclick="sortTableByColumn('accountsListTable', 2)">Organization</th>
+                                <th onclick="sortTableByColumn('accountsListTable', 3)">Permission Sets</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${accounts.map(acc => `
+                                <tr>
+                                    <td><a href="#account/${encodeRouteValue(acc.number)}">${escapeHtml(acc.alias)}</a></td>
+                                    <td>${escapeHtml(acc.number)}</td>
+                                    <td><a href="#org/${encodeRouteValue(acc.org)}">${escapeHtml(acc.org)}</a></td>
+                                    <td><span class="count-badge">${acc.permissionSets.length}</span></td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        function renderGroupsList() {
+            const groups = Array.from(permissionsData.groups.values());
+            return `
+                <div class="breadcrumbs">
+                    <a href="#home">Home</a>
+                    <span class="separator">/</span>
+                    <span>All Groups</span>
+                </div>
+
+                <a href="#home" class="back-btn">
+                    <i class="fas fa-arrow-left"></i> Back
+                </a>
+
+                <div class="entity-header">
+                    <div class="entity-title">
+                        All Groups
+                        <span class="entity-badge group">Groups</span>
+                    </div>
+                    <div class="entity-meta">${groups.length} total groups</div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">${groups.length} Permission Groups</div>
+                        <div class="card-actions">
+                            <button class="export-btn" onclick="exportTableToCSV('groupsListTable', 'all-groups.csv')">
+                                <i class="fas fa-download"></i> Export CSV
+                            </button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input type="text" class="filter-input" placeholder="Filter by group name..." onkeyup="filterGroupsListTable(this.value)">
+                    </div>
+                    <table class="data-table" id="groupsListTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('groupsListTable', 0)">Group Name</th>
+                                <th onclick="sortTableByColumn('groupsListTable', 1)">Accounts with Access</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${groups.map(group => `
+                                <tr>
+                                    <td><a href="#group/${encodeRouteValue(group.name)}">${escapeHtml(group.name)}</a></td>
+                                    <td><span class="count-badge">${new Set(group.accounts.map(a => a.number)).size}</span></td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        function renderDirectAssignmentsList() {
+            const users = Array.from(permissionsData.users.values());
+            return `
+                <div class="breadcrumbs">
+                    <a href="#home">Home</a>
+                    <span class="separator">/</span>
+                    <span>Direct Assignments</span>
+                </div>
+
+                <a href="#home" class="back-btn">
+                    <i class="fas fa-arrow-left"></i> Back
+                </a>
+
+                <div class="entity-header">
+                    <div class="entity-title">
+                        Direct User Assignments
+                        <span class="entity-badge danger">Direct Access</span>
+                    </div>
+                    <div class="entity-meta">${users.length} users with direct account assignments</div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">${users.length} Users with Direct Assignments</div>
+                        <div class="card-actions">
+                            <button class="export-btn" onclick="exportTableToCSV('directAssignmentsTable', 'direct-assignments.csv')">
+                                <i class="fas fa-download"></i> Export CSV
+                            </button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input type="text" class="filter-input" placeholder="Filter by user name..." onkeyup="filterDirectAssignmentsTable(this.value)">
+                    </div>
+                    <table class="data-table" id="directAssignmentsTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('directAssignmentsTable', 0)">User Name</th>
+                                <th onclick="sortTableByColumn('directAssignmentsTable', 1)">Direct Account Assignments</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${users.map(user => `
+                                <tr>
+                                    <td><a href="#user/${encodeRouteValue(user.name)}">${escapeHtml(user.name)}</a></td>
+                                    <td><span class="count-badge">${user.accounts.length}</span></td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        function renderOrgsList2() {
+            const orgs = Array.from(permissionsData.orgs.values());
+            return `
+                <div class="breadcrumbs">
+                    <a href="#home">Home</a>
+                    <span class="separator">/</span>
+                    <span>All Organizations</span>
+                </div>
+
+                <a href="#home" class="back-btn">
+                    <i class="fas fa-arrow-left"></i> Back
+                </a>
+
+                <div class="entity-header">
+                    <div class="entity-title">
+                        All Organizations
+                        <span class="entity-badge org">Organizations</span>
+                    </div>
+                    <div class="entity-meta">${orgs.length} total organizations</div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">${orgs.length} AWS Organizations</div>
+                        <div class="card-actions">
+                            <button class="export-btn" onclick="exportTableToCSV('orgsListTable', 'all-orgs.csv')">
+                                <i class="fas fa-download"></i> Export CSV
+                            </button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input type="text" class="filter-input" placeholder="Filter by org name..." onkeyup="filterOrgsListTable(this.value)">
+                    </div>
+                    <table class="data-table" id="orgsListTable">
+                        <thead>
+                            <tr>
+                                <th onclick="sortTableByColumn('orgsListTable', 0)">Organization</th>
+                                <th onclick="sortTableByColumn('orgsListTable', 1)">Accounts</th>
+                                <th onclick="sortTableByColumn('orgsListTable', 2)">Generated At</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${orgs.map(org => `
+                                <tr>
+                                    <td><a href="#org/${encodeRouteValue(org.name)}">${escapeHtml(org.name)}</a></td>
+                                    <td><span class="count-badge">${org.accounts.length}</span></td>
+                                    <td>${new Date(org.generatedAt).toLocaleString()}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        // Search functionality
+        function handleSearch() {
+            const query = document.getElementById('universalSearch').value.trim();
+            const resultsDiv = document.getElementById('searchResults');
+            const clearBtn = document.getElementById('searchClear');
+
+            if (query.length === 0) {
+                resultsDiv.classList.remove('active');
+                clearBtn.style.display = 'none';
+                return;
+            }
+
+            clearBtn.style.display = 'block';
+
+            const results = performSearch(query);
+            renderSearchResults(results);
+            resultsDiv.classList.add('active');
+        }
+
+        function performSearch(query) {
+            const q = query.toLowerCase();
+            const results = {
+                accounts: [],
+                groups: [],
+                users: [],
+                orgs: []
+            };
+
+            // Search accounts
+            permissionsData.accounts.forEach(acc => {
+                if (acc.alias.toLowerCase().includes(q) || acc.number.includes(q)) {
+                    results.accounts.push(acc);
+                }
+            });
+
+            // Search groups
+            permissionsData.groups.forEach((group, name) => {
+                if (name.toLowerCase().includes(q)) {
+                    results.groups.push(group);
+                }
+            });
+
+            // Search users
+            permissionsData.users.forEach((user, name) => {
+                if (name.toLowerCase().includes(q)) {
+                    results.users.push(user);
+                }
+            });
+
+            // Search orgs
+            permissionsData.orgs.forEach((org, name) => {
+                if (name.toLowerCase().includes(q)) {
+                    results.orgs.push(org);
+                }
+            });
+
+            return results;
+        }
+
+        function renderSearchResultsInto(results, resultsDiv) {
+            let html = '';
+
+            if (results.accounts.length === 0 && results.groups.length === 0 &&
+                results.users.length === 0 && results.orgs.length === 0) {
+                html = '<div style="padding: 2rem; text-align: center; color: var(--text-light);"><p>No results found</p></div>';
+            } else {
+                if (results.accounts.length > 0) {
+                    html += '<div class="search-result-group">';
+                    html += '<div class="search-result-header accounts">Accounts</div>';
+                    results.accounts.slice(0, 5).forEach(acc => {
+                        html += `<div class="search-result-item" onclick="navigateTo('account/${encodeRouteValue(acc.number)}')">
+                            ${escapeHtml(acc.alias)} (${escapeHtml(acc.number)})
+                        </div>`;
+                    });
+                    html += '</div>';
+                }
+
+                if (results.groups.length > 0) {
+                    html += '<div class="search-result-group">';
+                    html += '<div class="search-result-header groups">Groups</div>';
+                    results.groups.slice(0, 5).forEach(group => {
+                        html += `<div class="search-result-item" onclick="navigateTo('group/${encodeRouteValue(group.name)}')">
+                            ${escapeHtml(group.name)}
+                        </div>`;
+                    });
+                    html += '</div>';
+                }
+
+                if (results.users.length > 0) {
+                    html += '<div class="search-result-group">';
+                    html += '<div class="search-result-header users">Direct Assignments</div>';
+                    results.users.slice(0, 5).forEach(user => {
+                        html += `<div class="search-result-item" onclick="navigateTo('user/${encodeRouteValue(user.name)}')">
+                            ${escapeHtml(user.name)}
+                        </div>`;
+                    });
+                    html += '</div>';
+                }
+
+                if (results.orgs.length > 0) {
+                    html += '<div class="search-result-group">';
+                    html += '<div class="search-result-header orgs">Organizations</div>';
+                    results.orgs.slice(0, 5).forEach(org => {
+                        html += `<div class="search-result-item" onclick="navigateTo('org/${encodeRouteValue(org.name)}')">
+                            ${escapeHtml(org.name)}
+                        </div>`;
+                    });
+                    html += '</div>';
+                }
+            }
+
+            resultsDiv.innerHTML = html;
+        }
+
+        function renderSearchResults(results) {
+            const resultsDiv = document.getElementById('searchResults');
+            renderSearchResultsInto(results, resultsDiv);
+        }
+
+        function clearSearch() {
+            document.getElementById('universalSearch').value = '';
+            document.getElementById('searchClear').style.display = 'none';
+            document.getElementById('searchResults').classList.remove('active');
+        }
+
+        // Table sorting functionality
+        function sortTableByColumn(tableId, columnIndex) {
+            const table = document.getElementById(tableId);
+            if (!table) return;
+
+            const tbody = table.querySelector('tbody');
+            const rows = Array.from(tbody.querySelectorAll('tr'));
+            const headers = table.querySelectorAll('th');
+            const currentHeader = headers[columnIndex];
+
+            // Determine sort direction
+            let direction = 'asc';
+            if (currentHeader.classList.contains('sort-asc')) {
+                direction = 'desc';
+            }
+
+            // Remove sort classes from all headers
+            headers.forEach(h => h.classList.remove('sort-asc', 'sort-desc'));
+
+            // Add sort class to current header
+            currentHeader.classList.add(direction === 'asc' ? 'sort-asc' : 'sort-desc');
+
+            // Sort rows
+            rows.sort((a, b) => {
+                const aCell = a.cells[columnIndex];
+                const bCell = b.cells[columnIndex];
+
+                if (!aCell || !bCell) return 0;
+
+                let aText = aCell.textContent.trim();
+                let bText = bCell.textContent.trim();
+
+                // Try to parse as numbers
+                const aNum = parseFloat(aText.replace(/[^0-9.-]/g, ''));
+                const bNum = parseFloat(bText.replace(/[^0-9.-]/g, ''));
+
+                if (!isNaN(aNum) && !isNaN(bNum)) {
+                    return direction === 'asc' ? aNum - bNum : bNum - aNum;
+                }
+
+                // String comparison
+                const comparison = aText.toLowerCase().localeCompare(bText.toLowerCase());
+                return direction === 'asc' ? comparison : -comparison;
+            });
+
+            // Re-append rows in sorted order
+            rows.forEach(row => tbody.appendChild(row));
+        }
+
+        // Filter functions
+        function filterUserAccounts(query) {
+            filterTable('userAccountsTable', query);
+        }
+
+        function filterGroupAccounts(query) {
+            filterTable('groupAccountsTable', query);
+        }
+
+        function filterAccountGroups(query) {
+            filterTable('accountGroupsTable', query);
+        }
+
+        function filterOrgAccounts(query) {
+            filterTable('orgAccountsTable', query);
+        }
+
+        function filterTable(tableId, query) {
+            const table = document.getElementById(tableId);
+            if (!table) return;
+
+            const rows = table.querySelectorAll('tbody tr');
+            const q = query.toLowerCase();
+
+            rows.forEach(row => {
+                const text = row.textContent.toLowerCase();
+                row.style.display = text.includes(q) ? '' : 'none';
+            });
+        }
+
+        // Helper functions for home view
+        function showAllAccounts() {
+            navigateTo('accounts-list');
+        }
+
+        function showAllGroups() {
+            navigateTo('groups-list');
+        }
+
+        function showAllUsers() {
+            navigateTo('direct-assignments');
+        }
+
+        function showAllOrgs() {
+            navigateTo('orgs-list');
+        }
+
+        // Filter functions for list views
+        function filterAccountsListTable(query) {
+            filterTable('accountsListTable', query);
+        }
+
+        function filterGroupsListTable(query) {
+            filterTable('groupsListTable', query);
+        }
+
+        function filterDirectAssignmentsTable(query) {
+            filterTable('directAssignmentsTable', query);
+        }
+
+        function filterOrgsListTable(query) {
+            filterTable('orgsListTable', query);
+        }
+
+        // CSV Export functionality
+        function exportTableToCSV(tableId, filename) {
+            const table = document.getElementById(tableId);
+            if (!table) return;
+
+            const rows = table.querySelectorAll('tr');
+            const csv = [];
+
+            rows.forEach(row => {
+                const cols = row.querySelectorAll('td, th');
+                const rowData = [];
+                cols.forEach(col => {
+                    // Get text content, strip extra whitespace
+                    let text = col.textContent.trim().replace(/\s+/g, ' ');
+                    // Escape quotes and wrap in quotes if contains comma
+                    if (text.includes(',') || text.includes('"') || text.includes('\n')) {
+                        text = '"' + text.replace(/"/g, '""') + '"';
+                    }
+                    rowData.push(text);
+                });
+                csv.push(rowData.join(','));
+            });
+
+            const csvContent = csv.join('\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement('a');
+            const url = URL.createObjectURL(blob);
+
+            link.setAttribute('href', url);
+            link.setAttribute('download', filename);
+            link.style.visibility = 'hidden';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        function attachDynamicListeners() {
+            // Set up home page search if on home view
+            if (currentView === 'home') {
+                const homeSearchInput = document.getElementById('homeSearch');
+                const homeSearchClear = document.getElementById('homeSearchClear');
+                const homeSearchResults = document.getElementById('homeSearchResults');
+
+                if (homeSearchInput) {
+                    homeSearchInput.addEventListener('input', function() {
+                        const query = this.value.trim();
+                        homeSearchClear.style.display = query ? 'block' : 'none';
+
+                        if (query.length === 0) {
+                            homeSearchResults.classList.remove('active');
+                            return;
+                        }
+
+                        const results = performSearch(query);
+                        renderSearchResultsInto(results, homeSearchResults);
+                        homeSearchResults.classList.add('active');
+                    });
+
+                    homeSearchClear.addEventListener('click', function() {
+                        homeSearchInput.value = '';
+                        homeSearchClear.style.display = 'none';
+                        homeSearchResults.classList.remove('active');
+                    });
+
+                    // Close results when clicking outside
+                    document.addEventListener('click', function(e) {
+                        if (!e.target.closest('.home-search-container')) {
+                            homeSearchResults.classList.remove('active');
+                        }
+                    });
+
+                    // Focus on home search
+                    homeSearchInput.focus();
+                }
+            }
+        }
+    </script>
+</body>
+</html>
