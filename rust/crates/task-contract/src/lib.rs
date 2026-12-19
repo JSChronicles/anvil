@@ -166,6 +166,8 @@ pub fn write_message(message: &impl Serialize, writer: &mut impl Write) -> Proto
 
 /// Built-in AWS tasks that run once for the configured target.
 pub const AWS_CONFIGURED_TASKS: &[&str] = &[
+    "get_aws_sso_inline_policies",
+    "get_organization_structure",
     "inactive_account_context",
     "inactive_account_cost_signal",
     "inactive_account_cloudtrail_signal",

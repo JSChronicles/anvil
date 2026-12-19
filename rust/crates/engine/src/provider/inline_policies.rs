@@ -1,10 +1,7 @@
 //! Account-wide IAM inline policies. Keep at most five entity scans in flight.
-use super::{Invocation, RegionalSession, RunResult, TaskResult};
+use super::{Invocation, RegionalSession, RunResult, TaskResult, service_error};
 use anvil_task_contract::TaskStatus;
-use aws_sdk_iam::{
-    Client,
-    error::{ProvideErrorMetadata, SdkError},
-};
+use aws_sdk_iam::Client;
 use futures_util::{StreamExt, stream};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value, json};
@@ -53,24 +50,13 @@ fn requested_types(call: &Invocation) -> RunResult<Vec<Kind>> {
     Ok(kinds)
 }
 
-fn failure<E: ProvideErrorMetadata>(operation: &str, error: SdkError<E>) -> String {
-    if let Some(service) = error.as_service_error() {
-        return format!(
-            "An error occurred ({}) when calling the {operation} operation: {}",
-            service.code().unwrap_or("Unknown"),
-            service.message().unwrap_or("Unknown")
-        );
-    }
-    format!("IAM {operation}: {error}")
-}
-
 async fn names(client: &Client, kind: Kind) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     macro_rules! list {
         ($list:ident, $operation:literal, $items:ident, $name:ident) => {{
             let mut pages = client.$list().into_paginator().send();
             while let Some(page) = pages.next().await {
-                let page = page.map_err(|error| failure($operation, error))?;
+                let page = page.map_err(|error| service_error($operation, error))?;
                 names.extend(page.$items().iter().map(|entry| entry.$name().to_owned()));
             }
         }};
@@ -89,7 +75,7 @@ async fn policy_names(client: &Client, kind: Kind, name: &str) -> Result<Vec<Str
         ($list:ident, $operation:literal, $field:ident) => {{
             let mut pages = client.$list().$field(name).into_paginator().send();
             while let Some(page) = pages.next().await {
-                let page = page.map_err(|error| failure($operation, error))?;
+                let page = page.map_err(|error| service_error($operation, error))?;
                 names.extend_from_slice(page.policy_names());
             }
         }};
@@ -111,7 +97,7 @@ async fn document(client: &Client, kind: Kind, name: &str, policy: &str) -> Resu
                 .policy_name(policy)
                 .send()
                 .await
-                .map_err(|error| failure($operation, error))?
+                .map_err(|error| service_error($operation, error))?
                 .policy_document
         };
     }

@@ -1674,6 +1674,7 @@ def test_anvil_cli_preserves_organization_task_and_regional_dependency(
         (result_dir / "targets/rust-aws-mixed.json").read_text(encoding="utf-8")
     )
     assert [task["task_id"] for task in document["tasks"]] == ["org", "after-regions"]
+    assert all(task["task_engine"] == "rust" for task in document["tasks"])
     assert all(
         task["result"]["organization_id"] == "o-fixture" for task in document["tasks"]
     )

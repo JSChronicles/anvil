@@ -1,5 +1,7 @@
 mod inline_policies;
+mod organization;
 mod reporting;
+mod sso_policies;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -9,7 +11,7 @@ use aws_config::{
     BehaviorVersion, Region, SdkConfig, identity::IdentityCache, sts::AssumeRoleProvider,
 };
 use aws_credential_types::provider::SharedCredentialsProvider;
-use aws_sdk_sts::error::{DisplayErrorContext, ProvideErrorMetadata};
+use aws_sdk_sts::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::OnceCell as AsyncOnceCell;
@@ -561,6 +563,17 @@ fn active(account: &aws_sdk_organizations::types::Account) -> bool {
         .is_some_and(|status| status.as_str() == "ACTIVE")
 }
 
+fn service_error<E: ProvideErrorMetadata>(operation: &str, error: SdkError<E>) -> String {
+    if let Some(service) = error.as_service_error() {
+        return format!(
+            "An error occurred ({}) when calling the {operation} operation: {}",
+            service.code().unwrap_or("Unknown"),
+            service.message().unwrap_or("Unknown")
+        );
+    }
+    format!("IAM {operation}: {error}")
+}
+
 pub async fn run_native_task(
     invocation: &Invocation,
     session: &RegionalSession,
@@ -579,6 +592,8 @@ pub async fn run_native_task(
         )),
         "count_vpc" => count_vpc(invocation, session).await,
         "get_aws_inline_policies" => inline_policies::run(invocation, session).await,
+        "get_aws_sso_inline_policies" => sso_policies::run(invocation, session).await,
+        "get_organization_structure" => organization::run(invocation, session).await,
         _ => reporting::run(invocation, session).await,
     }
 }

@@ -25,7 +25,7 @@ any native provider. Folder components use the existing directory layout.
 
 | Provider | Native modes | Built-in tasks |
 | --- | --- | --- |
-| AWS | `organization`, `accounts` | `count_vpc`, `get_aws_inline_policies`, `list_non_org_cloudtrail`, five inactive-account tasks below |
+| AWS | `organization`, `accounts` | `count_vpc`, `get_aws_inline_policies`, `get_aws_sso_inline_policies`, `get_organization_structure`, `list_non_org_cloudtrail`, five inactive-account tasks below |
 | Cloudflare | `accounts`, `zones` | `list_zone`, `list_account_member`, `list_dns_record`, `remove_account_member` |
 | GitHub via Octocrab | `organizations`, `repositories` | `list_member`, `list_team`, `list_team_member`, `audit_branch_protection`, `audit_repo_security_settings`, `audit_rulesets`, `list_code_scanning_alert`, `list_dependabot_alert`, `list_secret_scanning_alert` |
 | GCP | `projects` | `get_project_info` |
@@ -71,6 +71,19 @@ when multiple regions are selected. Set `metadata.types` to a nonempty subset
 of `[user, role, group]` or omit it to collect all three. This task reads
 policy documents even in dry-run mode. Treat the result files as sensitive.
 Partial collection errors fail the task and preserve the policies collected.
+
+Two additional inventories run once per configured target. Their results
+appear in the target's top-level `tasks` array. In `accounts` mode select a
+single explicit account.
+
+- `get_aws_sso_inline_policies` reads IAM Identity Center permission-set
+  policies. Set `metadata.identity_center_region` to override the first
+  resolved region. Treat the collected documents as sensitive. Failed reads
+  preserve the other policies and return collection errors.
+- `get_organization_structure` reads the management account's organizational
+  units, member accounts, attached service control policies and enabled
+  Control Tower controls. A non-management account returns `{"skipped": true}`.
+  Unregistered OUs have an empty list of enabled controls.
 
 The [inactive-account example](../examples/34-aws-inactive-account-report.yaml)
 runs with the standalone distribution. Set the AWS profile, Athena database,

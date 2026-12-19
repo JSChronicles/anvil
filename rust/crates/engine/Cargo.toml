@@ -26,11 +26,13 @@ aws-sdk-resourcegroupstagging = "1"
 aws-credential-types = "1"
 aws-sdk-account = "1"
 aws-sdk-iam = "1"
+aws-sdk-ssoadmin = "1"
+aws-sdk-controltower = "1"
 percent-encoding = "2"
 aws-sdk-ec2 = "1"
 aws-sdk-organizations = "1"
 aws-sdk-sts = "1"
-chrono = { version = "0.4", default-features = false, features = ["now"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 octocrab = { version = "0.55.6", default-features = false, features = ["default-client", "rustls", "rustls-aws-lc-rs", "rustls-webpki-tokio", "timeout"] }
 globset = "0.4"

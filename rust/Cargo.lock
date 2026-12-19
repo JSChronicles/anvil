@@ -101,6 +101,7 @@ dependencies = [
  "aws-sdk-account",
  "aws-sdk-athena",
  "aws-sdk-cloudtrail",
+ "aws-sdk-controltower",
  "aws-sdk-costexplorer",
  "aws-sdk-ec2",
  "aws-sdk-ecs",
@@ -111,6 +112,7 @@ dependencies = [
  "aws-sdk-organizations",
  "aws-sdk-rds",
  "aws-sdk-resourcegroupstagging",
+ "aws-sdk-ssoadmin",
  "aws-sdk-sts",
  "azure_core",
  "azure_identity",
@@ -347,6 +349,29 @@ name = "aws-sdk-cloudtrail"
 version = "1.136.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6f631242ffcd15337ca80c88dae277aef5f5ddaaaae17e6d8dd857d81a24169"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-controltower"
+version = "1.134.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "714072baf2536d287b097f24c7f714a272833f9eafb52d588e26a615b24706d4"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -618,6 +643,29 @@ name = "aws-sdk-sso"
 version = "1.125.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac641cbd2145bcc3ffc796ee68e6c695da576842171be932f514564fc213b6b8"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-ssoadmin"
+version = "1.132.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5e23fe030d6f3438f19a815b481b6234d27d1bbee4844023f9fac47f9d62aa3"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
