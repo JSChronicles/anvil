@@ -36,7 +36,9 @@ COLUMNS = [
     {"key": "inactive_days", "label": "Days inactive", "kind": "num"},
     {"key": "console", "label": "Console"},
     {"key": "last_sign_in", "label": "Last sign-in"},
+    {"key": "password_inactive_days", "label": "Password inactive days", "kind": "num"},
     {"key": "active_keys", "label": "Active keys", "kind": "num"},
+    {"key": "unused_active_keys", "label": "Unused active keys", "kind": "num"},
     {"key": "oldest_active_days", "label": "Oldest active key (days)", "kind": "num"},
     {"key": "keys", "label": "Access keys"},
     {"key": "tags", "label": "Tags"},
@@ -50,8 +52,9 @@ def run(
 
     One row per IAM user across every organization and account in the run, with
     filters for inactive users, users without console passwords or active
-    access keys, console access, and access-key age. The activity label uses
-    the inactivity threshold set on the inventory task.
+    access keys, console access, access-key age, and unused credentials.
+    The user and credential inactivity findings use the threshold set on
+    the inventory task.
 
     Metadata:
         title: Optional report title. Defaults to ``IAM Users Audit``.
@@ -111,6 +114,20 @@ def run(
             "filter": "f_active",
         },
         {
+            "label": "Unused active keys",
+            "agg": "sum",
+            "key": "unused_active_keys",
+            "tone": "warn",
+            "filter": "f_unused_active_key",
+        },
+        {
+            "label": "Unused console passwords",
+            "agg": "true",
+            "key": "f_unused_console_password",
+            "tone": "warn",
+            "filter": "f_unused_console_password",
+        },
+        {
             "label": f"Active keys ≥ {old_days} days",
             "agg": "true",
             "key": "f_old",
@@ -120,7 +137,10 @@ def run(
     ]
     page = render_report(
         title=title,
-        subtitle=f"IAM user activity, console passwords and access keys. Active keys are flagged at {old_days} days.",
+        subtitle=(
+            "Unused credentials use the inventory inactivity threshold. "
+            f"The key age finding flags active keys at {old_days} days old."
+        ),
         generated_at=generated_at,
         cards=cards,
         columns=COLUMNS,
@@ -133,6 +153,8 @@ def run(
             },
             {"key": "f_console", "label": "Console access"},
             {"key": "f_active", "label": "Has active key"},
+            {"key": "f_unused_active_key", "label": "Unused active keys"},
+            {"key": "f_unused_console_password", "label": "Unused console passwords"},
             {"key": "f_old", "label": f"Active key ≥ {old_days} days"},
         ],
         facets=[{"key": "org", "label": "Organization"}],
@@ -169,9 +191,25 @@ def build_rows(results: list[dict[str, Any]], *, old_days: int) -> list[dict[str
     """Return one row per IAM user, with filter flags for the report."""
     rows: list[dict[str, Any]] = []
     for result in results:
-        for user in dicts(result["result"].get("users")):
+        payload = result["result"]
+        inactive_days = payload.get("inactive_days")
+        for user in dicts(payload.get("users")):
             keys = dicts(user.get("access_keys"))
             active = [key for key in keys if key.get("status") == "Active"]
+            unused_key_ids = [
+                key["access_key_id"]
+                for key in active
+                if isinstance(inactive_days, int)
+                and isinstance(key.get("inactive_days"), int)
+                and key["inactive_days"] >= inactive_days
+            ]
+            password_inactive_days = user.get("password_inactive_days")
+            unused_password = (
+                user.get("console_access") is True
+                and isinstance(inactive_days, int)
+                and isinstance(password_inactive_days, int)
+                and password_inactive_days >= inactive_days
+            )
             ages = [int(key.get("age_days") or 0) for key in active]
             oldest = max(ages) if ages else ""
             is_old = bool(ages) and max(ages) >= old_days
@@ -197,9 +235,26 @@ def build_rows(results: list[dict[str, Any]], *, old_days: int) -> list[dict[str
                     "inactive_days": user.get("inactive_days", ""),
                     "console": "Yes" if user.get("console_access") else "No",
                     "last_sign_in": text(user.get("password_last_used"))[:10],
+                    "password_inactive_days": password_inactive_days,
                     "active_keys": len(active),
+                    "unused_active_keys": len(unused_key_ids)
+                    if unused_key_ids
+                    or (
+                        isinstance(inactive_days, int)
+                        and all(
+                            isinstance(key.get("inactive_days"), int) for key in active
+                        )
+                    )
+                    else None,
+                    "unused_active_key_ids": unused_key_ids,
                     "oldest_active_days": oldest,
-                    "keys": "; ".join(_key_text(key) for key in keys) or "None",
+                    "keys": "; ".join(
+                        _key_text(
+                            key, unused=key.get("access_key_id") in unused_key_ids
+                        )
+                        for key in keys
+                    )
+                    or "None",
                     "tags": ", ".join(
                         f"{text(tag.get('key'))}={text(tag.get('value'))}"
                         for tag in dicts(user.get("tags"))
@@ -207,22 +262,28 @@ def build_rows(results: list[dict[str, Any]], *, old_days: int) -> list[dict[str
                     or "No tags",
                     "f_console": bool(user.get("console_access")),
                     "f_active": bool(active),
+                    "f_unused_active_key": bool(unused_key_ids),
+                    "f_unused_console_password": unused_password,
                     "f_old": is_old,
                     "f_inactive": inactive is True,
                     "f_no_console_or_active_keys": no_console_or_active_keys,
-                    "flagged": is_old or inactive is True,
+                    "flagged": is_old
+                    or inactive is True
+                    or bool(unused_key_ids)
+                    or unused_password,
                 }
             )
     rows.sort(key=lambda row: (row["org"], row["account"].lower(), row["user"].lower()))
     return rows
 
 
-def _key_text(key: dict[str, Any]) -> str:
+def _key_text(key: dict[str, Any], *, unused: bool) -> str:
     """Return a one-line description of an access key for the table."""
     used = text(key.get("last_used"))[:10] or "never used"
+    finding = f", unused for {key['inactive_days']}d" if unused else ""
     return (
         f"{text(key.get('access_key_id'))} {text(key.get('status')).lower()}, "
-        f"{key.get('age_days')}d old, last used {used}"
+        f"{key.get('age_days')}d old, last used {used}{finding}"
     )
 
 
@@ -233,6 +294,10 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, int]:
         "accounts": len({(row["org"], row["account_id"]) for row in rows}),
         "console": sum(row["f_console"] for row in rows),
         "active_keys": sum(int(row["active_keys"]) for row in rows),
+        "unused_active_keys": sum(row["unused_active_keys"] or 0 for row in rows),
+        "unused_console_passwords": sum(
+            row["f_unused_console_password"] for row in rows
+        ),
         "old_active_keys": sum(row["f_old"] for row in rows),
         "inactive_users": sum(row["f_inactive"] for row in rows),
         "users_without_console_or_active_keys": sum(

@@ -20,6 +20,23 @@ targets:
     post_run:
       - processor: iam_users_report
 
+  - name: inactive-iam-role-inventory
+    provider:
+      name: aws
+      mode: organization
+      options:
+        profile: security-audit
+        role_name: OrganizationAccountAccessRole
+    regions:
+      - us-east-1
+    dry_run: true
+    tasks:
+      - name: list_iam_role
+        metadata:
+          inactive_days: 60
+    post_run:
+      - processor: iam_roles_report
+
   - name: old-access-key-cleanup
     provider:
       name: aws

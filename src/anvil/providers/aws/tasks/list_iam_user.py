@@ -37,29 +37,31 @@ def _access_keys(
         for key in page.get("AccessKeyMetadata", []):
             used = iam.get_access_key_last_used(AccessKeyId=key["AccessKeyId"])
             last_used = (used.get("AccessKeyLastUsed") or {}).get("LastUsedDate")
+            created = key["CreateDate"]
             if last_used is not None and (latest_use is None or last_used > latest_use):
                 latest_use = last_used
             keys.append(
                 {
                     "access_key_id": key["AccessKeyId"],
                     "status": key["Status"],
-                    "created": key["CreateDate"].isoformat(),
+                    "created": created.isoformat(),
                     "last_used": last_used.isoformat() if last_used else None,
-                    "age_days": (now - key["CreateDate"]).days,
+                    "age_days": (now - created).days,
+                    "inactive_days": (now - (last_used or created)).days,
                 }
             )
     return keys, latest_use
 
 
-def _has_console_access(iam: BaseClient, user_name: str) -> bool:
-    """Return whether the user has a console password (a login profile).
+def _login_profile(iam: BaseClient, user_name: str) -> dict[str, object] | None:
+    """Return the user's IAM login profile, if present.
 
     Args:
         iam: IAM client for the account.
         user_name: IAM user name.
 
     Returns:
-        ``True`` when a login profile exists, ``False`` on ``NoSuchEntity``.
+        The login profile on success or ``None`` on ``NoSuchEntity``.
 
     Raises:
         ClientError: For any IAM error other than ``NoSuchEntity``.
@@ -67,12 +69,11 @@ def _has_console_access(iam: BaseClient, user_name: str) -> bool:
     from botocore.exceptions import ClientError
 
     try:
-        iam.get_login_profile(UserName=user_name)
+        return iam.get_login_profile(UserName=user_name)["LoginProfile"]
     except ClientError as error:
         if error.response["Error"]["Code"] == "NoSuchEntity":
-            return False
+            return None
         raise
-    return True
 
 
 def _users(
@@ -100,7 +101,22 @@ def _users(
                 tags.extend(tag_page.get("Tags", []))
             created = user["CreateDate"]
             last_login = user.get("PasswordLastUsed")
-            console_access = _has_console_access(iam, name)
+            login_profile = _login_profile(iam, name)
+            console_access = login_profile is not None
+            password_inactive_days = None
+            if login_profile is not None:
+                password_created = login_profile.get("CreateDate")
+                # AWS can retain the last sign-in from a previous login profile.
+                password_activity = max(
+                    (
+                        date
+                        for date in (last_login, password_created)
+                        if isinstance(date, datetime)
+                    ),
+                    default=None,
+                )
+                if password_activity is not None:
+                    password_inactive_days = (now - password_activity).days
             keys, latest_key_use = _access_keys(iam, name, now)
             last_used = max(
                 (date for date in (last_login, latest_key_use) if date is not None),
@@ -120,6 +136,7 @@ def _users(
                     "password_last_used": last_login.isoformat()
                     if last_login
                     else None,
+                    "password_inactive_days": password_inactive_days,
                     "access_keys": keys,
                     "last_used_at": last_used.isoformat() if last_used else None,
                     "inactive_days": days_since_activity,
@@ -155,6 +172,9 @@ def run(
     its status, creation date, age in days and last-used date. Inactivity is
     measured from the most recent password sign-in or current key use. When
     both dates are unavailable, inactivity is measured from user creation.
+    Credential inactivity is measured separately for each key and console
+    password. Creation time is used when the credential has no recorded use
+    since creation.
     The credential flag checks for a console password and active access keys.
     IAM users can also have service-specific credentials.
 
@@ -168,7 +188,7 @@ def run(
         dry_run: Ignored; the task is read-only.
         metadata: Optional ``users`` list of exact IAM usernames. Omit it to
             list all users in the account. Optional ``inactive_days`` sets the
-            minimum whole days for the inactive label and defaults to 60.
+            minimum whole days for user and credential findings, default 60.
         dependency_data: Ignored.
         actions: Action recorder provided by the engine.
 

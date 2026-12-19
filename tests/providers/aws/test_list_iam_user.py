@@ -45,6 +45,7 @@ def iam() -> Mock:
     key_usage = {
         "older-key": {"LastUsedDate": now - timedelta(days=125)},
         "recent-key-key": {"LastUsedDate": now - timedelta(days=12)},
+        "unused-active-key": {"LastUsedDate": now - timedelta(days=60)},
         "stale-key": {"LastUsedDate": now - timedelta(days=79)},
     }
     client = Mock()
@@ -62,7 +63,24 @@ def iam() -> Mock:
     def access_key_pages(**kwargs: str) -> list[dict[str, object]]:
         name = kwargs["UserName"]
         created = now - timedelta(days=20)
-        if name in {"recent-password", "new-unused"}:
+        if name == "recent-password":
+            return [
+                {
+                    "AccessKeyMetadata": [
+                        {
+                            "AccessKeyId": "unused-active-key",
+                            "Status": "Active",
+                            "CreateDate": now - timedelta(days=70),
+                        },
+                        {
+                            "AccessKeyId": "new-active-key",
+                            "Status": "Active",
+                            "CreateDate": created,
+                        },
+                    ]
+                }
+            ]
+        if name == "new-unused":
             return [{"AccessKeyMetadata": []}]
         if name == "older-unused":
             return [
@@ -99,8 +117,13 @@ def iam() -> Mock:
 
     def login_profile(**kwargs: str) -> dict[str, object]:
         name = kwargs["UserName"]
-        if name in {"recent-password", "stale"}:
-            return {"LoginProfile": {"UserName": name}}
+        if name in {"recent-password", "recent-key", "stale"}:
+            return {
+                "LoginProfile": {
+                    "UserName": name,
+                    "CreateDate": now - timedelta(days=100),
+                }
+            }
         raise ClientError(
             {"Error": {"Code": "NoSuchEntity", "Message": "No login profile"}},
             "GetLoginProfile",
@@ -159,6 +182,39 @@ def test_uses_configured_window(iam: Mock) -> None:
     assert [user["user_name"] for user in result["users"] if user["inactive"]] == [
         "older-unused"
     ]
+    rows = iam_users_report.build_rows(
+        [{"org": "audit", "account": "Current", "account_id": "1", "result": result}],
+        old_days=75,
+    )
+    assert not any(row["f_unused_active_key"] for row in rows)
+    assert [row["user"] for row in rows if row["f_unused_console_password"]] == [
+        "recent-key"
+    ]
+
+
+def test_unused_password_window_starts_with_current_login_profile(iam: Mock) -> None:
+    """Apply creation age to passwords with no use since the profile was created."""
+    now = datetime.now(UTC)
+    profile_ages = {"stale": 10, "older-unused": 60, "new-unused": 20}
+
+    def login_profile(**request: str) -> dict[str, object]:
+        """Return the creation date of each current login profile."""
+        created = now - timedelta(days=profile_ages[request["UserName"]])
+        return {"LoginProfile": {"CreateDate": created}}
+
+    iam.get_login_profile.side_effect = login_profile
+    result = _run(iam, {"users": list(profile_ages)})
+    rows = iam_users_report.build_rows(
+        [{"org": "audit", "account": "Current", "account_id": "1", "result": result}],
+        old_days=75,
+    )
+    by_name = {row["user"]: row for row in rows}
+    assert by_name["stale"]["password_inactive_days"] == 10
+    assert by_name["stale"]["f_unused_console_password"] is False
+    assert by_name["older-unused"]["password_inactive_days"] == 60
+    assert by_name["older-unused"]["f_unused_console_password"] is True
+    assert by_name["new-unused"]["password_inactive_days"] == 20
+    assert by_name["new-unused"]["f_unused_console_password"] is False
 
 
 def test_reports_no_console_or_active_key_independent_of_inactivity(iam: Mock) -> None:
@@ -244,8 +300,25 @@ def test_report_labels_activity_and_credential_status_for_current_and_older_runs
     assert rows["new-unused"]["f_no_console_or_active_keys"] is True
     assert rows["legacy"]["activity"] == "Not evaluated"
     assert rows["legacy"]["f_no_console_or_active_keys"] is True
+    assert rows["legacy"]["unused_active_keys"] is None
+    assert rows["legacy"]["password_inactive_days"] is None
+    assert rows["recent-password"]["f_inactive"] is False
+    assert rows["recent-password"]["unused_active_keys"] == 1
+    assert rows["recent-password"]["unused_active_key_ids"] == ["unused-active-key"]
+    assert "unused for 60d" in rows["recent-password"]["keys"]
+    assert rows["recent-password"]["f_old"] is False
+    assert rows["recent-password"]["flagged"] is True
+    assert rows["recent-key"]["f_inactive"] is False
+    assert rows["recent-key"]["f_unused_console_password"] is True
+    assert rows["recent-key"]["password_inactive_days"] == 95
+    assert rows["recent-key"]["flagged"] is True
+    assert rows["stale"]["unused_active_keys"] == 0
+    assert output["summary"]["unused_active_keys"] == 1
+    assert output["summary"]["unused_console_passwords"] == 2
     assert output["summary"]["inactive_users"] == 2
     assert output["summary"]["users_without_console_or_active_keys"] == 3
     page = report.read_text(encoding="utf-8")
     assert '"key":"f_inactive"' in page
     assert '"key":"f_no_console_or_active_keys"' in page
+    assert '"key":"f_unused_active_key"' in page
+    assert '"key":"f_unused_console_password"' in page
