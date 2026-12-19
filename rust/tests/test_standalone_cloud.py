@@ -62,6 +62,28 @@ def test_gcp_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert target_file["bytes"] == (file.parent / "targets/fixture.json").stat().st_size
 
 
+def test_failed_target_engines(tmp_path: Path) -> None:
+    """Only dispatched components contribute to the engine breakdown."""
+    config = cloud_config(tmp_path, "gcp", "projects", "noop_fail")
+    data = json.loads(config.read_bytes())
+    data["targets"][0]["post_run"] = [
+        {"processor": "html_report", "output": "skip.html"},
+        {"processor": "sarif_report", "output": "ran.sarif", "run_on_failure": True},
+    ]
+    config.write_text(json.dumps(data), encoding="utf-8")
+    result = standalone_cli(
+        config, dict(os.environ), "run", "--config-file", config.name
+    )
+    assert result.returncode != 0
+    (path,) = (tmp_path / "results/cloud").glob("*/summary.json")
+    (target,) = json.loads(path.read_bytes())["targets"]
+    assert target["task_engines"]["rust"] > 0
+    assert target["processors"] == [
+        {"name": "html_report", "processor_engine": None, "status": "skipped"},
+        {"name": "sarif_report", "processor_engine": "rust", "status": "success"},
+    ]
+
+
 def test_historical_failures(tmp_path: Path) -> None:
     """Retry a legacy task by name without expanding to all configured projects."""
     config = cloud_config(tmp_path, "gcp", "projects", "noop")
@@ -153,7 +175,11 @@ def test_python_report_after_native_run(tmp_path: Path) -> None:
         else:
             assert result.returncode == 0, result.stderr
     (run,) = (tmp_path / "results/cloud").iterdir()
-    assert json.loads((run / "summary.json").read_bytes())["engine"] == "rust"
+    summary = json.loads((run / "summary.json").read_bytes())
+    assert summary["engine"] == "rust"
+    assert [
+        item["processor_engine"] for item in summary["targets"][0]["processors"]
+    ] == ["python", "rust", "rust"]
     assert (run / "reports/fixture-inventory.html").stat().st_size > 0
     assert (run / "reports/fixture-custom.txt").read_text(encoding="utf-8") == "fixture"
     assert (

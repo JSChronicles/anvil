@@ -43,6 +43,7 @@ class _Runtime:
 class _FolderProvider:
     def __init__(self, component: Component) -> None:
         self.program = prepare(component)
+        self.__anvil_engine__ = "rust" if component.source else "external"
         self.metadata = ProviderMetadata(
             component.name, component.name, frozenset({"region"})
         )

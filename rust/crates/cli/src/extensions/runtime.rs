@@ -562,7 +562,7 @@ pub fn run_all(
                 Phase::Failed
             });
         }
-        let directory = write_run(&path, payload, success, elapsed)?;
+        let directory = write_run(&path, payload, &programs, success, elapsed)?;
         crate::logging::info(&format!("Results: {}", directory.display()));
         ok &= success;
         if args["rerun"] != true
@@ -570,45 +570,80 @@ pub fn run_all(
                 .as_array()
                 .is_some_and(|targets| targets.iter().any(|t| t["post_run"].is_array()))
         {
-            let summary: Value =
-                serde_json::from_reader(fs::File::open(directory.join("summary.json"))?)?;
-            for status in summary["targets"].as_array().ok_or("invalid summary")? {
-                let target = config["targets"]
-                    .as_array()
-                    .and_then(|ts| ts.iter().find(|t| t["name"] == status["target"]))
-                    .ok_or("unknown processor target")?;
-                for spec in target["post_run"].as_array().into_iter().flatten() {
-                    if status["has_failures"] == true && spec["run_on_failure"] != true {
-                        continue;
-                    }
-                    let name = spec["processor"].as_str().ok_or("missing processor")?;
-                    if super::REPORTS.contains(&name) || programs.processors.contains_key(name) {
-                        process(
-                            programs.processors.get(name).map(PathBuf::as_path),
-                            &directory,
-                            spec,
-                            Some(target),
-                        )?;
-                    } else {
-                        let dir = directory.canonicalize()?;
-                        let output = spec["output"]
-                            .as_str()
-                            .map(|v| output_path(&dir, v, target["name"].as_str()))
-                            .transpose()?;
-                        python_processor(
-                            bridge,
-                            &json!({
-                                "processor":name,"directory":dir,"target":target["name"],"output":output,
-                                "metadata":spec["metadata"].as_object().cloned().unwrap_or_default(),
-                                "target_metadata":target["metadata"].as_object().cloned().unwrap_or_default()
-                            }),
-                        )?;
-                    }
-                }
-            }
+            let summary_path = directory.join("summary.json");
+            let mut summary: Value = serde_json::from_reader(fs::File::open(&summary_path)?)?;
+            let result = run_processors(&mut summary, &config, &directory, &programs, bridge);
+            crate::artifacts::dump(&summary_path, &summary)?;
+            result?;
         }
     }
     Ok(ok)
+}
+
+fn run_processors(
+    summary: &mut Value,
+    config: &Value,
+    directory: &Path,
+    programs: &Programs,
+    bridge: Option<&Command>,
+) -> Result<()> {
+    for status in summary["targets"].as_array_mut().ok_or("invalid summary")? {
+        let target = config["targets"]
+            .as_array()
+            .and_then(|ts| ts.iter().find(|t| t["name"] == status["target"]))
+            .ok_or("unknown processor target")?;
+        let Some(specs) = target["post_run"]
+            .as_array()
+            .filter(|specs| !specs.is_empty())
+        else {
+            continue;
+        };
+        status["processors"] = Value::Array(
+            specs
+                .iter()
+                .map(|spec| {
+                    json!({
+                        "name":spec["processor"],"processor_engine":null,"status":"skipped"
+                    })
+                })
+                .collect(),
+        );
+        for (index, spec) in specs.iter().enumerate() {
+            if status["has_failures"] == true && spec["run_on_failure"] != true {
+                continue;
+            }
+            let record = &mut status["processors"][index];
+            record["status"] = json!("error");
+            let name = spec["processor"].as_str().ok_or("missing processor")?;
+            let program = programs.processors.get(name);
+            if super::REPORTS.contains(&name) || program.is_some() {
+                record["processor_engine"] =
+                    if program.is_some_and(|p| !programs.compiled.contains(p)) {
+                        json!("external")
+                    } else {
+                        json!("rust")
+                    };
+                process(program.map(PathBuf::as_path), directory, spec, Some(target))?;
+            } else {
+                let dir = directory.canonicalize()?;
+                let output = spec["output"]
+                    .as_str()
+                    .map(|v| output_path(&dir, v, target["name"].as_str()))
+                    .transpose()?;
+                record["processor_engine"] = json!("python");
+                python_processor(
+                    bridge,
+                    &json!({
+                        "processor":name,"directory":dir,"target":target["name"],"output":output,
+                        "metadata":spec["metadata"].as_object().cloned().unwrap_or_default(),
+                        "target_metadata":target["metadata"].as_object().cloned().unwrap_or_default()
+                    }),
+                )?;
+            }
+            record["status"] = json!("success");
+        }
+    }
+    Ok(())
 }
 
 fn output_path(dir: &Path, output: &str, target: Option<&str>) -> Result<PathBuf> {

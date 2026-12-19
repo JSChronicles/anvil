@@ -230,7 +230,7 @@ def _write_run_results(
     *,
     config_file: Path,
     engine_result: EngineResult,
-    engine: str | None = None,
+    engine: str = "python",
     target_engines: dict[str, str] | None = None,
 ) -> WrittenRunResults:
     run_dir = _create_results_run_dir(config_file=config_file)
@@ -248,7 +248,13 @@ def _write_run_results(
         target_result_paths[target_result.target_name] = result_file
 
         with recorder.phase("serialization_seconds"):
-            target_json = json.dumps(target_result.to_dict(), indent=2)
+            payload = target_result.to_dict()
+            payload["engine"] = (
+                target_engines[target_result.target_name]
+                if target_engines is not None
+                else engine
+            )
+            target_json = json.dumps(payload, indent=2)
         target_serialize_seconds = recorder.pop("serialization_seconds")
 
         with recorder.phase("write_seconds"):
@@ -278,8 +284,7 @@ def _write_run_results(
     )
 
     summary = engine_result.build_summary()
-    if engine is not None:
-        summary["engine"] = engine
+    summary["engine"] = engine
     if target_engines is not None:
         summary["target_engines"] = target_engines
     summary_path = run_dir / "summary.json"
@@ -465,7 +470,7 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
             if target_engines is not None
             else "rust"
             if using_rust
-            else None
+            else "python"
         ),
         target_engines=target_engines,
     )
@@ -1367,11 +1372,7 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
         prepared_rust = (
             rust_plan is not None and rust_plan.prepared_providers and not per_target
         )
-        target_engines = (
-            _target_engines(rerun_targets, frozenset())
-            if any(record.get("engine") == "python" for record in config_failures)
-            else None
-        )
+        target_engines = None
         if (
             rust_plan is not None
             and rust_plan.compatibility_reason is None
@@ -1420,7 +1421,7 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
                 if target_engines is not None
                 else "rust"
                 if prepared_rust
-                else None
+                else "python"
             )
         written_results = _write_run_results(
             config_file=config_file,

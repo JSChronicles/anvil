@@ -135,6 +135,7 @@ def _target_result(payload: dict) -> TargetResult:
     return TargetResult(
         target_name=payload["target"],
         provider=payload["provider"],
+        provider_engine=payload.get("provider_engine"),
         generated_at=payload["generated_at"],
         dry_run=payload["dry_run"],
         entities=[

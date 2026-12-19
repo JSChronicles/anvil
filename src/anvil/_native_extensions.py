@@ -179,6 +179,7 @@ def load_processor(component: Component) -> Callable:
             print(json.dumps(value))
         return value
 
+    vars(run)["__anvil_engine__"] = "rust" if component.source else "external"
     return run
 
 
@@ -261,4 +262,5 @@ def load_task(component: Component) -> Callable:
             )
         return result["result"]
 
+    vars(run)["__anvil_engine__"] = "rust" if component.source else "external"
     return run

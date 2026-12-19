@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 pub(crate) fn write_run(
     config: &Path,
     payload: Value,
+    programs: &crate::extensions::Programs,
     succeeded: bool,
     elapsed: Option<f64>,
 ) -> Result<PathBuf, Box<dyn Error>> {
@@ -77,6 +78,42 @@ pub(crate) fn write_run(
                 continue;
             }
         }
+        // Prebuilt components may use any language. Only upgrade known source builds.
+        let provider = target["provider"]
+            .as_str()
+            .ok_or("missing provider")?
+            .to_owned();
+        if target["provider_engine"] == "external"
+            && programs
+                .providers
+                .get(&provider)
+                .is_some_and(|p| programs.compiled.contains(p))
+        {
+            target["provider_engine"] = json!("rust");
+        }
+        if let Some(paths) = programs
+            .tasks
+            .get(&provider)
+            .filter(|paths| !paths.is_empty())
+        {
+            let mark = |items: &mut Value| {
+                for item in items.as_array_mut().into_iter().flatten() {
+                    if item["task_engine"] == "external"
+                        && item["task_name"]
+                            .as_str()
+                            .and_then(|n| paths.get(n))
+                            .is_some_and(|p| programs.compiled.contains(p))
+                    {
+                        item["task_engine"] = json!("rust");
+                    }
+                }
+            };
+            mark(&mut target["tasks"]);
+            for entity in target["entities"].as_array_mut().into_iter().flatten() {
+                mark(&mut entity["tasks"]);
+            }
+        }
+        target["engine"] = json!("rust");
         let name = target["target"]
             .as_str()
             .ok_or("engine result lacks target name")?;
@@ -140,10 +177,18 @@ pub(crate) fn write_run(
         for (total, count) in counts.iter_mut().zip(current) {
             *total += count as u64;
         }
+        let mut task_engines = serde_json::Map::new();
+        for engine in all_tasks
+            .iter()
+            .filter_map(|task| task["task_engine"].as_str())
+        {
+            let count = task_engines.entry(engine).or_insert(json!(0));
+            *count = json!(count.as_u64().unwrap_or_default() + 1);
+        }
         summaries.push(json!({
-            "target": name, "total_entities": entities.len(),
+            "target": name, "provider":provider,"provider_engine":target["provider_engine"],"total_entities": entities.len(),
             "failed_entities": current[0], "interrupted_entities": current[1],
-            "total_tasks": all_tasks.len(),
+            "total_tasks": all_tasks.len(), "task_engines": task_engines,
             "failed_tasks": current[2], "interrupted_tasks": current[3], "skipped_tasks": current[4],
             "has_failures": !target["error"].is_null() || current[0] + current[1] > 0 || all_tasks.iter().any(|t|crate::results::is_unsuccessful(t)),
             "error": target["error"],
@@ -152,7 +197,7 @@ pub(crate) fn write_run(
             "target_type": "target", "target": name, "generated_at": target["generated_at"],
             "dry_run": target["dry_run"],
             "entity_id": null, "entity_name": null, "entity_type": "configured_target",
-            "provider": target["provider"], "entity_metadata": {},
+            "provider": target["provider"], "provider_engine": target["provider_engine"], "entity_metadata": {},
             "config_file": display_path, "config_file_resolved": resolved,
         });
         for entity in entities {
@@ -252,7 +297,7 @@ fn row(
     row["record_type"] = json!(kind);
     // Keep the result fields in the same order as Python's JSONL records.
     if kind == "task" {
-        for field in ["task_id", "task_name", "region"] {
+        for field in ["task_id", "task_name", "task_engine", "region"] {
             row[field] = value[field].clone();
         }
     }
@@ -273,7 +318,7 @@ fn row(
     Ok(())
 }
 
-fn dump(path: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
+pub(crate) fn dump(path: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create(path)?);
     serde_json::to_writer_pretty(&mut file, value)?;
     file.flush()?;

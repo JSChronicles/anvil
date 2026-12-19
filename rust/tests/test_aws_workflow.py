@@ -641,6 +641,7 @@ def test_fail_fast_skips_queued_accounts_and_preserves_activated_finalizers(
         for task in never_started
     )
     assert len(never_started) == 5
+    assert all(task["task_engine"] is None for task in never_started)
     assert AwsResponses.ec2_accounts == [(ACCOUNT, REGIONS[0])]
     assert AwsResponses.role_requests == []
 

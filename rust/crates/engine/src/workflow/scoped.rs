@@ -324,7 +324,7 @@ impl Execution<'_> {
                             self.invoke(task, invocation, plan, account, session.as_deref())
                                 .await
                         }
-                        Err(error) => TaskResult::failure(&invocation, error.clone()),
+                        Err(error) => (TaskResult::failure(&invocation, error.clone()), None),
                     }
                 },
             )
@@ -339,7 +339,13 @@ impl ScopedExecution<'_> {
         configured: Option<&ScopedTarget>,
         mut on_target_complete: impl FnMut(usize),
         mut on_coordinate_complete: impl FnMut(usize, usize, bool),
-        dispatch: impl AsyncFn(usize, usize, usize, Invocation, Vec<Value>) -> TaskResult,
+        dispatch: impl AsyncFn(
+            usize,
+            usize,
+            usize,
+            Invocation,
+            Vec<Value>,
+        ) -> (TaskResult, Option<&'static str>),
     ) -> ProtocolResult<(bool, Vec<Value>, Vec<TimedTask>)> {
         let topology = Topology::plan(self, ordinary, configured.is_some())?;
         let targets: Vec<_> = ordinary.iter().chain(configured).collect();
@@ -485,7 +491,7 @@ impl ScopedExecution<'_> {
                         &mut ready,
                         index,
                         SettledTask {
-                            timed: TimedTask::finish(result, task_started_at, task_started),
+                            timed: TimedTask::finish(result, None, task_started_at, task_started),
                             activated,
                         },
                     );
@@ -504,7 +510,7 @@ impl ScopedExecution<'_> {
                 };
                 let call = &dispatch;
                 active.push(async move {
-                    let result = call(
+                    let (result, engine) = call(
                         instance.task,
                         instance.account,
                         instance.region,
@@ -516,7 +522,7 @@ impl ScopedExecution<'_> {
                         index,
                         coordinate,
                         SettledTask {
-                            timed: TimedTask::finish(result, task_started_at, task_started),
+                            timed: TimedTask::finish(result, engine, task_started_at, task_started),
                             activated,
                         },
                     )

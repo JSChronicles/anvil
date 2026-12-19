@@ -274,6 +274,8 @@ pub(crate) use inventory::catalog;
 
 #[derive(Default)]
 pub struct Programs {
+    // Classify only executables we compiled from trusted Rust sources.
+    pub(crate) compiled: HashSet<PathBuf>,
     pub python: Option<std::ffi::OsString>,
     pub adapters: HashSet<usize>,
     pub aws_scopes: BTreeMap<String, String>,
@@ -402,7 +404,11 @@ impl Programs {
                 _ => return Err("unknown component kind".into()),
             };
             if !map.contains_key(&component.name) {
-                map.insert(component.name.clone(), component.executable()?);
+                let program = component.executable()?;
+                if component.source {
+                    programs.compiled.insert(program.clone());
+                }
+                map.insert(component.name.clone(), program);
             }
         }
         Ok(programs)

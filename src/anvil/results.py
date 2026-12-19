@@ -3,7 +3,19 @@ from __future__ import annotations
 import datetime
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TypedDict
+from typing import Literal, NotRequired, TypedDict
+
+ComponentEngine = Literal["python", "rust", "external"]
+
+
+def component_engine(component: object) -> ComponentEngine:
+    """Identify native adapters explicitly marked by Anvil at load time."""
+    marker = getattr(component, "__anvil_engine__", None)
+    if marker == "rust":
+        return "rust"
+    if marker == "external":
+        return "external"
+    return "python"
 
 
 class ExecutionStatus(str, Enum):
@@ -70,6 +82,7 @@ class WireTaskResult(TypedDict):
 
     task_id: str
     task_name: str
+    task_engine: NotRequired[ComponentEngine | None]
     region: str
     status: str
     started_at: str
@@ -91,6 +104,7 @@ class TaskResult(TimedResult):
     error: str | None = None
     skip_reason: str | None = None
     actions: list[str] = field(default_factory=list)
+    task_engine: ComponentEngine | None = None
 
     @classmethod
     def from_wire(cls, payload: WireTaskResult) -> TaskResult:
@@ -98,6 +112,7 @@ class TaskResult(TimedResult):
         return cls(
             task_id=payload["task_id"],
             task_name=payload["task_name"],
+            task_engine=payload.get("task_engine"),
             region=payload["region"],
             status=ExecutionStatus(payload["status"]),
             started_at=payload["started_at"],
@@ -113,6 +128,7 @@ class TaskResult(TimedResult):
         return {
             "task_id": self.task_id,
             "task_name": self.task_name,
+            "task_engine": self.task_engine,
             "region": self.region,
             "status": self.status.value,
             "started_at": self.started_at,
@@ -196,6 +212,7 @@ class TargetResult:
     tasks: list[TaskResult] = field(default_factory=list)
     error: str | None = None
     benchmark: dict[str, object] | None = None
+    provider_engine: ComponentEngine | None = None
 
     @property
     def total_entities(self) -> int:
@@ -225,6 +242,7 @@ class TargetResult:
         payload: dict[str, object] = {
             "target": self.target_name,
             "provider": self.provider,
+            "provider_engine": self.provider_engine,
             "generated_at": self.generated_at,
             "dry_run": self.dry_run,
             "total_entities": self.total_entities,
@@ -355,6 +373,12 @@ class EngineResult:
                 *target_result.tasks,
                 *(task for entity_result in entities for task in entity_result.tasks),
             ]
+            task_engines: dict[str, int] = {}
+            for task in tasks:
+                if task.task_engine is not None:
+                    task_engines[task.task_engine] = (
+                        task_engines.get(task.task_engine, 0) + 1
+                    )
             failed_tasks = sum(1 for task in tasks if task.status.is_error)
             interrupted_tasks = sum(1 for task in tasks if task.status.is_interrupted)
             skipped_tasks = sum(1 for task in tasks if task.status.is_skipped)
@@ -368,10 +392,13 @@ class EngineResult:
             target_summaries.append(
                 {
                     "target": target_result.target_name,
+                    "provider": target_result.provider,
+                    "provider_engine": target_result.provider_engine,
                     "total_entities": target_result.total_entities,
                     "failed_entities": len(failed_entities),
                     "interrupted_entities": len(interrupted_entities),
                     "total_tasks": len(tasks),
+                    "task_engines": task_engines,
                     "failed_tasks": failed_tasks,
                     "interrupted_tasks": interrupted_tasks,
                     "skipped_tasks": skipped_tasks,

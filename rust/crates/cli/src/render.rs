@@ -222,6 +222,8 @@ pub(crate) fn standalone(
         "config_file_resolved",
         "dry_run",
         "engine",
+        "task_engine",
+        "provider_engine",
         "duration_seconds",
         "ended_at",
         "generated_at",

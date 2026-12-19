@@ -34,6 +34,10 @@ def _normalize(value: object) -> object:
     """Remove engine provenance, run timings, and backend diagnostics."""
     varying = {
         "engine",
+        "provider_engine",
+        "task_engine",
+        "task_engines",
+        "processor_engine",
         "benchmark",
         "generated_at",
         "started_at",
@@ -62,7 +66,7 @@ def _read_artifacts(
 ) -> object:
     """Check the artifact layout and return comparable contents."""
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
-    assert summary.get("engine") == ("rust" if engine == "rust" else None)
+    assert summary["engine"] == engine
     assert "result_write" in summary["benchmark"]
     targets = {
         target.name: json.loads(target.read_text(encoding="utf-8"))
@@ -70,11 +74,42 @@ def _read_artifacts(
     }
     assert set(targets) == ({"fixture.json"} if has_target else set())
     assert all(target["dry_run"] is True for target in targets.values())
+    assert all(target["engine"] == engine for target in targets.values())
+    for target in targets.values():
+        provider_engine = (
+            "python" if engine == "python" or target["provider"] == "azure" else "rust"
+        )
+        assert target["provider_engine"] == provider_engine
+        target_summary = summary["targets"][0]
+        assert target_summary["provider_engine"] == provider_engine
+        if has_report:
+            assert target_summary["processors"] == [
+                {
+                    "name": "html_report",
+                    "processor_engine": "python",
+                    "status": "success",
+                }
+            ]
     results = [
         json.loads(line)
         for line in (run / "results.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert bool(results) is has_target
+    if has_target:
+        assert all(
+            row["provider_engine"] == targets["fixture.json"]["provider_engine"]
+            for row in results
+        )
+        counts: dict[str, int] = {}
+        for row in results:
+            if row["record_type"] == "task":
+                implementation = row["task_engine"]
+                if row["status"] == "skipped":
+                    assert implementation is None
+                    continue
+                assert implementation in {"rust", "python"}
+                counts[implementation] = counts.get(implementation, 0) + 1
+        assert summary["targets"][0]["task_engines"] == counts
     assert all(row.get("engine") == summary.get("engine") for row in results)
     report = run / "reports/html-report.html"
     assert report.is_file() is has_report
@@ -367,9 +402,10 @@ def test_mixed_aws_azure_and_cloudflare_run_and_rerun(
         assert summary["engine"] == "mixed"
         assert summary["target_engines"] == expected
         assert [target["target"] for target in summary["targets"]] == list(expected)
-        assert {file.stem for file in (path / "targets").glob("*.json")} == set(
-            expected
-        )
+        assert {
+            file.stem: json.loads(file.read_bytes())["engine"]
+            for file in (path / "targets").glob("*.json")
+        } == expected
         records = [
             json.loads(line)
             for line in (path / "results.jsonl")
@@ -484,7 +520,7 @@ def test_standalone_noop_field_order(
     assert result.returncode == 0, result.stderr
     native = _latest_run(root, previous)
 
-    def records(directory: Path, name: str) -> list[dict[str, object]]:
+    def records(directory: Path, name: str) -> list[dict]:
         data = (directory / name).read_bytes()
         if name.endswith(".jsonl"):
             return [json.loads(line) for line in data.splitlines()]
@@ -493,10 +529,18 @@ def test_standalone_noop_field_order(
     for filename in ("summary.json", "targets/smoke.json", "results.jsonl"):
         expected = records(reference, filename)
         actual = records(native, filename)
-        if filename != "targets/smoke.json":
-            for record in actual:
+        for records_for_engine, engine in ((actual, "rust"), (expected, "python")):
+            for record in records_for_engine:
                 assert list(record)[-1] == "engine"
-                assert record.pop("engine") == "rust"
+                assert record["engine"] == engine
+        if filename == "summary.json":
+            for items, impl in ((actual, "rust"), (expected, "python")):
+                assert items[0]["targets"][0]["task_engines"] == {impl: 1}
+                items[0]["targets"][0]["task_engines"] = {}
+        if filename == "targets/smoke.json":
+            for items, impl in ((actual, "rust"), (expected, "python")):
+                assert items[0]["provider_engine"] == impl
+                assert items[0]["entities"][0]["tasks"][0]["task_engine"] == impl
         _assert_field_order(actual, expected, filename)
         assert _normalize(actual) == _normalize(expected)
 

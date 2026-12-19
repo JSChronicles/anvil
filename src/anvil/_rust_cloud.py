@@ -144,6 +144,8 @@ class _GcpSessionFactory(GcpSessionFactory):
 class RustDatadogProvider(DatadogProvider):
     """Datadog policy with the native authentication probe."""
 
+    __anvil_engine__ = "rust"
+
     def __init__(self) -> None:
         super().__init__(session_factory=_DatadogSessionFactory())
 
@@ -159,6 +161,8 @@ class RustDatadogProvider(DatadogProvider):
 
 class RustGcpProvider(GcpProvider):
     """GCP policy with native project and region discovery."""
+
+    __anvil_engine__ = "rust"
 
     def __init__(self) -> None:
         super().__init__(session_factory=_GcpSessionFactory())

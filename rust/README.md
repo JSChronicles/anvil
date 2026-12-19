@@ -436,8 +436,19 @@ Install Python extras for any SDK-backed Python tasks.
 Both engines write `summary.json`, `results.jsonl`, and per-target JSON under
 `results/<config-stem>/<run-id>/`. Configured post-processors can add reports to
 the same directory. Reruns create a fresh run directory and preserve dry-run
-from the selected failure records. Rust identifies its runs with an `engine`
-field in the summary and JSONL.
+from the selected failure records. The `engine` field identifies the scheduler
+in the summary, each target file and every JSONL record. Mixed runs report
+`mixed` in the summary and `rust` or `python` per target. A Rust scheduler
+can still call a Python task or processor.
+
+Check `provider_engine` on the target and JSONL records and `task_engine` on
+each task, including tasks directly under a target. Each target in
+`summary.json` includes `task_engines` counts and, when configured, a final
+`processors` list with each processor's name, `processor_engine` and status.
+Counts include failed calls. Skipped components have a null engine and
+do not contribute to counts. Engines are `rust`, `python` or `external`
+for standalone executables whose implementation language is unknown.
+Older results may omit these fields.
 
 The offline tests cover CLI dispatch, artifact parity, and native HTTP operations.
 Build the workspace first so the integration tests can launch the engine and plugin:

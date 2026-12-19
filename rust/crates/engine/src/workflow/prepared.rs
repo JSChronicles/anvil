@@ -188,7 +188,7 @@ pub async fn run() -> ProtocolResult<()> {
                             .invoke(target, &invocation, dependencies, true)
                             .await;
                         if checked.status != anvil_task_contract::TaskStatus::Success {
-                            return checked;
+                            return (checked, None);
                         }
                     }
                     let session = native_session
@@ -198,7 +198,7 @@ pub async fn run() -> ProtocolResult<()> {
                                 .map_err(|error| error.to_string())
                         })
                         .await;
-                    return match session {
+                    let result = match session {
                         Ok(_) if invocation.task_name == "noop" => TaskResult::success(
                             &invocation,
                             json!({
@@ -208,12 +208,12 @@ pub async fn run() -> ProtocolResult<()> {
                             }),
                         ),
                         Ok(session) => session.run(&invocation).await,
-                        Err(error) => TaskResult::failure(&invocation, error.clone()),
+                        Err(error) => return (TaskResult::failure(&invocation, error.clone()), None),
                     };
+                    return (result, Some("rust"));
                 }
-                adapter
-                    .invoke(target, &invocation, dependencies, false)
-                    .await
+                // The adapter restores the actual implementation with its result handle.
+                (adapter.invoke(target, &invocation, dependencies, false).await, None)
             },
         )
         .await?;
@@ -265,7 +265,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
                 anvil_task_contract::log("ERROR", &message);
                 write_message(
                     &json!({
-                        "target":plan.name,"provider":plan.provider,"generated_at":timestamp(),
+                        "target":plan.name,"provider":plan.provider,"provider_engine":"rust","generated_at":timestamp(),
                         "dry_run":plan.dry_run,"total_entities":0,"tasks":[],"entities":[],"error":message
                     }),
                     &mut io::stdout().lock(),
@@ -348,17 +348,18 @@ pub async fn run_extensions() -> ProtocolResult<()> {
             |_| reporter.complete_account(),
             |_, _, _| {},
             async |index, _, _, invocation, _| match &pools[index] {
-                Some(pool) => pool.run(&invocation).await,
+                Some(pool) => (pool.run(&invocation).await, Some("external")),
                 None if matches!(invocation.task_name.as_str(), "noop" | "noop_fail") => {
-                    super::universal_task(&invocation)
+                    (super::universal_task(&invocation), Some("rust"))
                 }
-                None => {
+                None => (
                     session
                         .as_ref()
                         .expect("native cloud session")
                         .task(&invocation)
-                        .await
-                }
+                        .await,
+                    Some("rust"),
+                ),
             },
         )
         .await?;
@@ -369,7 +370,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
         .collect();
     write_message(
         &json!({
-            "target": plan.name, "provider": plan.provider, "generated_at": timestamp(),
+            "target": plan.name, "provider": plan.provider, "provider_engine": if session.is_some() { "rust" } else { "external" }, "generated_at": timestamp(),
             "dry_run": plan.dry_run, "total_entities": entities.len(), "tasks": tasks,
             "entities": entities, "error": (!errors.is_empty()).then(|| errors.join(", ")),
         }),

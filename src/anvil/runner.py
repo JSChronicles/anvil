@@ -39,6 +39,7 @@ from anvil.providers.base import (
     validate_resolved_regions,
 )
 from anvil.results import (
+    component_engine,
     AuthResult,
     EngineResult,
     EngineState,
@@ -666,26 +667,26 @@ def _invoke_task(
     task_started_perf = time.perf_counter()
     task_started_at = datetime.datetime.now(datetime.UTC).isoformat()
     actions = ActionRecorder(actions=[])
+    task_engine = None
     try:
-        result = task.run(
-            **TaskCallContext(
-                provider=execution_target.provider,
-                execution_target_id=execution_target.id,
-                execution_target_name=execution_target.name,
-                execution_target_type=execution_target.type,
-                region=region,
-                session=session,
-                dry_run=context.dry_run,
-                metadata=merge_task_metadata(
-                    target_metadata=context.metadata, task_metadata=task.metadata
-                ),
-                dependency_data=resolve_dependency_data(
-                    references=task.dependency_data,
-                    dependency_results=dependency_results,
-                ),
-                actions=actions,
-            ).to_kwargs()
-        )
+        arguments = TaskCallContext(
+            provider=execution_target.provider,
+            execution_target_id=execution_target.id,
+            execution_target_name=execution_target.name,
+            execution_target_type=execution_target.type,
+            region=region,
+            session=session,
+            dry_run=context.dry_run,
+            metadata=merge_task_metadata(
+                target_metadata=context.metadata, task_metadata=task.metadata
+            ),
+            dependency_data=resolve_dependency_data(
+                references=task.dependency_data, dependency_results=dependency_results
+            ),
+            actions=actions,
+        ).to_kwargs()
+        task_engine = component_engine(task.run)
+        result = task.run(**arguments)
         status = ExecutionStatus.SUCCESS
         error_message = None
         task_data = result
@@ -707,6 +708,7 @@ def _invoke_task(
         ended_at=datetime.datetime.now(datetime.UTC).isoformat(),
         duration_seconds=time.perf_counter() - task_started_perf,
         result=task_data,
+        task_engine=task_engine,
         error=error_message,
         actions=list(actions.actions),
     )
@@ -2033,6 +2035,7 @@ def _run_prepared_target(
             error=str(error),
         )
 
+    target_result = replace(target_result, provider_engine=component_engine(provider))
     cancelled = context.cancel_event.is_set()
     if context.progress is not None:
         duration_seconds = time.perf_counter() - started_perf

@@ -465,6 +465,7 @@ fn merge_metadata(target: &Map<String, Value>, task: &Map<String, Value>) -> Map
 struct TimedTask {
     task_id: String,
     task_name: String,
+    task_engine: Option<&'static str>,
     region: String,
     status: TaskStatus,
     started_at: String,
@@ -486,7 +487,12 @@ fn unsuccessful(status: TaskStatus) -> bool {
 }
 
 impl TimedTask {
-    fn finish(result: TaskResult, started_at: String, started: Instant) -> Self {
+    fn finish(
+        result: TaskResult,
+        task_engine: Option<&'static str>,
+        started_at: String,
+        started: Instant,
+    ) -> Self {
         let (ended_at, duration_seconds) = if result.status == TaskStatus::Skipped {
             (started_at.clone(), 0.0)
         } else {
@@ -495,6 +501,7 @@ impl TimedTask {
         Self {
             task_id: result.task_id,
             task_name: result.task_name,
+            task_engine,
             region: result.region,
             status: result.status,
             started_at,
@@ -596,8 +603,13 @@ impl Execution<'_> {
         plan: &AwsPlan,
         account: &Account,
         session: Option<&RegionalSession>,
-    ) -> TaskResult {
-        match &self.dispatch[index] {
+    ) -> (TaskResult, Option<&'static str>) {
+        let engine = match self.dispatch[index] {
+            Dispatch::Native | Dispatch::Universal => "rust",
+            Dispatch::Python(_) => "python",
+            Dispatch::Executable(_) => "external",
+        };
+        let result = match &self.dispatch[index] {
             Dispatch::Universal => universal_task(&invocation),
             Dispatch::Python(worker) | Dispatch::Executable(worker) => {
                 if invocation.task_name != "noop" {
@@ -611,7 +623,8 @@ impl Execution<'_> {
                     .await
                     .unwrap_or_else(|error| TaskResult::failure(&invocation, error.to_string()))
             }
-        }
+        };
+        (result, Some(engine))
     }
 
     async fn run_region(
@@ -632,10 +645,10 @@ impl Execution<'_> {
             let task_started = Instant::now();
             let stopped = self.stopped.get() || account_stopped.get();
             let (skip_reason, activated) = self.graph.eligibility(task, &settled, stopped);
-            let result = if let Some(reason) = skip_reason {
-                TaskResult::skipped(&invocation, reason)
+            let (result, engine) = if let Some(reason) = skip_reason {
+                (TaskResult::skipped(&invocation, reason), None)
             } else if let Err(error) = self.graph.inputs(task, &settled, &mut invocation) {
-                TaskResult::failure(&invocation, error.to_string())
+                (TaskResult::failure(&invocation, error.to_string()), None)
             } else {
                 let native_session = matches!(self.dispatch[index], Dispatch::Native)
                     .then(|| &*session.get_or_insert_with(|| runtime.open_region(region)));
@@ -646,7 +659,7 @@ impl Execution<'_> {
                 account_stopped.set(true);
             }
             settled[index] = Some(SettledTask {
-                timed: TimedTask::finish(result, task_started_at, task_started),
+                timed: TimedTask::finish(result, engine, task_started_at, task_started),
                 activated,
             });
         }
@@ -1066,6 +1079,7 @@ fn target_result(
     json!({
         "target": target.name,
         "provider": "aws",
+        "provider_engine": "rust",
         "generated_at": timestamp(),
         "dry_run": dry_run,
         "total_entities": entities.len(),

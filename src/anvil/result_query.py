@@ -44,6 +44,8 @@ AVAILABLE_FIELDS = [
     "generated_at",
     "record_type",
     "provider",
+    "provider_engine",
+    "task_engine",
     "region",
     "result",
     "skip_reason",
@@ -99,6 +101,7 @@ def build_jsonl_records_for_target(
                     "record_type": "task",
                     "task_id": task_result.task_id,
                     "task_name": task_result.task_name,
+                    "task_engine": task_result.task_engine,
                     "region": task_result.region,
                     **_timed_status_record(task_result),
                     "result": task_result.result,
@@ -118,6 +121,7 @@ def build_jsonl_records_for_target(
                 "record_type": "task",
                 "task_id": task_result.task_id,
                 "task_name": task_result.task_name,
+                "task_engine": task_result.task_engine,
                 "region": task_result.region,
                 **_timed_status_record(task_result),
                 "result": task_result.result,
@@ -517,6 +521,7 @@ def _base_entity_record(
         "entity_name": entity_result.name,
         "entity_type": entity_result.type,
         "provider": entity_result.provider,
+        "provider_engine": target_result.provider_engine,
         "entity_metadata": dict(entity_result.metadata),
     }
     if config_file is not None:
@@ -726,6 +731,7 @@ def _base_configured_target_record(
         "entity_name": None,
         "entity_type": "configured_target",
         "provider": target_result.provider,
+        "provider_engine": target_result.provider_engine,
         "entity_metadata": {},
     }
     if config_file is not None:

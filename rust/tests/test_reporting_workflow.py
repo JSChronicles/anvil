@@ -174,6 +174,7 @@ def test_reports(
     payload = json.loads((run / "targets/inactive-account-review.json").read_bytes())
     tasks = {row["task_name"]: row["result"] for row in payload["tasks"]}
     assert len(tasks) == len(payload["tasks"]) == 4
+    assert all(task["task_engine"] == "rust" for task in payload["tasks"])
     context = tasks["inactive_account_context"]["accounts"]
     assert context[0]["ownership_tags"] == {"Owner": "Platform"}
     assert context[0]["operations_contact"]["name"] == "Operator"
@@ -244,6 +245,13 @@ def test_mixed_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:
     assert result.returncode == 1, result.stderr
     (run,) = (tmp_path / "results/retry").iterdir()
     payload = json.loads((run / "targets/hybrid.json").read_bytes())
+    assert payload["provider_engine"] == "rust"
+    assert [task["task_engine"] for task in payload["entities"][0]["tasks"]] == [
+        "python",
+        "rust",
+    ]
+    summary = json.loads((run / "summary.json").read_bytes())
+    assert summary["targets"][0]["task_engines"] == {"python": 1, "rust": 1}
     assert [task["status"] for task in payload["entities"][0]["tasks"]] == [
         "success",
         "error",
@@ -353,4 +361,6 @@ def test_python_provider_with_native_target(
     )
     assert not (second / "targets/aws.json").exists()
     cf = json.loads((second / "targets/cf.json").read_bytes())
+    assert cf["provider_engine"] == "python"
+    assert cf["entities"][0]["tasks"][0]["task_engine"] == "python"
     assert cf["entities"][0]["tasks"][0]["status"] == "error", cf

@@ -103,7 +103,7 @@ def test_edit_and_deploy(tmp_path: Path, folders: dict[str, str]) -> None:
     args = ("run", "--config-file", "config.yaml", "--dry-run")
     seen: set[Path] = set()
 
-    def check(version: int) -> Path:
+    def check(version: int, implementation: str = "rust") -> Path:
         root = tmp_path / "results/config"
         (run,) = set(root.iterdir()) - seen
         seen.add(run)
@@ -118,12 +118,29 @@ def test_edit_and_deploy(tmp_path: Path, folders: dict[str, str]) -> None:
         assert list(target) == [
             "target",
             "provider",
+            "provider_engine",
             "generated_at",
             "dry_run",
             "total_entities",
             "tasks",
             "entities",
             "error",
+            "engine",
+        ]
+        assert target["provider_engine"] == rows[1]["provider_engine"] == implementation
+        assert (
+            target["entities"][0]["tasks"][0]["task_engine"]
+            == rows[1]["task_engine"]
+            == implementation
+        )
+        summary = json.loads((run / "summary.json").read_bytes())["targets"][0]
+        assert summary["task_engines"] == {implementation: 1}
+        assert summary["processors"] == [
+            {
+                "name": "render_device",
+                "processor_engine": implementation,
+                "status": "success",
+            }
         ]
         for payload in (target["entities"][0]["tasks"][0], rows[1], report):
             assert list(payload["result"]) == ["version", "dry", "region"]
@@ -172,7 +189,7 @@ def test_edit_and_deploy(tmp_path: Path, folders: dict[str, str]) -> None:
         "PATH": str(deployed),
     }
     run_cli(tmp_path, prod, *args)
-    check(3)
+    check(3, "external")
 
 
 def test_component_logs(tmp_path: Path, folders: dict[str, str]) -> None:
