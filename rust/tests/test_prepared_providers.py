@@ -86,7 +86,9 @@ def _without_timing(result: EngineResult) -> list[dict[str, object]]:
     documents = [target.to_dict() for target in result.target_results]
     for target in documents:
         del target["generated_at"]
-        for entity in target["entities"]:
+        entities = target["entities"]
+        assert isinstance(entities, list)
+        for entity in entities:
             for row in [entity, *entity["tasks"]]:
                 for key in ("started_at", "ended_at", "duration_seconds"):
                     row.pop(key, None)

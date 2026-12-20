@@ -130,6 +130,41 @@ repo = "https://github.com/astral-sh/ty-pre-commit"
 rev = "v1.0.0"
 hooks = [{ id = "ty" }]
 
+[[tool.prek.repos]]
+repo = "local"
+
+[[tool.prek.repos.hooks]]
+id = "cargo-fmt"
+name = "Format Rust workspace"
+language = "system"
+entry = "cargo +stable fmt --all --manifest-path rust/Cargo.toml"
+pass_filenames = false
+always_run = true
+
+[[tool.prek.repos.hooks]]
+id = "clippy"
+name = "Lint Rust workspace"
+language = "system"
+entry = "cargo +stable clippy --release --locked --workspace --all-targets --manifest-path rust/Cargo.toml -- -D warnings"
+pass_filenames = false
+always_run = true
+
+[[tool.prek.repos.hooks]]
+id = "cargo-test"
+name = "Run Rust unit and documentation tests"
+language = "system"
+entry = "cargo +stable test --release --locked --workspace --manifest-path rust/Cargo.toml"
+pass_filenames = false
+always_run = true
+
+[[tool.prek.repos.hooks]]
+id = "pytest"
+name = "Run Python tests"
+language = "system"
+entry = "uv run --locked --all-extras pytest"
+pass_filenames = false
+always_run = true
+
 [tool.pytest.ini_options]
 pythonpath = "."
 addopts = "-s -v --cov=anvil --cov-report=term-missing --cov-fail-under=50"

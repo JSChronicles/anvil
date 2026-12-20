@@ -101,7 +101,7 @@ def test_results_preserve_bare_carriage_return_line_numbers(tmp_path: Path) -> N
 def test_results_native_rendering_matches_python(
     output_format: str, fields: list[str] | None
 ) -> None:
-    records = [
+    records: list[dict[str, object]] = [
         {
             "record_type": "task",
             "entity_name": "Café 😃",
@@ -196,7 +196,7 @@ def test_native_rerun_scope_matches_python(
         name="monitoring", provider="datadog", mode="organization"
     )
     config = LoadedConfig(targets=[target, datadog])
-    failures = [
+    failures: list[dict[str, object]] = [
         {
             "target": "monitoring",
             "record_type": "entity",

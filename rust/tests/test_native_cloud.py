@@ -37,6 +37,12 @@ def test_datadog_native_dry_run_and_rerun(
 
     monkeypatch.setattr(_rust_cloud, "_operation", auth_probe)
     config = tmp_path / "workflow.yaml"
+    disable_task: dict[str, object] = {
+        "id": "disable",
+        "name": "disable_user",
+        "depends_on": ["probe"],
+        "dependency_data": {"probe": {"task_id": "probe", "path": "result.message"}},
+    }
     document = {
         "schema_version": 2,
         "targets": [
@@ -51,17 +57,7 @@ def test_datadog_native_dry_run_and_rerun(
                         "app_key_env": "DD_FIXTURE_APP_KEY",
                     },
                 },
-                "tasks": [
-                    {"id": "probe", "name": "noop"},
-                    {
-                        "id": "disable",
-                        "name": "disable_user",
-                        "depends_on": ["probe"],
-                        "dependency_data": {
-                            "probe": {"task_id": "probe", "path": "result.message"}
-                        },
-                    },
-                ],
+                "tasks": [{"id": "probe", "name": "noop"}, disable_task],
             }
         ],
     }
@@ -82,7 +78,7 @@ def test_datadog_native_dry_run_and_rerun(
         == "disable_user requires metadata.users to be a non-empty array"
     )
 
-    document["targets"][0]["tasks"][1]["metadata"] = {"users": ["fixture-user"]}
+    disable_task["metadata"] = {"users": ["fixture-user"]}
     config.write_text(yaml.safe_dump(document), encoding="utf-8")
     monkeypatch.setattr(
         "sys.argv",

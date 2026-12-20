@@ -1694,7 +1694,13 @@ def standalone_cli(
 ) -> subprocess.CompletedProcess[str]:
     """Run the public Rust executable with no configured or discoverable Python."""
     env = {**environment, "PATH": str(config.parent)}
-    for key in ("ANVIL_PYTHON", "ANVIL_CLI_NATIVE", "ANVIL_RUST_ENGINE", "PYTHONPATH"):
+    for key in (
+        "ANVIL_PYTHON",
+        "ANVIL_CLI_NATIVE",
+        "ANVIL_RUST_ENGINE",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+    ):
         env.pop(key, None)
     return subprocess.run(
         [str(BINARY.with_name("anvil" + BINARY.suffix)), *args],

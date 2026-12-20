@@ -56,7 +56,7 @@ def remaining_api(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             return
         if action:
             calls.append(action)
-            replies = {
+            replies: dict[str, dict[str, object]] = {
                 "ListInstances": {
                     "Instances": [
                         {
