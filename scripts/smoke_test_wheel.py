@@ -24,7 +24,7 @@ from anvil.processors import (
 )
 
 
-def _run_result(workspace: Path, config: Path, *, engine: str | None) -> None:
+def _run_result(workspace: Path, config: Path, *, engine: str) -> None:
     """Verify the artifacts and provenance written by the selected engine."""
     (run,) = (workspace / "results" / config.stem).iterdir()
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
@@ -182,7 +182,7 @@ def main() -> None:
                 cli.main()
             except SystemExit as error:
                 assert error.code == 0, error
-        _run_result(workspace, python_config, engine=None)
+        _run_result(workspace, python_config, engine="python")
 
         if args.wheel_kind == "native":
             engine = Path(_find_executable())

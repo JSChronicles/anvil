@@ -532,6 +532,20 @@ cargo build --release --locked --manifest-path rust/Cargo.toml --workspace
 cargo test --release --locked --manifest-path rust/Cargo.toml --workspace
 ```
 
+### CI and release verification
+
+On pull requests and pushes to main, `rust.yaml` builds the workspace and runs
+`bash rust/tests/run-integration.sh` on Linux, macOS, and Windows.
+
+During publication, `rust.yaml` handles formatting, Clippy, and Rust tests.
+`wheels.yaml` runs the same integration suite on all five release platforms
+using the CLI and engine installed from each standalone archive. The example
+plugin is a test fixture and stays out of the archive. Installed wheels get
+separate smoke tests. Both workflows must pass before publication.
+
+To rehearse this without publishing, run **Build and test wheels** in GitHub
+Actions with **test-archives** enabled.
+
 ## Mixed AWS workflow
 
 From the repository root, build the engine and plugin and run the offline AWS tests:
