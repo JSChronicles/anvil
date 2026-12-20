@@ -240,6 +240,8 @@ const CLOUD: &[(&str, &[&str])] = &[
             "list_account_member",
             "list_dns_record",
             "remove_account_member",
+            "list_account_waf_ruleset",
+            "list_zone_waf_ruleset",
         ],
     ),
     (
@@ -254,9 +256,27 @@ const CLOUD: &[(&str, &[&str])] = &[
             "list_code_scanning_alert",
             "list_dependabot_alert",
             "list_secret_scanning_alert",
+            "remove_member",
+            "remove_team",
+            "remove_team_member",
+            "search_code",
         ],
     ),
     ("gcp", &["get_project_info"]),
+    (
+        "gitlab",
+        &[
+            "audit_branch_protection",
+            "audit_repo_security_settings",
+            "audit_rulesets",
+            "list_code_scanning_alert",
+            "list_dependabot_alert",
+            "list_member",
+            "list_secret_scanning_alert",
+            "remove_member",
+            "search_code",
+        ],
+    ),
     (
         "datadog",
         &[

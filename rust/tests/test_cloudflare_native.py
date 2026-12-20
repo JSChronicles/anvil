@@ -31,17 +31,35 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
         def do_GET(self) -> None:
             url = urlsplit(self.path)
             query = parse_qs(url.query)
-            page = int(query["page"][0])
+            page = int(query.get("page", ["1"])[0])
             requests.append((url.path, page))
-            if url.path in (
-                "/v4/zones",
-                f"/v4/zones/{ZONE}/dns_records",
-            ) and self.headers.get("X-Auth-Key"):
+            if (
+                url.path in ("/v4/zones", f"/v4/zones/{ZONE}/dns_records")
+                and self.headers.get("X-Auth-Key")
+                or url.path.startswith(f"/v4/zones/{ZONE}/rulesets/")
+            ):
+                assert self.headers.get("X-Auth-Key")
                 assert self.headers["X-Auth-Key"] == "fixture-key"
                 assert self.headers["X-Auth-Email"] == "fixture@example.org"
             else:
                 assert self.headers["Authorization"] == "Bearer fixture-token"
             pages = 1
+            if "/rulesets/phases/" in url.path:
+                if "http_request_firewall_managed" in url.path:
+                    self.respond(
+                        {
+                            "success": True,
+                            "result": {
+                                "id": "waf",
+                                "name": "managed",
+                                "kind": "root",
+                                "rules": [{"enabled": False}, {}, {"enabled": True}],
+                            },
+                        }
+                    )
+                else:
+                    self.respond({"success": False}, 404)
+                return
             if url.path == "/v4/accounts":
                 result = [{"id": ACCOUNT}, {"id": "c" * 32}]
             elif url.path == "/v4/zones":
@@ -90,6 +108,7 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
                 "exclude": ["c" * 32],
                 "tasks": [
                     {"name": "list_zone"},
+                    {"name": "list_account_waf_ruleset"},
                     {
                         "name": "list_account_member",
                         "metadata": {"members": ["user2", "unknown"]},
@@ -112,7 +131,10 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
                         "api_key_env": "TEST_CF_KEY",
                     },
                 },
-                "tasks": [{"name": "list_dns_record", "metadata": {"max_results": 1}}],
+                "tasks": [
+                    {"name": "list_dns_record", "metadata": {"max_results": 1}},
+                    {"name": "list_zone_waf_ruleset"},
+                ],
             },
         ]
         (tmp_path / "cf.yaml").write_text(
@@ -169,6 +191,20 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
         for task in entities[0]["tasks"]:
             tasks[task["task_name"]] = task["result"]
     assert tasks["list_zone"]["zone_count"] == 1
+    for name in ("list_account_waf_ruleset", "list_zone_waf_ruleset"):
+        assert tasks[name] == {
+            "ruleset_count": 1,
+            "rulesets": [
+                {
+                    "id": "waf",
+                    "name": "managed",
+                    "phase": "http_request_firewall_managed",
+                    "kind": "root",
+                    "rule_count": 3,
+                    "enabled_rule_count": 2,
+                }
+            ],
+        }
     assert tasks["list_dns_record"]["records"] == [{"id": "one"}]
     assert tasks["list_account_member"] == {
         "member_count": 1,

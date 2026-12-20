@@ -51,3 +51,13 @@ serde.workspace = true
 serde_json.workspace = true
 serde-saphyr = "2"
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
+aws-sdk-route53domains = "1"
+aws-sdk-cloudfront = "1"
+aws-sdk-wafv2 = "1"
+aws-sdk-apigateway = "1"
+aws-sdk-appsync = "1"
+aws-sdk-cognitoidentityprovider = "1"
+aws-sdk-apprunner = "1"
+aws-sdk-bedrockagentcorecontrol = "1"
+aws-sdk-amplify = "1"
+csv = "1"

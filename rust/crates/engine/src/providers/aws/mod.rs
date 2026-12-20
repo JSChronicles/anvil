@@ -1,14 +1,22 @@
+mod billing_inventory;
 mod cleanup;
 mod iam_cleanup;
+mod iam_inventory;
+mod identity_assignments;
 mod identity_cleanup;
 mod inline_policies;
 mod inventory;
+mod lambda_cleanup;
 mod lambda_inventory;
 mod organization;
 mod reporting;
 mod sso_policies;
 mod stacks;
 mod trail_cleanup;
+mod vpc_cleanup;
+mod waf_inventory;
+
+use super::regions::{is_region_selector, select_regions};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -100,10 +108,6 @@ pub fn is_account_id(value: &str) -> bool {
 
 pub fn is_management_alias(value: &str) -> bool {
     value.eq_ignore_ascii_case("management") || value.eq_ignore_ascii_case("payer")
-}
-
-pub fn is_region_selector(value: &str) -> bool {
-    value == "all" || value.contains(['*', '?', '['])
 }
 
 pub fn default_regions() -> Vec<String> {
@@ -442,56 +446,6 @@ fn resolve_regions(
     select_regions("AWS", configured, available)
 }
 
-pub(crate) fn select_regions(
-    provider: &str,
-    configured: &[String],
-    available: &BTreeMap<String, bool>,
-) -> RunResult<Vec<String>> {
-    let mut effective = Vec::new();
-    let mut seen = HashSet::new();
-    for selector in configured {
-        let selected: Vec<_> = if selector == "all" {
-            available.keys().collect()
-        } else if is_region_selector(selector) {
-            let matcher = globset::GlobBuilder::new(selector)
-                .backslash_escape(false)
-                .build()?
-                .compile_matcher();
-            let matches: Vec<_> = available
-                .keys()
-                .filter(|region| matcher.is_match(region))
-                .collect();
-            if matches.is_empty() {
-                return Err(format!(
-                    "{provider} region selector {selector:?} matched no known regions"
-                )
-                .into());
-            }
-            matches
-        } else {
-            vec![selector]
-        };
-        for region in selected {
-            if seen.insert(region) {
-                if available.get(region) == Some(&true) {
-                    effective.push(region.clone());
-                } else if selector != "all" {
-                    anvil_task_contract::log(
-                        "WARNING",
-                        format_args!(
-                            "{provider} region {region:?} is unavailable and will be skipped"
-                        ),
-                    );
-                }
-            }
-        }
-    }
-    if effective.is_empty() {
-        return Err(format!("no effective {provider} regions remain after validation").into());
-    }
-    Ok(effective)
-}
-
 async fn discover_accounts(
     client: &aws_sdk_organizations::Client,
 ) -> RunResult<BTreeMap<String, String>> {
@@ -613,10 +567,23 @@ pub async fn run_native_task(
             lambda_inventory::run(invocation, session).await
         }
         "remove_iam_user" | "remove_iam_role" => iam_cleanup::remove(invocation, session).await,
+        "list_iam_role" | "list_iam_user" | "disable_old_access_key" => {
+            iam_inventory::run(invocation, session).await
+        }
+        "remove_lambda_version" => lambda_cleanup::run(invocation, session).await,
+        "remove_default_vpc" => vpc_cleanup::run(invocation, session).await,
+        "list_route53_domain" => billing_inventory::domains(invocation, session).await,
+        "list_storage_lens_usage" => billing_inventory::storage(invocation, session).await,
+        "list_waf_cloudfront_resource" | "list_waf_regional_resource" => {
+            waf_inventory::run(invocation, session).await
+        }
         "set_iam_account_alias" => iam_cleanup::alias(invocation, session).await,
         "remove_cloudformation_stack" => stacks::run(invocation, session).await,
         "remove_idc_user" | "remove_missing_group_assignments" => {
             identity_cleanup::run(invocation, session).await
+        }
+        "list_sso_permission_assignment" | "remove_unused_assigned_permission_set" => {
+            identity_assignments::run(invocation, session).await
         }
         "remove_non_org_cloudtrail" => trail_cleanup::run(invocation, session).await,
         _ => reporting::run(invocation, session).await,

@@ -1,10 +1,13 @@
 //! Token-authenticated GitHub workflows. Never forward a token to pagination URLs.
 use super::{Cloud, ScopedTarget};
-use anvil_task_contract::{Invocation, ProtocolResult, TaskResult};
+use anvil_task_contract::{Invocation, ProtocolResult, TaskResult, TaskStatus};
 use octocrab::{FromResponse, Octocrab};
 use reqwest::Url;
 use serde_json::{Map, Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 pub(super) const OPTIONS: &[&str] = &[
     "api_url",
@@ -239,7 +242,7 @@ impl Client {
             discovered.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
             ids = discovered;
         }
-        let kind = if plan.organization_tasks {
+        let kind = if plan.organization_tasks && plan.provider.mode == "organizations" {
             "organization"
         } else {
             "repository"
@@ -265,6 +268,10 @@ impl Client {
         let path = format!("/repos/{target}");
         let meta = &call.metadata;
         let (data, message) = match name {
+            "remove_member" | "remove_team" | "remove_team_member" => {
+                return self.remove(call).await;
+            }
+            "search_code" => return self.search(call).await,
             "list_team" | "list_member" | "list_team_member" => self.organization(call).await?,
             "audit_repo_security_settings" => {
                 let repo = self
@@ -534,6 +541,289 @@ impl Client {
             ),
         ))
     }
+
+    async fn delete(&self, path: &str) -> Option<&'static str> {
+        match self.0._delete(path, None::<&()>).await {
+            Ok(response) if response.status().is_success() => None,
+            Ok(response) if response.status().as_u16() == 404 => Some("UnknownObjectException"),
+            Ok(response) if response.status().as_u16() == 401 => Some("BadCredentialsException"),
+            _ => Some("GithubException"),
+        }
+    }
+
+    async fn remove(&self, call: &Invocation) -> ProtocolResult<TaskResult> {
+        let org = &call.execution_target_id;
+        if call.execution_target_type != "organization" {
+            return Err("GitHub removal requires an organization".into());
+        }
+        let task = call.task_name.as_str();
+        let team_task = task != "remove_member";
+        let membership = task == "remove_team_member";
+        let resource = if team_task { "teams" } else { "members" };
+        let selected = selectors(call.metadata.get(resource))?;
+        if selected.is_empty() {
+            return Err(format!("{task} requires metadata.{resource}").into());
+        }
+        let members = if membership {
+            let members = selectors(call.metadata.get("members"))?;
+            if members.is_empty() {
+                return Err("remove_team_member requires metadata.members".into());
+            }
+            members
+        } else {
+            vec![]
+        };
+        let available = self
+            .list(&format!("/orgs/{org}/{resource}"), &Value::Null, usize::MAX)
+            .await?;
+        let mut by_id = HashMap::new();
+        for row in &available {
+            for key in if team_task {
+                &["id", "slug"][..]
+            } else {
+                &["login"][..]
+            } {
+                if !row[*key].is_null() {
+                    by_id.insert(scalar(&row[*key]).to_ascii_lowercase(), row);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let mut actions = Vec::new();
+        for selector in &selected {
+            let found = by_id.get(&selector.to_ascii_lowercase());
+            if membership {
+                let Some(team) = found else {
+                    rows.extend(members.iter().map(
+                        |login| json!({"team":selector,"member":login,"status":"team_not_found"}),
+                    ));
+                    continue;
+                };
+                let slug = segment(&team["slug"])?;
+                let team_path = format!("/orgs/{org}/teams/{slug}");
+                let available = self
+                    .list(&format!("{team_path}/members"), &Value::Null, usize::MAX)
+                    .await?;
+                let by_login: HashMap<_, _> = available
+                    .iter()
+                    .filter_map(|row| {
+                        row["login"]
+                            .as_str()
+                            .map(|login| (login.to_ascii_lowercase(), row))
+                    })
+                    .collect();
+                for login in &members {
+                    let Some(member) = by_login.get(&login.to_ascii_lowercase()) else {
+                        rows.push(
+                            json!({"team":selector,"member":login,"status":"member_not_found"}),
+                        );
+                        continue;
+                    };
+                    let member_login = segment(&member["login"])?;
+                    let mut row = json!({"team":selector,"member":login});
+                    self.record_removal(
+                        call,
+                        &format!("{team_path}/memberships/{member_login}"),
+                        &format!("GitHub member {login} from team {selector} in {org}"),
+                        &mut row,
+                        &mut actions,
+                    )
+                    .await;
+                    rows.push(row);
+                }
+            } else {
+                let Some(row) = found else {
+                    rows.push(json!({"id":selector,"status":"not_found"}));
+                    continue;
+                };
+                let identifier = segment(&row[if team_task { "slug" } else { "login" }])?;
+                let noun = if team_task { "team" } else { "member" };
+                let mut row = json!({"id":selector});
+                self.record_removal(
+                    call,
+                    &format!("/orgs/{org}/{resource}/{identifier}"),
+                    &format!("GitHub {noun} {selector} from {org}"),
+                    &mut row,
+                    &mut actions,
+                )
+                .await;
+                rows.push(row);
+            }
+        }
+        let count = |status: &str| rows.iter().filter(|row| row["status"] == status).count();
+        let failed = count("failed");
+        let mut payload = json!({"requested_count": if membership { selected.len()*members.len() } else {selected.len()},"planned_count":count("planned"),"removed_count":count("removed"),"failed_count":failed});
+        let field = if membership { "memberships" } else { resource };
+        payload[field] = json!(rows);
+        let mut result = TaskResult::success(call, payload);
+        result.actions = actions;
+        if failed > 0 {
+            result.status = TaskStatus::Error;
+            result.error = Some(format!("{task} failed for one or more GitHub {field}"));
+        }
+        Ok(result)
+    }
+
+    async fn record_removal(
+        &self,
+        call: &Invocation,
+        path: &str,
+        description: &str,
+        row: &mut Value,
+        actions: &mut Vec<String>,
+    ) {
+        if call.dry_run {
+            row["status"] = json!("planned");
+            actions.push(format!("(dry-run) Would remove {description}"));
+        } else if let Some(error) = self.delete(path).await {
+            row["status"] = json!("failed");
+            row["error"] = json!(error);
+        } else {
+            row["status"] = json!("removed");
+            actions.push(format!("Removed {description}"));
+        }
+    }
+
+    async fn search(&self, call: &Invocation) -> ProtocolResult<TaskResult> {
+        let meta = &call.metadata;
+        let text = |key: &str| -> ProtocolResult<Option<&str>> {
+            match meta.get(key).filter(|v| !v.is_null()) {
+                None => Ok(None),
+                Some(value) => value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(Some)
+                    .ok_or_else(|| {
+                        format!("search_code expects metadata.{key} to be a non-empty string")
+                            .into()
+                    }),
+            }
+        };
+        let qualifier = match call.execution_target_type.as_str() {
+            "organization" => "org",
+            "repository" => "repo",
+            _ => return Err("invalid GitHub search target".into()),
+        };
+        let mut query = format!(
+            "{} {qualifier}:{}",
+            text("query")?.ok_or("search_code requires metadata.query")?,
+            call.execution_target_id
+        );
+        for key in ["language", "path", "extension", "filename"] {
+            if let Some(value) = text(key)? {
+                let value = if value.chars().any(char::is_whitespace) {
+                    format!("\"{value}\"")
+                } else {
+                    value.to_owned()
+                };
+                query.push_str(&format!(" {key}:{value}"));
+            }
+        }
+        let limit = maximum(meta, 100)?;
+        let highlight = meta
+            .get("highlight")
+            .unwrap_or(&Value::Bool(false))
+            .as_bool()
+            .ok_or("highlight must be boolean")?;
+        let mut items = Vec::new();
+        let mut total = Value::Null;
+        let mut incomplete = Value::Null;
+        let size = limit.min(100);
+        for page in 1..=10 {
+            let mut url = Url::parse("https://api.github.com/search/code")?;
+            url.query_pairs_mut()
+                .append_pair("q", &query)
+                .append_pair("per_page", &size.to_string())
+                .append_pair("page", &page.to_string());
+            let mut headers = reqwest::header::HeaderMap::new();
+            if highlight {
+                headers.insert(
+                    "accept",
+                    reqwest::header::HeaderValue::from_static(
+                        "application/vnd.github.text-match+json",
+                    ),
+                );
+            }
+            let response = self
+                .0
+                ._get_with_headers(
+                    format!("{}?{}", url.path(), url.query().unwrap_or_default()),
+                    Some(headers),
+                )
+                .await
+                .map_err(|_| "GitHub search_code request failed")?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "GitHub search_code API request failed (HTTP {})",
+                    response.status().as_u16()
+                )
+                .into());
+            }
+            let data = Value::from_response(response)
+                .await
+                .map_err(|_| "invalid GitHub search response")?;
+            if page == 1 {
+                total = data["total_count"].clone();
+                incomplete = data["incomplete_results"].clone();
+            }
+            let rows = data["items"]
+                .as_array()
+                .ok_or("missing GitHub search items")?;
+            for item in rows.iter().take(limit - items.len()) {
+                let mut row = json!({"repository":item["repository"]["full_name"].as_str().or_else(|| item["repository"]["name"].as_str()),"path":item["path"],"name":item["name"],"sha":item["sha"],"url":item["url"],"html_url":item["html_url"]});
+                if item["score"].is_number() {
+                    row["score"] = item["score"].clone();
+                }
+                if highlight {
+                    row["text_matches"] = json!(
+                        item["text_matches"]
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|matched| project(
+                                matched,
+                                &["object_url", "fragment", "matches", "property"]
+                            ))
+                            .collect::<ProtocolResult<Vec<_>>>()?
+                    );
+                }
+                items.push(row);
+            }
+            if rows.len() < size
+                || items.len() == limit
+                || total
+                    .as_u64()
+                    .is_some_and(|count| items.len() as u64 >= count)
+            {
+                break;
+            }
+        }
+        let mut result = TaskResult::success(
+            call,
+            json!({"query":query,"total_count":total,"incomplete_results":incomplete,"returned_count":items.len(),"items":items}),
+        );
+        result.actions.push(format!(
+            "Searched GitHub code for {} {} region {}; returned {} result(s)",
+            call.execution_target_type,
+            call.execution_target_id,
+            call.region,
+            items.len()
+        ));
+        Ok(result)
+    }
+}
+
+fn segment(value: &Value) -> ProtocolResult<&str> {
+    value
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })
+        .ok_or_else(|| "invalid GitHub resource identifier".into())
 }
 
 fn maximum(meta: &Map<String, Value>, default: usize) -> ProtocolResult<usize> {

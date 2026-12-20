@@ -394,7 +394,7 @@ fn selectors(task: &Invocation, required: bool) -> ProtocolResult<Option<Vec<&st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_cloud::tests::{fixture, invocation};
+    use crate::providers::native_cloud::tests::{fixture, invocation};
 
     #[tokio::test]
     async fn native_datadog_paginates_and_preserves_partial_disable_results() {

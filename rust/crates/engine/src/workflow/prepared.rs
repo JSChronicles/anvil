@@ -12,9 +12,9 @@ use tokio::sync::OnceCell;
 use tokio::sync::oneshot;
 
 use super::dependencies::TaskGraph;
-use super::scoped::{Scope, ScopedExecution, ScopedTarget};
+use super::scoped::{Scope, ScopedExecution};
 use super::{Task, timestamp};
-use crate::native_cloud;
+use crate::providers::{Cloud, ScopedTarget, native_cloud};
 
 #[derive(Deserialize)]
 struct Plan {
@@ -257,7 +257,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
         metadata,
     } = read_message(&mut io::stdin().lock())?;
     let session = if let Some(target) = cloud {
-        let config = super::cloud::Cloud::parse(&target, include.as_deref(), exclude.as_deref())?;
+        let config = Cloud::parse(&target, include.as_deref(), exclude.as_deref())?;
         let (runtime, targets) = match config.resolve().await {
             Ok(resolved) => resolved,
             Err(error) => {

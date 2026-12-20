@@ -518,7 +518,10 @@ pub fn run_all(
                             Some("gcp" | "datadog" | "azure" | "cloudflare")
                         )
                     {
-                        if target["provider"]["name"] == "github" {
+                        if matches!(
+                            target["provider"]["name"].as_str(),
+                            Some("github" | "gitlab")
+                        ) {
                             checks.retain(|entry| entry["target"] != target["name"]);
                         }
                         checks.push(adapter(

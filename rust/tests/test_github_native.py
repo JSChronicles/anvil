@@ -105,10 +105,45 @@ def github(tmp_path: Path) -> Iterator[list[str]]:
                 )
             elif path == "/orgs/example/teams/engineering/members":
                 self.reply([{"login": "Alex", "ignore": True}])
+            elif path == "/search/code":
+                assert query["q"][0] in {
+                    "needle org:example language:Python",
+                    "needle repo:example/project language:Python",
+                }
+                assert "text-match" in self.headers["Accept"]
+                self.reply(
+                    {
+                        "total_count": 1,
+                        "incomplete_results": False,
+                        "items": [
+                            {
+                                "repository": {"full_name": "example/project"},
+                                "path": "app.py",
+                                "name": "app.py",
+                                "sha": "abc",
+                                "url": "https://example.invalid",
+                                "html_url": "https://example.invalid/app.py",
+                                "score": 1.0,
+                                "text_matches": [{"fragment": "needle"}],
+                            }
+                        ],
+                    }
+                )
             elif path == "/repos/example/project/branches/fail/protection":
                 self.reply({"message": "profile-token"}, 403)
             else:
                 self.reply({"message": "unexpected route"}, 400)
+
+        def do_DELETE(self) -> None:
+            path = urlsplit(self.path).path.removeprefix("/api/v3")
+            requests.append(f"DELETE {path}")
+            assert path in {
+                "/orgs/example/members/Alex",
+                "/orgs/example/teams/engineering",
+                "/orgs/example/teams/engineering/memberships/Alex",
+            }
+            self.send_response(204)
+            self.end_headers()
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         (tmp_path / "anvil.toml").write_text(
@@ -303,3 +338,54 @@ def test_direct_repository(tmp_path: Path, github: list[str]) -> None:
         "--dry-run",
     )
     assert github == ["/repos/example/direct"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_native_search_and_removal(
+    tmp_path: Path, github: list[str], dry_run: bool
+) -> None:
+    """Exercise the remaining four native GitHub tasks against the fixture."""
+    org = target(
+        "organization",
+        ["remove_member", "remove_team_member", "remove_team"],
+        members=["alex", "missing"],
+        teams=["2", "missing"],
+    )
+    search = target(
+        "search", ["search_code"], query="needle", language="Python", highlight=True
+    )
+    repo = target(
+        "repository-search",
+        ["search_code"],
+        query="needle",
+        language="Python",
+        highlight=True,
+    )
+    repo["provider"]["mode"] = "repositories"
+    repo["include"] = ["example/project"]
+    (tmp_path / "remaining.yaml").write_text(
+        json.dumps({"schema_version": 2, "targets": [org, search, repo]}),
+        encoding="utf-8",
+    )
+    invoke(
+        tmp_path,
+        "run",
+        "--config-file",
+        "remaining.yaml",
+        *(["--dry-run"] if dry_run else []),
+    )
+    deletes = [path for path in github if path.startswith("DELETE")]
+    assert len(deletes) == (0 if dry_run else 3)
+    records = next((tmp_path / "results/remaining").iterdir()) / "targets"
+    for file in records.glob("*.json"):
+        entity = json.loads(file.read_bytes())["entities"][0]
+        for task in entity["tasks"]:
+            assert task["task_engine"] == "rust"
+            result = task["result"]
+            if task["task_name"] == "search_code":
+                assert result["returned_count"] == 1
+                assert result["items"][0]["text_matches"] == [{"fragment": "needle"}]
+                assert result["query"].endswith("language:Python")
+            else:
+                assert result["planned_count"] == int(dry_run)
+                assert result["removed_count"] == int(not dry_run)

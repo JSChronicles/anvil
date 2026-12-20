@@ -80,11 +80,16 @@ pub(super) fn validate(plan: &Cloud, target: &Value) -> ProtocolResult<()> {
     for task in target["tasks"].as_array().into_iter().flatten() {
         let name = task["name"].as_str().unwrap_or_default();
         match name {
-            "list_zone" | "list_account_member" | "remove_account_member" if !accounts => {
+            "list_zone"
+            | "list_account_member"
+            | "remove_account_member"
+            | "list_account_waf_ruleset"
+                if !accounts =>
+            {
                 return Err(format!("{name} requires accounts mode").into());
             }
-            "list_dns_record" if accounts => {
-                return Err("list_dns_record requires zones mode".into());
+            "list_dns_record" | "list_zone_waf_ruleset" if accounts => {
+                return Err(format!("{name} requires zones mode").into());
             }
             "list_zone" | "list_account_member" | "list_dns_record" | "remove_account_member" => (),
             _ => continue,
@@ -293,6 +298,25 @@ impl Client {
             .and_then(Value::as_u64)
             .unwrap_or(1000) as usize;
         let (data, action) = match call.task_name.as_str() {
+            "list_account_waf_ruleset" | "list_zone_waf_ruleset" => {
+                let scope = if call.task_name == "list_account_waf_ruleset" {
+                    "account"
+                } else {
+                    "zone"
+                };
+                if call.execution_target_type != scope {
+                    return Err(format!("{} requires a {scope} target", call.task_name).into());
+                }
+                let rulesets = self.waf_rulesets(scope, target).await?;
+                (
+                    json!({"ruleset_count":rulesets.len(),"rulesets":rulesets}),
+                    format!(
+                        "Found {} WAF ruleset(s) on Cloudflare {scope} {}",
+                        rulesets.len(),
+                        call.execution_target_name
+                    ),
+                )
+            }
             "list_zone" => {
                 let rows = self.list("zones", Some(target), limit).await?;
                 (
@@ -345,6 +369,37 @@ impl Client {
         let mut result = TaskResult::success(call, data);
         result.actions.push(action);
         Ok(result)
+    }
+
+    async fn waf_rulesets(&self, scope: &str, target: &str) -> ProtocolResult<Vec<Value>> {
+        let mut rulesets = Vec::new();
+        for phase in [
+            "http_request_firewall_managed",
+            "http_request_firewall_custom",
+            "http_ratelimit",
+        ] {
+            let url = self.base.join(&format!(
+                "{scope}s/{target}/rulesets/phases/{phase}/entrypoint"
+            ))?;
+            let response = self.http.get(url).send().await?;
+            if response.status().as_u16() == 404 {
+                continue;
+            }
+            let data: Value = response.error_for_status()?.json().await?;
+            let ruleset = data
+                .get("result")
+                .filter(|v| v.is_object())
+                .ok_or("invalid Cloudflare WAF ruleset response")?;
+            if data["success"] == false {
+                return Err("Cloudflare WAF ruleset request failed".into());
+            }
+            let rules = ruleset["rules"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            rulesets.push(json!({"id":ruleset["id"],"name":ruleset["name"],"phase":phase,"kind":ruleset["kind"],"rule_count":rules.len(),"enabled_rule_count":rules.iter().filter(|rule| rule["enabled"] != false).count()}));
+        }
+        Ok(rulesets)
     }
 
     async fn remove(&self, call: &Invocation) -> ProtocolResult<TaskResult> {

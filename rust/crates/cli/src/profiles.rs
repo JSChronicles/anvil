@@ -118,6 +118,7 @@ pub fn resolve(jobs: &mut [(PathBuf, Value)]) -> Result<()> {
                     ],
                 ),
                 Some("datadog") => ("datadog", &OPTIONS),
+                Some("gitlab") => ("gitlab", &["url", "auth_type", "token_env", "ca_cert_path"]),
                 Some("cloudflare") => (
                     "cloudflare",
                     &["api_token_env", "api_key_env", "api_email_env", "base_url"],

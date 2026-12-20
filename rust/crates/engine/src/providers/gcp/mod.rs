@@ -152,7 +152,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_cloud::tests::{fixture, invocation};
+    use crate::providers::native_cloud::tests::{fixture, invocation};
     use google_cloud_auth::credentials::anonymous;
 
     #[tokio::test]

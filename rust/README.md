@@ -26,8 +26,9 @@ any native provider. Folder components use the existing directory layout.
 | Provider | Native modes | Built-in tasks |
 | --- | --- | --- |
 | AWS | `organization`, `accounts` | [AWS inventories, reports, and cleanup](#native-aws-tasks) |
-| Cloudflare | `accounts`, `zones` | `list_zone`, `list_account_member`, `list_dns_record`, `remove_account_member` |
-| GitHub via Octocrab | `organizations`, `repositories` | `list_member`, `list_team`, `list_team_member`, `audit_branch_protection`, `audit_repo_security_settings`, `audit_rulesets`, `list_code_scanning_alert`, `list_dependabot_alert`, `list_secret_scanning_alert` |
+| Cloudflare | `accounts`, `zones` | `list_zone`, `list_account_member`, `list_dns_record`, `remove_account_member`, `list_account_waf_ruleset`, `list_zone_waf_ruleset` |
+| GitHub via Octocrab | `organizations`, `repositories` | `list_member`, `list_team`, `list_team_member`, `audit_branch_protection`, `audit_repo_security_settings`, `audit_rulesets`, `list_code_scanning_alert`, `list_dependabot_alert`, `list_secret_scanning_alert`, `remove_member`, `remove_team`, `remove_team_member`, `search_code` |
+| GitLab | `groups`, `projects` | `list_member`, `remove_member`, `audit_branch_protection`, `audit_repo_security_settings`, `audit_rulesets`, `list_code_scanning_alert`, `list_dependabot_alert`, `list_secret_scanning_alert`, `search_code` |
 | GCP | `projects` | `get_project_info` |
 | Datadog | `organization` | `list_user`, `list_monitor`, `list_dashboard`, `disable_user` |
 | Azure public cloud | `subscriptions`, `tenant` | `count_resource_groups` |
@@ -43,10 +44,24 @@ owner logins. Give organization membership tasks their own target. Repository
 audits in organizations mode discover visible repositories. Both modes require
 `include` and allow narrowing with `--include`. Neither accepts `exclude`.
 See the [multi-target example](../examples/14-github-multi-target.yaml).
-GitHub App, netrc and GitHub CLI credentials, `search_code`, removal tasks and
-Python plugins use the existing Python adapter for the selected target.
+Configure `search_code` in its own target. Membership removal honors `--dry-run`.
+GitHub App, netrc and GitHub CLI credentials and Python plugins use the existing
+Python adapter for the selected target.
 Install `anvil[github]` in that environment. Native member listings project
 the identity fields returned by the list API without extra per-user lookups.
+
+GitLab uses `provider.options.token_env` and supports `auth_type: private` or
+`oauth`, custom instance URLs, CA certificates, and named or default profiles.
+Both modes accept numeric IDs or full paths in `include` and `exclude`.
+Only projects support security audits and code search. Member removal applies
+to direct memberships and honors `--dry-run`. The vulnerability tasks use the
+GitLab project vulnerability REST API, which requires security dashboard access
+and is being deprecated by GitLab.
+Native GitLab reads retry transient failures up to four times, honoring
+`Retry-After` within the retry budget. Each paginated collection is limited to
+10,000 pages or ten minutes and fails explicitly if the limit is exceeded.
+Member deletions use a single HTTP attempt per selector.
+See the [GitLab examples](../examples/25-gitlab-simple-project.yaml).
 
 Cloudflare uses `CLOUDFLARE_API_TOKEN` or the paired `CLOUDFLARE_API_KEY` and
 `CLOUDFLARE_EMAIL`. Existing profiles and environment variable overrides work
@@ -74,9 +89,9 @@ compare implementations. Check `task_engine` in the task records.
 
 | Scope | Inventory and reporting | Changes resources unless dry-run is enabled |
 | --- | --- | --- |
-| Region | `count_vpc`, `count_subnets_with_timings`, `compare_asg_to_cluster_instances`, `list_lambdas_by_runtime`, `detect_deprecated_lambda_runtimes`, `list_non_org_cloudtrail`, `inactive_account_resource_signal` | `remove_non_org_cloudtrail` |
-| Account | `get_aws_inline_policies` | `remove_cloudformation_stack`, `remove_iam_role`, `remove_iam_user`, `set_iam_account_alias` |
-| Configured target | `get_aws_sso_inline_policies`, `get_organization_structure`, `inactive_account_context`, `inactive_account_cost_signal`, `inactive_account_cloudtrail_signal`, `inactive_account_report` | `remove_idc_user`, `remove_missing_group_assignments` |
+| Region | `count_vpc`, `count_subnets_with_timings`, `compare_asg_to_cluster_instances`, `list_lambdas_by_runtime`, `detect_deprecated_lambda_runtimes`, `list_non_org_cloudtrail`, `inactive_account_resource_signal`, `list_waf_regional_resource` | `remove_non_org_cloudtrail`, `remove_default_vpc`, `remove_lambda_version` |
+| Account | `get_aws_inline_policies`, `list_iam_role`, `list_iam_user`, `list_route53_domain`, `list_waf_cloudfront_resource` | `remove_cloudformation_stack`, `remove_iam_role`, `remove_iam_user`, `set_iam_account_alias`, `disable_old_access_key` |
+| Configured target | `get_aws_sso_inline_policies`, `get_organization_structure`, `inactive_account_context`, `inactive_account_cost_signal`, `inactive_account_cloudtrail_signal`, `inactive_account_report`, `list_sso_permission_assignment`, `list_storage_lens_usage` | `remove_idc_user`, `remove_missing_group_assignments`, `remove_unused_assigned_permission_set` |
 
 Use `--dry-run` to inspect the selected resources and actions before running
 cleanup. Account tasks use the first resolved region, including CloudFormation.
@@ -352,6 +367,21 @@ Native wheels and the container install the Rust executable as `anvil` alongside
 - [Task contract](crates/task-contract) defines the protocol shared by the engine and task plugins.
 - [Examples](examples) contains sample workflows and a standalone task plugin.
 - [Benchmarks](benchmarks) and [integration tests](tests) exercise the Rust and Python engines.
+
+## Built-in provider layout
+
+Each native provider owns a directory under `crates/engine/src/providers/<provider>/`.
+Start in its `mod.rs` for the client, discovery and task dispatch. Keep related
+handlers in that directory, following the AWS inventory and cleanup modules.
+The parent `providers/mod.rs` coordinates cloud plans and defines resolved
+targets. Shared region selection lives in `providers/regions.rs`.
+Scheduling, dependency ordering and worker management live in `workflow.rs`
+and `workflow/`.
+
+Register built-in AWS tasks by scope in `crates/task-contract/src/lib.rs`.
+For other native providers, update the `CLOUD` catalog in
+`crates/cli/src/extensions.rs` and check mode validation and dispatch.
+For independently compiled extensions, follow the [folder conventions](#folder-conventions).
 
 ## Local noop benchmark
 

@@ -212,8 +212,8 @@ def test_reports(
     assert len(list((run / "reports").glob("*.html"))) == 2
 
 
-def test_mixed_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:
-    """Only start Python for an installed task. Retry the failed Rust task alone."""
+def test_native_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:
+    """Run the migrated IAM inventory and retry the failed Rust task alone."""
     config = tmp_path / "retry.yaml"
     target = {
         "name": "hybrid",
@@ -230,7 +230,7 @@ def test_mixed_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:
     )
     env = {
         **aws_environment,
-        "ANVIL_PYTHON": sys.executable,
+        "ANVIL_PYTHON": str(tmp_path / "missing-python"),
         "PYTHONPATH": str(ROOT / "src"),
     }
     cli = BINARY.with_name("anvil" + BINARY.suffix)
@@ -247,11 +247,11 @@ def test_mixed_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:
     payload = json.loads((run / "targets/hybrid.json").read_bytes())
     assert payload["provider_engine"] == "rust"
     assert [task["task_engine"] for task in payload["entities"][0]["tasks"]] == [
-        "python",
+        "rust",
         "rust",
     ]
     summary = json.loads((run / "summary.json").read_bytes())
-    assert summary["targets"][0]["task_engines"] == ["rust", "python"]
+    assert summary["targets"][0]["task_engines"] == ["rust"]
     assert [task["status"] for task in payload["entities"][0]["tasks"]] == [
         "success",
         "error",

@@ -8,7 +8,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{datadog, gcp};
+use super::{datadog, gcp};
 
 #[derive(Deserialize)]
 #[serde(tag = "provider", rename_all = "snake_case")]

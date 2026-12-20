@@ -1,18 +1,31 @@
 //! Provider policy for the standalone scheduler. Credentials stay in the engine.
+pub(crate) mod aws;
+mod azure;
 mod cloudflare;
+mod datadog;
+mod gcp;
 mod github;
+mod gitlab;
+pub(crate) mod native_cloud;
+pub(crate) mod regions;
 use std::collections::BTreeMap;
 
 use anvil_task_contract::{Invocation, ProtocolResult, TaskResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::scoped::ScopedTarget;
-use crate::{
-    azure,
-    native_cloud::{Session, Settings},
-    provider::{is_region_selector, select_regions},
-};
+use native_cloud::{Session, Settings};
+use regions::{is_region_selector, select_regions};
+
+#[derive(Deserialize)]
+pub(crate) struct ScopedTarget {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub regions: Vec<String>,
+    pub metadata: serde_json::Map<String, Value>,
+}
 
 #[derive(Deserialize)]
 pub struct Cloud {
@@ -38,12 +51,17 @@ struct Provider {
 pub enum Runtime {
     Cloud(Session),
     Github(Box<github::Client>),
+    Gitlab(gitlab::Client),
     Cloudflare(cloudflare::Client),
     Azure(azure::Session),
 }
 impl Runtime {
     pub async fn task(&self, call: &Invocation) -> TaskResult {
         match self {
+            Self::Gitlab(client) => client
+                .run(call)
+                .await
+                .unwrap_or_else(|err| TaskResult::failure(call, err.to_string())),
             Self::Github(client) => client
                 .run(call)
                 .await
@@ -74,6 +92,11 @@ impl Cloud {
                 ("github", "organizations" | "repositories") => {
                     plan.organization_tasks = github::validate(&plan, target)?;
                     (github::OPTIONS, "global")
+                }
+                ("gitlab", "groups" | "projects") => {
+                    plan.discover = plan.include.is_none();
+                    gitlab::validate(&plan)?;
+                    (gitlab::OPTIONS, "global")
                 }
                 ("cloudflare", "accounts" | "zones") => {
                     plan.discover = plan.include.is_none();
@@ -174,7 +197,7 @@ impl Cloud {
             }
             if let Some(filter) = include {
                 ids.retain(|id| filter.contains(id));
-                if ids.is_empty() {
+                if ids.is_empty() && plan.provider.name != "gitlab" {
                     return Err("no configured target matches --include".into());
                 }
             }
@@ -184,6 +207,9 @@ impl Cloud {
         }
         if plan.provider.name == "cloudflare" {
             cloudflare::validate_ids(&plan)?;
+        }
+        if plan.provider.name == "gitlab" {
+            gitlab::validate(&plan)?;
         }
         Ok(plan)
     }
@@ -205,6 +231,11 @@ impl Cloud {
     }
 
     async fn open(&self) -> ProtocolResult<Runtime> {
+        if self.provider.name == "gitlab" {
+            let client = gitlab::Client::new(&self.provider.options)?;
+            client.authenticate().await?;
+            return Ok(Runtime::Gitlab(client));
+        }
         if self.provider.name == "github" {
             return Ok(Runtime::Github(Box::new(github::Client::new(
                 &self.provider.options,
@@ -250,6 +281,10 @@ impl Cloud {
     pub async fn resolve(&self) -> ProtocolResult<(Runtime, Vec<ScopedTarget>)> {
         let session = self.open().await?;
         if let Runtime::Github(client) = &session {
+            let targets = client.resolve(self).await?;
+            return Ok((session, targets));
+        }
+        if let Runtime::Gitlab(client) = &session {
             let targets = client.resolve(self).await?;
             return Ok((session, targets));
         }

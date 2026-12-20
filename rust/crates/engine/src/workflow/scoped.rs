@@ -4,9 +4,9 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Instant;
 
+use crate::providers::ScopedTarget;
 use anvil_task_contract::{Invocation, ProtocolResult, TaskResult, TaskStatus};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
 
@@ -14,7 +14,7 @@ use super::{
     Dispatch, Execution, Progress, SettledTask, Task, TimedTask, dependencies,
     dependencies::TaskGraph, timestamp, unsuccessful,
 };
-use crate::provider::{Account, AwsPlan, AwsRuntime, RegionalSession};
+use crate::providers::aws::{Account, AwsPlan, AwsRuntime, RegionalSession};
 
 #[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Scope {
@@ -35,16 +35,6 @@ impl FromStr for Scope {
             _ => Err(format!("unknown task scope {value:?}").into()),
         }
     }
-}
-
-#[derive(Deserialize)]
-pub(super) struct ScopedTarget {
-    pub id: String,
-    pub name: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub regions: Vec<String>,
-    pub metadata: Map<String, Value>,
 }
 
 pub(super) struct ScopedExecution<'a> {

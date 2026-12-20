@@ -76,6 +76,7 @@ impl Row {
                 "aws" | "gcp" => provider.to_ascii_uppercase(),
                 "azure" => "Azure".into(),
                 "github" => "GitHub".into(),
+                "gitlab" => "GitLab".into(),
                 "cloudflare" => "Cloudflare".into(),
                 "datadog" => "Datadog".into(),
                 _ => provider,

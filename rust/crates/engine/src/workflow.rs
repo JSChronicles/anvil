@@ -1,4 +1,3 @@
-mod cloud;
 mod dependencies;
 mod prepared;
 mod scoped;
@@ -22,11 +21,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::provider::{
+use crate::providers::aws::{
     Account, AwsIdentity, AwsMode, AwsOptions, AwsPlan, AwsRuntime, OrganizationDiscoveryCache,
-    RegionalSession, default_regions, is_account_id, is_management_alias, is_region_selector,
-    run_native_task,
+    RegionalSession, default_regions, is_account_id, is_management_alias, run_native_task,
 };
+use crate::providers::{Cloud, regions::is_region_selector};
 use crate::task_plugins::registered_executable;
 use dependencies::{DataReference, TaskGraph};
 use scoped::Scope;
@@ -907,9 +906,9 @@ pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
             }
             if matches!(
                 target["provider"]["name"].as_str(),
-                Some("gcp" | "datadog" | "azure" | "cloudflare" | "github")
+                Some("gcp" | "datadog" | "azure" | "cloudflare" | "github" | "gitlab")
             ) {
-                let cloud = cloud::Cloud::parse(target, options.include, options.exclude)?;
+                let cloud = Cloud::parse(target, options.include, options.exclude)?;
                 if auth {
                     checks.push(cloud.auth().await);
                 }
@@ -927,7 +926,7 @@ async fn authenticate(target: &Target) -> (ProtocolResult<AwsIdentity>, Value) {
     let service_error = identity
         .as_ref()
         .err()
-        .and_then(|error| error.downcast_ref::<crate::provider::CallerIdentityError>());
+        .and_then(|error| error.downcast_ref::<crate::providers::aws::CallerIdentityError>());
     let auth = json!({
         "target": target.name,
         "status": if identity.is_ok() { "success" } else { "error" },

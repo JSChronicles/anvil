@@ -1,8 +1,4 @@
-mod azure;
-mod datadog;
-mod gcp;
-mod native_cloud;
-mod provider;
+mod providers;
 mod task_plugins;
 mod workflow;
 
@@ -12,7 +8,7 @@ use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 use anvil_task_contract::{Invocation, ProtocolResult as RunResult, TaskResult};
-use provider::{
+use providers::aws::{
     AwsIdentity, AwsMode, AwsOptions, OrganizationDiscoveryCache, is_account_id, run_native_task,
 };
 use serde::Serialize;
@@ -42,7 +38,9 @@ async fn main() -> RunResult<()> {
             "check-auth" => return workflow::validate(options, true).await,
             "run-prepared" if options.is_empty() => return workflow::run_prepared().await,
             "run-extensions" if options.is_empty() => return workflow::run_extensions().await,
-            "provider-operation" if options.is_empty() => return native_cloud::operation().await,
+            "provider-operation" if options.is_empty() => {
+                return providers::native_cloud::operation().await;
+            }
             "register-task-plugin" => return task_plugins::register(options),
             "benchmark-workflow" => {
                 wait_for_benchmark_controller()?;

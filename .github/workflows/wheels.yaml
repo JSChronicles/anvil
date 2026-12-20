@@ -100,7 +100,7 @@ jobs:
         run: |
           cargo +stable test --release --locked --workspace --manifest-path rust/Cargo.toml
           uv run --locked --python 3.14 --extra aws --extra azure \
-            --extra cloudflare --extra datadog --extra gcp pytest -o addopts= rust/tests -q
+            --extra cloudflare --extra datadog --extra gcp --extra gitlab pytest -o addopts= rust/tests -q
       - name: Build the Rust engine in the manylinux environment
         if: runner.os == 'Linux'
         env:

@@ -166,6 +166,9 @@ pub fn write_message(message: &impl Serialize, writer: &mut impl Write) -> Proto
 
 /// Built-in AWS tasks that run once for the configured target.
 pub const AWS_CONFIGURED_TASKS: &[&str] = &[
+    "list_storage_lens_usage",
+    "list_sso_permission_assignment",
+    "remove_unused_assigned_permission_set",
     "remove_idc_user",
     "remove_missing_group_assignments",
     "get_aws_sso_inline_policies",
@@ -177,6 +180,11 @@ pub const AWS_CONFIGURED_TASKS: &[&str] = &[
 ];
 /// Built-in AWS tasks that run once per account across all selected regions.
 pub const AWS_ACCOUNT_TASKS: &[&str] = &[
+    "list_waf_cloudfront_resource",
+    "list_route53_domain",
+    "list_iam_role",
+    "list_iam_user",
+    "disable_old_access_key",
     "remove_cloudformation_stack",
     "remove_iam_role",
     "remove_iam_user",
@@ -185,6 +193,9 @@ pub const AWS_ACCOUNT_TASKS: &[&str] = &[
 ];
 /// Built-in AWS tasks that run per account and region.
 pub const AWS_REGIONAL_TASKS: &[&str] = &[
+    "list_waf_regional_resource",
+    "remove_default_vpc",
+    "remove_lambda_version",
     "remove_non_org_cloudtrail",
     "count_subnets_with_timings",
     "compare_asg_to_cluster_instances",
