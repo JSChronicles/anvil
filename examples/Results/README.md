@@ -5,12 +5,7 @@
 <!-- PROJECT LOGO -->
 <br />
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../images/anvil-logo-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="../../images/anvil-logo-light.png">
-    <img src="../../images/anvil-logo-light.png" alt="Anvil logo" width="420">
-  </picture>
-  </a>
+  <img src="../../images/anvil-logo.png" alt="Anvil logo" width="420">
 
   <h3 align="center">README</h3>
 
