@@ -28,7 +28,8 @@ try {
         throw 'Archive checksum mismatch.'
     }
     $files = @('anvil-rust-engine.exe', 'anvil.exe')
-    tar.exe -xzf $package -C $temp.FullName @files
+    # Git Bash's tar interprets a Windows drive letter as a remote host.
+    & "$env:SystemRoot\System32\tar.exe" -xzf $package -C $temp.FullName @files
     if ($LASTEXITCODE) { throw 'Archive extraction failed.' }
     foreach ($file in $files) {
         $item = Get-Item -LiteralPath (Join-Path $temp.FullName $file)
