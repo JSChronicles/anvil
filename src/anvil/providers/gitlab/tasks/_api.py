@@ -1,5 +1,7 @@
 """Shared python-gitlab task helpers."""
 
+from collections.abc import Mapping
+
 from anvil.providers.tasks._task_helpers import (
     bounded,
     metadata_int,
@@ -77,9 +79,27 @@ def list_vulnerability_alerts(
                     f"{task_name} expects metadata.{key} to be a non-empty string"
                 )
             parameters[key] = value.strip()
-    return list_manager(
-        task_name=task_name,
-        manager=getattr(project, "vulnerabilities", None),
-        metadata=metadata,
-        **parameters,
+    manager = getattr(project, "vulnerabilities", None)
+    if manager is not None:
+        return list_manager(
+            task_name=task_name, manager=manager, metadata=metadata, **parameters
+        )
+
+    # python-gitlab 8.x has no project vulnerability manager. Its low-level
+    # iterator still provides authentication, pagination and retry handling.
+    operation = getattr(getattr(session, "client", None), "http_list", None)
+    if not callable(operation):
+        raise RuntimeError("python-gitlab client does not expose http_list()")
+    maximum = metadata_int(task_name=task_name, metadata=metadata, key="max_results")
+    rows = operation(
+        f"/projects/{int(execution_target_id)}/vulnerabilities", iterator=True
+    )
+    return bounded(
+        (
+            row
+            for row in rows
+            if isinstance(row, Mapping)
+            and all(row.get(key) == value for key, value in parameters.items())
+        ),
+        max_results=maximum,
     )

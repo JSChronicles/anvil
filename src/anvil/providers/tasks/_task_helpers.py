@@ -149,7 +149,7 @@ def json_safe(value: object) -> object:
         return {str(key): json_safe(item) for key, item in value.items()}
     if isinstance(value, list | tuple | set):
         return [json_safe(item) for item in value]
-    for method_name in ("to_dict", "as_dict"):
+    for method_name in ("to_dict", "as_dict", "asdict"):
         method = getattr(value, method_name, None)
         if callable(method):
             return json_safe(method())
