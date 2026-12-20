@@ -1,0 +1,78 @@
+name: Rust Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust_matrix:
+    name: Rust (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - name: Set up stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo +stable fmt --all --check --manifest-path rust/Cargo.toml
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run Clippy
+        if: runner.os == 'Linux'
+        run: cargo +stable clippy --release --locked --workspace --all-targets --manifest-path rust/Cargo.toml
+
+      - name: Build CLI, engine and example plugin for integration tests
+        run: cargo +stable build --release --locked --workspace --manifest-path rust/Cargo.toml
+
+      - name: Run Rust unit and documentation tests
+        run: cargo +stable test --release --locked --workspace --manifest-path rust/Cargo.toml
+
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Run CLI integration and Python parity tests
+        run: >-
+          uv run --locked --python 3.14
+          --extra aws --extra azure --extra cloudflare --extra datadog
+          --extra gcp --extra github --extra gitlab
+          pytest -o addopts= rust/tests -q
+
+  rust:
+    name: rust
+    if: always()
+    needs: rust_matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all Rust checks to pass
+        env:
+          MATRIX_RESULT: ${{ needs.rust_matrix.result }}
+        run: |
+          if [[ "$MATRIX_RESULT" != "success" ]]; then
+            echo "::error::Rust matrix result: $MATRIX_RESULT"
+            exit 1
+          fi

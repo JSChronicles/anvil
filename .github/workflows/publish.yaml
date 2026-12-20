@@ -16,6 +16,13 @@ on:
         type: string
 
 jobs:
+  rust-tests:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust.yaml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
+
   build-wheels:
     permissions:
       contents: read
@@ -24,7 +31,7 @@ jobs:
       ref: ${{ inputs.tag || github.ref }}
 
   pypi-publish:
-    needs: build-wheels
+    needs: [build-wheels, rust-tests]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -46,7 +53,7 @@ jobs:
         run: uv publish
 
   standalone-release:
-    needs: build-wheels
+    needs: [build-wheels, rust-tests]
     if: startsWith(inputs.tag, 'v') || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

@@ -94,13 +94,6 @@ jobs:
           rustup update stable --profile minimal
           cargo +stable build --release --locked --workspace \
             --manifest-path rust/Cargo.toml
-      - name: Run Rust unit and Python parity tests
-        if: matrix.platform == 'win_amd64'
-        shell: bash
-        run: |
-          cargo +stable test --release --locked --workspace --manifest-path rust/Cargo.toml
-          uv run --locked --python 3.14 --extra aws --extra azure \
-            --extra cloudflare --extra datadog --extra gcp --extra gitlab pytest -o addopts= rust/tests -q
       - name: Build the Rust engine in the manylinux environment
         if: runner.os == 'Linux'
         env:
