@@ -146,10 +146,7 @@ impl Client {
             if certificates.is_empty() {
                 return Err("GitLab CA bundle contains no certificates".into());
             }
-            builder = builder.tls_built_in_root_certs(false);
-            for certificate in certificates {
-                builder = builder.add_root_certificate(certificate);
-            }
+            builder = builder.tls_certs_only(certificates);
         }
         let instance = endpoint(options)?.as_str().trim_end_matches('/').to_owned();
         Ok(Self {

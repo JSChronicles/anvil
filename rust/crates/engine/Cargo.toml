@@ -4,17 +4,13 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
-[build-dependencies]
-# azure_core_macros 0.7 derives Debug on syn expressions.
-syn = { version = "2", features = ["extra-traits"] }
-
 [dependencies]
 anvil-task-contract.workspace = true
 aws-config = "1"
 aws-smithy-types = "1"
 aws-smithy-runtime-api = "1"
-azure_identity = "0.33"
-azure_core = "0.33"
+azure_identity = "1"
+azure_core = "1"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 aws-sdk-cloudtrail = "1"
 aws-sdk-autoscaling = "1"
@@ -46,10 +42,10 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 octocrab = { version = "0.55.6", default-features = false, features = ["default-client", "rustls", "rustls-aws-lc-rs", "rustls-webpki-tokio", "timeout"] }
 globset = "0.4"
 google-cloud-auth = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
 serde.workspace = true
 serde_json.workspace = true
-serde-saphyr = "2"
+serde-saphyr = "3"
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
 aws-sdk-route53domains = "1"
 aws-sdk-cloudfront = "1"
