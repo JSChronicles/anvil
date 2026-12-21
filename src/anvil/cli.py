@@ -20,12 +20,14 @@ from importlib import util as importlib_util
 from pathlib import Path
 from typing import Protocol
 
-import yaml
 from rich.console import Console
 from rich.logging import RichHandler
 
+import yaml
 from anvil._cli_launcher import package_version as _package_version
 from anvil._components import DiscoveryIssue as DiscoveryIssue
+from anvil._rust_catalog import select_tasks as select_native_tasks
+from anvil._rust_catalog import task_listing as native_task_listing
 from anvil.benchmark import BenchmarkRecorder
 from anvil.descriptors import LoadedConfig, TargetDescriptor
 from anvil.filename_utils import safe_filename_component
@@ -39,16 +41,14 @@ from anvil.processor_loader import (
     run_configured_post_processors,
     run_processors,
 )
-from anvil._rust_catalog import select_tasks as select_native_tasks
-from anvil._rust_catalog import task_listing as native_task_listing
 from anvil.processor_validation import processor_validation_errors
-from anvil.provider_profiles import ProviderProfileConfig
 from anvil.provider_loader import (
     ProviderDescriptor,
     discover_providers,
     list_providers,
     load_provider,
 )
+from anvil.provider_profiles import ProviderProfileConfig
 from anvil.providers.base import validate_provider_contract
 from anvil.result_query import (
     ResultFilters,
@@ -1840,6 +1840,7 @@ def _execute_command(
     )
     # Suppress repeated botocore SSO cache reads at INFO while keeping Anvil INFO logs.
     logging.getLogger("botocore.tokens").setLevel(logging.WARNING)
+    logging.getLogger("botocore.credentials").setLevel(logging.WARNING)
     # Provider SDK INFO logs include credential probing and HTTP request details.
     # httpx backs the Cloudflare SDK's HTTP client and logs every request/response
     # at INFO by default.
