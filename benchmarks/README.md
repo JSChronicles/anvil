@@ -88,12 +88,45 @@ and use the reviewed PR process with the matching release tag and SHA.
 python -m benchmarks.history --record measurement.json --tag "$TAG" --sha "$SHA"
 ```
 
+## Backfill v0.40.0 through v0.45.0
+
+On main, manually dispatch **AWS benchmarks** and enable **backfill**.
+The workflow prepares eight pinned Python-only releases, including v0.41.1
+and v0.44.1, in separate Python 3.14 environments with each release's
+locked dependencies. The original Python CLI runs one warm-up and five
+timed trials per workload. Dates reflect measurement time.
+
+Download the `aws-python-history` artifact and place its eight JSON files
+in `benchmarks/python/` in Ops Foundry for review. Keep them out of
+Anvil's three-mode regression baseline. Scheduled and release runs
+continue to measure the current build.
+
+## Reproduce the local simulator view
+
+Use a fresh directory and a checkout with full Git history. Preparation
+requires uv and access to the packages pinned in the release lockfiles.
+
+```sh
+python -m benchmarks.backfill prepare build/legacy-bench
+python -m benchmarks.simulate build/legacy-bench
+```
+
+The second command runs the original Python CLIs against a loopback HTTP
+fixture with dummy credentials. It checks task results and API request
+counts before writing each version. Rerun it to resume a partial comparison.
+Use a new output directory when changing machines or workloads.
+
+The combined `build/legacy-bench/simulator.json` belongs in Ops Foundry at
+`docs/anvil/benchmarks/simulator.json`. Keep the `source: simulator` marker.
+The live history importer rejects simulator records. Update the simulator
+environment description on the dashboard if the platform or Python changes.
+
 ## Verify without AWS
 
 For a manual history merge or a failed dispatch, run **Deploy GitHub Pages**
 on Ops Foundry's main branch. The site can be rebuilt without AWS credentials.
 
-The dashboard shows an empty state until the first verified measurement.
+The Live AWS view stays empty until the first verified AWS measurement.
 Run `uv run pytest -o addopts= tests/benchmark/test_release_history.py` for
 offline checks. The older Windows and scheduler experiments in
 [`rust/benchmarks`](../rust/benchmarks/) measure different workloads and

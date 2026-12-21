@@ -54,11 +54,15 @@ def config(account: str, task: str, mode: str) -> dict:
     }
 
 
-def checked_results(target: dict, account: str, task: str, mode: str) -> dict:
+def checked_results(
+    target: dict, account: str, task: str, mode: str, *, legacy: bool = False
+) -> dict:
+    # The pinned Python-only releases predate engine provenance fields.
+    fallback = "python" if legacy and mode == "python" else None
     provider = "python" if mode == "python" else "rust"
     implementation = "rust" if mode == "rust" else "python"
     if (
-        target["provider_engine"] != provider
+        target.get("provider_engine", fallback) != provider
         or not target["dry_run"]
         or target.get("error")
     ):
@@ -68,7 +72,10 @@ def checked_results(target: dict, account: str, task: str, mode: str) -> dict:
         raise ValueError("Unexpected AWS account or unsuccessful entity")
     results = {}
     for row in entity["tasks"]:
-        if row["status"] != "success" or row["task_engine"] != implementation:
+        if (
+            row["status"] != "success"
+            or row.get("task_engine", fallback) != implementation
+        ):
             raise ValueError("Failed task or unexpected task engine")
         key = "account" if task == IAM else row["region"]
         if key in results or row["task_name"] != task_name(task, mode):
@@ -85,23 +92,26 @@ def checked_results(target: dict, account: str, task: str, mode: str) -> dict:
     return results
 
 
-def measure(account: str, task: str, mode: str) -> tuple[dict, float]:
+def measure(
+    account: str, task: str, mode: str, *, legacy_python: Path | None = None
+) -> tuple[dict, float]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "bench.yaml").write_text(
             json.dumps(config(account, task, mode)), encoding="utf-8"
         )
-        args = [
-            str(CLI),
-            "run",
-            "--config-file",
-            "bench.yaml",
-            "--progress",
-            "off",
-            "--engine",
-            "python" if mode == "python" else "rust",
-        ]
-        env = {**os.environ, "ANVIL_PYTHON": sys.executable}
+        common = ["run", "--config-file", "bench.yaml", "--progress", "off"]
+        env = os.environ.copy()
+        if legacy_python:
+            args = [str(legacy_python), "-I", "-m", "anvil.cli", *common]
+        else:
+            args = [
+                str(CLI),
+                *common,
+                "--engine",
+                "python" if mode == "python" else "rust",
+            ]
+            env["ANVIL_PYTHON"] = sys.executable
         start = time.perf_counter()
         result = subprocess.run(
             args,
@@ -116,7 +126,11 @@ def measure(account: str, task: str, mode: str) -> tuple[dict, float]:
             raise RuntimeError(f"{task}/{mode} exited with status {result.returncode}")
         (path,) = (root / "results/bench").glob("*/targets/benchmark.json")
         return checked_results(
-            json.loads(path.read_text(encoding="utf-8")), account, task, mode
+            json.loads(path.read_text(encoding="utf-8")),
+            account,
+            task,
+            mode,
+            legacy=legacy_python is not None,
         ), seconds
 
 
