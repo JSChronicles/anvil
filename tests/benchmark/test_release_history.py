@@ -5,33 +5,7 @@ import sys
 
 import pytest
 
-from benchmarks import backfill, history, run
-
-
-def test_legacy_replay_omits_unavailable_modes(monkeypatch, tmp_path):
-    calls = []
-
-    def measure(account, task, mode, *, legacy_python):
-        assert mode == "python" and legacy_python == tmp_path
-        calls.append(task)
-        return {"value": "private"}, (100, 1, 5, 2, 4, 3)[(len(calls) - 1) % 6]
-
-    monkeypatch.setattr(backfill, "measure", measure)
-    assert backfill.replay(tmp_path, "account") == {
-        task: {"python": 3} for task in run.TASKS
-    }
-    assert len(calls) == 18
-
-
-def test_missing_engine_fields_only_allowed_for_legacy_python():
-    task = {"task_name": run.IAM, "status": "success", "result": {"policies": {}}}
-    target = {
-        "dry_run": True,
-        "entities": [{"id": "account", "status": "success", "tasks": [task]}],
-    }
-    assert run.checked_results(target, "account", run.IAM, "python", legacy=True)
-    with pytest.raises(ValueError):
-        run.checked_results(target, "account", run.IAM, "python")
+from benchmarks import history, run
 
 
 @pytest.mark.parametrize("mode", run.MODES)

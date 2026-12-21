@@ -2,11 +2,6 @@ name: AWS benchmarks
 
 on:
   workflow_dispatch:
-    inputs:
-      backfill:
-        description: Measure all eight Python releases from v0.40.0 through v0.45.0
-        type: boolean
-        default: false
   schedule:
     - cron: "27 4 * * *"
   workflow_call:
@@ -34,21 +29,14 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.sha || github.sha }}
-          fetch-depth: ${{ inputs.backfill && '0' || '1' }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
       - uses: Swatinem/rust-cache@v2.9.3
-        if: ${{ !inputs.backfill }}
         with:
           workspaces: rust
           shared-key: aws-benchmarks
       - run: cargo +stable build --locked --release --manifest-path rust/Cargo.toml
-        if: ${{ !inputs.backfill }}
       - run: uv run --locked --extra aws --with ./benchmarks/plugin python benchmarks/run.py --help
-        if: ${{ !inputs.backfill }}
-      - name: Install pinned historical releases into isolated environments
-        if: inputs.backfill
-        run: python3 -m benchmarks.backfill prepare "$RUNNER_TEMP/backfill"
       - uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           role-to-assume: ${{ secrets.BENCHMARK_ROLE_ARN }}
@@ -64,7 +52,6 @@ jobs:
           [[ "$ROLE_ARN" == "arn:aws:iam::${payer}:role/AnvilBenchmarkOIDCRole" ]]
           [[ "$BENCHMARK_ACCOUNT_ID" =~ ^[0-9]{12}$ && "$payer" != "$BENCHMARK_ACCOUNT_ID" ]]
       - name: Measure and compare with latest recorded release
-        if: ${{ !inputs.backfill }}
         env:
           BENCHMARK_ACCOUNT_ID: ${{ secrets.BENCHMARK_ACCOUNT_ID }}
           BENCHMARK_ROLE_NAME: ${{ secrets.BENCHMARK_ROLE_NAME }}
@@ -72,15 +59,9 @@ jobs:
           uv run --locked --extra aws --with ./benchmarks/plugin python benchmarks/run.py \
             --version "v$(uv version --short)" --output measurement.json
           python3 -m benchmarks.history --compare measurement.json
-      - name: Measure historical Python releases
-        if: inputs.backfill
-        env:
-          BENCHMARK_ACCOUNT_ID: ${{ secrets.BENCHMARK_ACCOUNT_ID }}
-          BENCHMARK_ROLE_NAME: ${{ secrets.BENCHMARK_ROLE_NAME }}
-        run: python3 -m benchmarks.backfill measure "$RUNNER_TEMP/backfill"
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: ${{ inputs.backfill && 'aws-python-history' || 'aws-timings' }}
-          path: ${{ inputs.backfill && format('{0}/backfill/reports/*.json', runner.temp) || 'measurement.json' }}
+          name: aws-timings
+          path: measurement.json
           if-no-files-found: error
           retention-days: 30
