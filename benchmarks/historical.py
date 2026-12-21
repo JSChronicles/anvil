@@ -6,12 +6,12 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 import tomllib
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from statistics import median
+
+from benchmarks.metrics import profile, summarize
 
 REGIONS = (
     "us-east-1 us-east-2 us-west-1 us-west-2 ca-central-1 "
@@ -162,7 +162,7 @@ def checked_results(target: dict, account: str, task: str) -> dict:
     return results
 
 
-def measure(account: str, task: str, python: Path) -> tuple[dict, float]:
+def measure(account: str, task: str, python: Path) -> tuple[dict, dict]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "bench.yaml").write_text(
@@ -178,21 +178,11 @@ def measure(account: str, task: str, python: Path) -> tuple[dict, float]:
             "bench.yaml",
         ]
         # Older releases do not support --progress. Output is redirected for every tag.
-        start = time.perf_counter()
-        result = subprocess.run(
-            args,
-            cwd=root,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=300,
-        )
-        seconds = time.perf_counter() - start
-        if result.returncode:
-            raise RuntimeError(f"{task} exited with status {result.returncode}")
+        metrics = profile(args, root)
         (path,) = (root / "results/bench").glob("*/targets/benchmark.json")
         return checked_results(
             json.loads(path.read_text(encoding="utf-8")), account, task
-        ), seconds
+        ), metrics
 
 
 def replay(python: Path, account: str) -> dict:
@@ -201,12 +191,12 @@ def replay(python: Path, account: str) -> dict:
         reference, _ = measure(account, task, python)
         samples = []
         for _ in range(5):
-            results, elapsed = measure(account, task, python)
+            results, metrics = measure(account, task, python)
             if results != reference:
                 raise ValueError(f"Results changed during {task}")
-            samples.append(elapsed)
-        timings[task] = {"python": round(median(samples), 6)}
-    return timings
+            samples.append(metrics)
+        timings[task] = {"python": samples}
+    return summarize(timings)
 
 
 def main() -> None:
@@ -230,7 +220,7 @@ def main() -> None:
             "date": datetime.now(UTC).date().isoformat(),
             "regions": len(REGIONS),
             "repeats": 5,
-            "seconds": replay(interpreter(directory), account),
+            **replay(interpreter(directory), account),
         }
         output = root / "reports"
         output.mkdir(exist_ok=True)
