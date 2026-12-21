@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
       - name: Install pinned historical releases into isolated environments
-        run: python3 -m benchmarks.historical prepare "$RUNNER_TEMP/backfill"
+        run: uv run --no-project --python 3.14 --with psutil==7.2.2 python -m benchmarks.historical prepare "$RUNNER_TEMP/backfill"
       - uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           role-to-assume: ${{ secrets.BENCHMARK_ROLE_ARN }}
@@ -43,7 +43,7 @@ jobs:
         env:
           BENCHMARK_ACCOUNT_ID: ${{ secrets.BENCHMARK_ACCOUNT_ID || secrets.BENCHMARKACCOUNTID }}
           BENCHMARK_ROLE_NAME: ${{ secrets.BENCHMARK_ROLE_NAME || secrets.BENCHMARKROLENAME }}
-        run: python3 -m benchmarks.historical measure "$RUNNER_TEMP/backfill"
+        run: uv run --no-project --python 3.14 --with psutil==7.2.2 python -m benchmarks.historical measure "$RUNNER_TEMP/backfill"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: aws-python-history
