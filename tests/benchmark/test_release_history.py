@@ -6,6 +6,17 @@ import sys
 import pytest
 
 from benchmarks import history, run
+from benchmarks.metrics import METRICS
+
+
+def test_missing_engine_fields_are_rejected():
+    task = {"task_name": run.IAM, "status": "success", "result": {"policies": {}}}
+    target = {
+        "dry_run": True,
+        "entities": [{"id": "account", "status": "success", "tasks": [task]}],
+    }
+    with pytest.raises(ValueError):
+        run.checked_results(target, "account", run.IAM, "python")
 
 
 @pytest.mark.parametrize("mode", run.MODES)
@@ -95,11 +106,15 @@ def test_medians_exclude_warmup_and_rotate_modes(monkeypatch):
 
     def measure(account, task, mode):
         calls.append(mode)
-        return {"result": "private"}, (100, 1, 2, 3, 4, 5)[(len(calls) - 1) // 3]
+        return {"result": "private"}, dict.fromkeys(
+            METRICS, (100, 1, 2, 3, 4, 5)[(len(calls) - 1) // 3]
+        )
 
     monkeypatch.setattr(run, "TASKS", ("noop",))
     monkeypatch.setattr(run, "measure", measure)
-    assert run.benchmark("account") == {"noop": dict.fromkeys(run.MODES, 3)}
+    assert run.benchmark("account") == {
+        metric: {"noop": dict.fromkeys(run.MODES, 3)} for metric in METRICS
+    }
     assert calls[::3] == list(run.MODES) * 2
 
 
@@ -107,3 +122,43 @@ def test_inconsistent_results_abort_measurement(monkeypatch):
     monkeypatch.setattr(run, "measure", lambda account, task, mode: ({"mode": mode}, 1))
     with pytest.raises(ValueError, match="Results changed"):
         run.benchmark("account")
+
+
+def test_require_complete_resource_metrics(tmp_path):
+    path = tmp_path / "current.json"
+    data = report()
+    data["cpu_seconds"] = data["seconds"]
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="fields"):
+        history.read_report(path)
+    for key in METRICS:
+        data[key] = report()["seconds"]
+    path.write_text(json.dumps(data))
+    assert history.read_report(path) == data
+    data["avg_rss_mib"]["noop"]["mixed"] = 0
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="avg_rss_mib"):
+        history.read_report(path)
+
+
+def test_compare_resource_regressions(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(history, "HERE", tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    for version, value, path in (
+        ("v0.9.0", 1, data / "v0.9.0.json"),
+        ("v0.10.0", 2, tmp_path / "current.json"),
+    ):
+        record = report(version)
+        for key in METRICS:
+            record[key] = {task: dict.fromkeys(run.MODES, value) for task in run.TASKS}
+        path.write_text(json.dumps(record))
+    monkeypatch.setattr(
+        sys, "argv", ["history", "--compare", str(tmp_path / "current.json")]
+    )
+    history.main()
+    lines = capsys.readouterr().out.splitlines()
+    assert len([line for line in lines if line.startswith("::warning::")]) == 36
+    assert all(
+        "cpu_percent" not in line for line in lines if line.startswith("::warning::")
+    )

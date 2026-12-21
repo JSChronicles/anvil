@@ -7,6 +7,7 @@ import re
 from datetime import date
 from pathlib import Path
 
+from benchmarks.metrics import METRICS
 from benchmarks.run import MODES, REGIONS, TASKS, VERSION
 
 HERE = Path(__file__).resolve().parent
@@ -14,7 +15,11 @@ HERE = Path(__file__).resolve().parent
 
 def read_report(path: Path) -> dict:
     report = json.loads(path.read_text(encoding="utf-8"))
-    if set(report) != {"version", "sha", "date", "regions", "repeats", "seconds"}:
+    base = {"version", "sha", "date", "regions", "repeats"}
+    if (
+        set(report) - base not in ({"seconds"}, set(METRICS))
+        or not base <= report.keys()
+    ):
         raise ValueError("Unexpected benchmark fields")
     if not re.fullmatch(VERSION, report["version"]) or not re.fullmatch(
         "[a-f0-9]{40}", report["sha"]
@@ -24,14 +29,15 @@ def read_report(path: Path) -> dict:
         raise ValueError("Invalid date")
     if report["regions"] != len(REGIONS) or report["repeats"] != 5:
         raise ValueError("Incompatible workload")
-    if set(report["seconds"]) != set(TASKS):
-        raise ValueError("Missing or unknown task")
-    for row in report["seconds"].values():
-        if set(row) != set(MODES) or not all(
-            type(value) in (float, int) and math.isfinite(value) and value > 0
-            for value in row.values()
-        ):
-            raise ValueError("Invalid timing data")
+    for metric in set(report) - base:
+        if set(report[metric]) != set(TASKS):
+            raise ValueError("Missing or unknown task")
+        for row in report[metric].values():
+            if set(row) != set(MODES) or not all(
+                type(value) in (float, int) and math.isfinite(value) and value > 0
+                for value in row.values()
+            ):
+                raise ValueError(f"Invalid {metric} data")
     return report
 
 
@@ -61,11 +67,18 @@ def main() -> None:
             return
         last = history[-1]
         print("Comparing against", last["version"])
-        for task in TASKS:
-            for mode in MODES:
-                delta = current["seconds"][task][mode] / last["seconds"][task][mode] - 1
-                prefix = "::warning::" if delta >= 0.1 else ""
-                print(f"{prefix}{task} / {mode}: {delta:+.1%} wall time")
+        for metric in METRICS:
+            if metric not in last or metric not in current:
+                continue
+            for task in TASKS:
+                for mode in MODES:
+                    delta = current[metric][task][mode] / last[metric][task][mode] - 1
+                    prefix = (
+                        "::warning::"
+                        if delta >= 0.1 and metric != "cpu_percent"
+                        else ""
+                    )
+                    print(f"{prefix}{task} / {mode}: {delta:+.1%} {metric}")
     if args.record:
         report = read_report(args.record)
         if report["version"] != args.tag or report["sha"] != args.sha:

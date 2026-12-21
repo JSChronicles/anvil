@@ -36,7 +36,7 @@ jobs:
           workspaces: rust
           shared-key: aws-benchmarks
       - run: cargo +stable build --locked --release --manifest-path rust/Cargo.toml
-      - run: uv run --locked --extra aws --with ./benchmarks/plugin python benchmarks/run.py --help
+      - run: uv run --locked --extra aws --with ./benchmarks/plugin --with psutil==7.2.2 python -m benchmarks.run --help
       - uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           role-to-assume: ${{ secrets.BENCHMARK_ROLE_ARN }}
@@ -56,7 +56,7 @@ jobs:
           BENCHMARK_ACCOUNT_ID: ${{ secrets.BENCHMARK_ACCOUNT_ID }}
           BENCHMARK_ROLE_NAME: ${{ secrets.BENCHMARK_ROLE_NAME }}
         run: |
-          uv run --locked --extra aws --with ./benchmarks/plugin python benchmarks/run.py \
+          uv run --locked --extra aws --with ./benchmarks/plugin --with psutil==7.2.2 python -m benchmarks.run \
             --version "v$(uv version --short)" --output measurement.json
           python3 -m benchmarks.history --compare measurement.json
       - uses: actions/upload-artifact@v7.0.2

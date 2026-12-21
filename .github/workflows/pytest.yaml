@@ -68,7 +68,7 @@ jobs:
 
       - name: Run tests with coverage
         if: matrix.platform.runner == env.PRIMARY_RUNNER && matrix.python-version == env.PRIMARY_PYTHON_VERSION
-        run: uv run pytest --cov
+        run: uv run --with psutil==7.2.2 python -m pytest --cov
 
       - name: Run tests without coverage
         if: matrix.platform.runner != env.PRIMARY_RUNNER || matrix.python-version != env.PRIMARY_PYTHON_VERSION

@@ -7,10 +7,10 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 from datetime import UTC, datetime
 from pathlib import Path
-from statistics import median
+
+from benchmarks.metrics import profile, summarize
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "rust/target/release" / ("anvil.exe" if os.name == "nt" else "anvil")
@@ -58,7 +58,7 @@ def checked_results(target: dict, account: str, task: str, mode: str) -> dict:
     provider = "python" if mode == "python" else "rust"
     implementation = "rust" if mode == "rust" else "python"
     if (
-        target["provider_engine"] != provider
+        target.get("provider_engine") != provider
         or not target["dry_run"]
         or target.get("error")
     ):
@@ -68,7 +68,7 @@ def checked_results(target: dict, account: str, task: str, mode: str) -> dict:
         raise ValueError("Unexpected AWS account or unsuccessful entity")
     results = {}
     for row in entity["tasks"]:
-        if row["status"] != "success" or row["task_engine"] != implementation:
+        if row["status"] != "success" or row.get("task_engine") != implementation:
             raise ValueError("Failed task or unexpected task engine")
         key = "account" if task == IAM else row["region"]
         if key in results or row["task_name"] != task_name(task, mode):
@@ -85,50 +85,32 @@ def checked_results(target: dict, account: str, task: str, mode: str) -> dict:
     return results
 
 
-def measure(account: str, task: str, mode: str) -> tuple[dict, float]:
+def measure(account: str, task: str, mode: str) -> tuple[dict, dict]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "bench.yaml").write_text(
             json.dumps(config(account, task, mode)), encoding="utf-8"
         )
-        args = [
-            str(CLI),
-            "run",
-            "--config-file",
-            "bench.yaml",
-            "--progress",
-            "off",
-            "--engine",
-            "python" if mode == "python" else "rust",
-        ]
-        env = {**os.environ, "ANVIL_PYTHON": sys.executable}
-        start = time.perf_counter()
-        result = subprocess.run(
-            args,
-            cwd=root,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=300,
-        )
-        seconds = time.perf_counter() - start
-        if result.returncode:
-            raise RuntimeError(f"{task}/{mode} exited with status {result.returncode}")
+        common = ["run", "--config-file", "bench.yaml", "--progress", "off"]
+        env = os.environ.copy()
+        args = [str(CLI), *common, "--engine", "python" if mode == "python" else "rust"]
+        env["ANVIL_PYTHON"] = sys.executable
+        metrics = profile(args, root, env)
         (path,) = (root / "results/bench").glob("*/targets/benchmark.json")
         return checked_results(
             json.loads(path.read_text(encoding="utf-8")), account, task, mode
-        ), seconds
+        ), metrics
 
 
 def benchmark(account: str, repeats: int = 5) -> dict:
     timings = {}
     for task in TASKS:
-        samples: dict[str, list[float]] = {mode: [] for mode in MODES}
+        samples: dict[str, list[dict]] = {mode: [] for mode in MODES}
         baseline = None
         for iteration in range(repeats + 1):
             offset = iteration % len(MODES)
             for mode in MODES[offset:] + MODES[:offset]:
-                results, seconds = measure(account, task, mode)
+                results, metrics = measure(account, task, mode)
                 if baseline is None:
                     baseline = results
                 elif results != baseline:
@@ -136,12 +118,10 @@ def benchmark(account: str, repeats: int = 5) -> dict:
                         f"Results changed during {task}/{mode}. Discarding measurements."
                     )
                 if iteration:
-                    samples[mode].append(seconds)
-        timings[task] = {
-            mode: round(median(values), 6) for mode, values in samples.items()
-        }
-        print(task, timings[task], flush=True)
-    return timings
+                    samples[mode].append(metrics)
+        timings[task] = samples
+        print(task, summarize({task: samples}), flush=True)
+    return summarize(timings)
 
 
 def main() -> None:
@@ -161,7 +141,7 @@ def main() -> None:
         "date": datetime.now(UTC).date().isoformat(),
         "repeats": 5,
         "regions": len(REGIONS),
-        "seconds": benchmark(account),
+        **benchmark(account),
     }
     with args.output.open("x", encoding="utf-8") as out:
         json.dump(report, out, indent=2)

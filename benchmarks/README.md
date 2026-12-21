@@ -11,7 +11,12 @@ The production CLI runs a single explicit AWS account in dry-run mode on
 one Ubuntu 24.04 GitHub runner. The timer covers process launch through
 shutdown, including authentication, SDK work and result writes. Build and
 installation time are excluded. Each mode gets one warm-up and five timed
-runs in rotating order. The dashboard reports median wall time in seconds.
+runs in rotating order. The dashboard shows independent medians for wall
+time and CPU time in seconds, CPU utilization, peak RSS and average RSS.
+One busy core is 100%. Every 25 ms or so the monitor sums the resident
+memory of the CLI and its workers in MiB. Average RSS is time-weighted.
+Shared pages can count twice and brief spikes may be missed. Linux uses
+CPU accounting at exit. Windows estimates CPU totals from samples.
 
 | Workload | Scope |
 | --- | --- |
@@ -66,7 +71,9 @@ deploying this stack. CloudFormation cannot create duplicate named roles.
    once. Each timed CLI invocation assumes the member role.
 3. Run **AWS benchmarks** manually on main to verify access. Manual and
    nightly runs (04:27 UTC) retain only the sanitized `aws-timings` artifact
-   for 30 days. They warn on a slowdown of 10% or more versus the latest
+   for 30 days. A 10% increase in wall time, CPU time or either memory
+   metric generates a warning. CPU utilization is informational. The
+   comparison uses the latest
    recorded release.
 4. Give the existing downstream GitHub App access to `JSChronicles/opsfoundry`
    with Contents write permission for repository dispatch. Install the
@@ -93,7 +100,7 @@ python -m benchmarks.history --record measurement.json --tag "$TAG" --sha "$SHA"
 For a manual history merge or a failed dispatch, run **Deploy GitHub Pages**
 on Ops Foundry's main branch. The site can be rebuilt without AWS credentials.
 
-The dashboard shows an empty state until the first verified measurement.
+The Live AWS view stays empty until the first verified AWS measurement.
 Run `uv run pytest -o addopts= tests/benchmark/test_release_history.py` for
 offline checks. The older Windows and scheduler experiments in
 [`rust/benchmarks`](../rust/benchmarks/) measure different workloads and
