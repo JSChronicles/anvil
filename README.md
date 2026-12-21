@@ -562,6 +562,10 @@ To build a custom processor, see
 
 ## Example Benchmarks
 
+Compare Python, Rust and mixed execution on the
+[AWS performance dashboard](https://opsfoundry.dev/anvil/benchmarks/).
+See [AWS release benchmarks](benchmarks/README.md) for setup and versioned history.
+
 To measure concurrency behavior, the engine was tested across 3 organizations with a combined 260 accounts using the `count_vpc` task. The comparison below shows the same kind of work moving from sequential execution to organization-level parallelism and then to account-level parallelism.
 
 The fastest measured run in this benchmark completed 260 accounts in about 1m 35s for 1 region, compared with a 3h 15m manual sequential estimate at 45 seconds per account. With 2 regions, the parallel account run completed in about 2m 48s.

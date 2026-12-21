@@ -1,0 +1,109 @@
+"""Offline checks for the AWS benchmark and its public history."""
+
+import json
+import sys
+
+import pytest
+
+from benchmarks import history, run
+
+
+@pytest.mark.parametrize("mode", run.MODES)
+def test_benchmark_assumes_only_the_configured_member_role(monkeypatch, mode):
+    monkeypatch.delenv("BENCHMARK_ROLE_NAME", raising=False)
+    account = "123456789012"
+    for role in ("AnvilBenchmarkRole", "CustomBenchmarkRole"):
+        if role == "CustomBenchmarkRole":
+            monkeypatch.setenv("BENCHMARK_ROLE_NAME", role)
+        (target,) = run.config(account, "noop", mode)["targets"]
+        assert target["include"] == [account]
+        assert target["provider"]["mode"] == "accounts"
+        assert target["provider"]["options"]["role_name"] == role
+
+
+def report(version="v0.10.0"):
+    return {
+        "version": version,
+        "sha": "a" * 40,
+        "regions": 17,
+        "repeats": 5,
+        "date": "2026-01-01",
+        "seconds": {task: dict.fromkeys(run.MODES, 1.5) for task in run.TASKS},
+    }
+
+
+def test_release_files_are_append_only_and_sorted(tmp_path, monkeypatch):
+    monkeypatch.setattr(history, "HERE", tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "v0.9.0.json").write_text(json.dumps(report("v0.9.0")))
+    source = tmp_path / "measurement.json"
+    source.write_text(json.dumps(report()))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["history", "--record", str(source), "--tag", "v0.10.0", "--sha", "a" * 40],
+    )
+    history.main()
+    assert [r["version"] for r in history.releases(data)] == ["v0.9.0", "v0.10.0"]
+    with pytest.raises(FileExistsError):
+        history.main()
+
+
+@pytest.mark.parametrize("field", ["account", "policies", "nan", "missing"])
+def test_history_rejects_unsafe_or_partial_reports(tmp_path, field):
+    data = report()
+    if field == "nan":
+        data["seconds"]["noop"]["mixed"] = float("nan")
+    elif field == "missing":
+        del data["seconds"]["count_vpc"]["rust"]
+    else:
+        data[field] = "private"
+    path = tmp_path / "measurement.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        history.read_report(path)
+
+
+def test_mixed_requires_python_tasks_in_every_region():
+    tasks = [
+        {
+            "task_name": "python_noop",
+            "task_engine": "python",
+            "status": "success",
+            "region": region,
+            "result": {},
+        }
+        for region in run.REGIONS
+    ]
+    target = {
+        "provider_engine": "rust",
+        "dry_run": True,
+        "entities": [{"id": "account", "status": "success", "tasks": tasks}],
+    }
+    assert len(run.checked_results(target, "account", "noop", "mixed")) == 17
+    tasks[0]["task_engine"] = "rust"
+    with pytest.raises(ValueError, match="task engine"):
+        run.checked_results(target, "account", "noop", "mixed")
+    tasks.pop(0)
+    with pytest.raises(ValueError, match="coverage"):
+        run.checked_results(target, "account", "noop", "mixed")
+
+
+def test_medians_exclude_warmup_and_rotate_modes(monkeypatch):
+    calls = []
+
+    def measure(account, task, mode):
+        calls.append(mode)
+        return {"result": "private"}, (100, 1, 2, 3, 4, 5)[(len(calls) - 1) // 3]
+
+    monkeypatch.setattr(run, "TASKS", ("noop",))
+    monkeypatch.setattr(run, "measure", measure)
+    assert run.benchmark("account") == {"noop": dict.fromkeys(run.MODES, 3)}
+    assert calls[::3] == list(run.MODES) * 2
+
+
+def test_inconsistent_results_abort_measurement(monkeypatch):
+    monkeypatch.setattr(run, "measure", lambda account, task, mode: ({"mode": mode}, 1))
+    with pytest.raises(ValueError, match="Results changed"):
+        run.benchmark("account")

@@ -1,0 +1,67 @@
+name: AWS benchmarks
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "27 4 * * *"
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: aws-benchmarks
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: rust
+          shared-key: aws-benchmarks
+      - run: cargo +stable build --locked --release --manifest-path rust/Cargo.toml
+      - run: uv run --locked --extra aws --with ./benchmarks/plugin python benchmarks/run.py --help
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ secrets.BENCHMARK_ROLE_ARN }}
+          aws-region: us-east-1
+          aws-profile: default
+          mask-aws-account-id: true
+      - name: Verify the authenticated payer and target are distinct
+        env:
+          ROLE_ARN: ${{ secrets.BENCHMARK_ROLE_ARN }}
+          BENCHMARK_ACCOUNT_ID: ${{ secrets.BENCHMARK_ACCOUNT_ID }}
+        run: |
+          payer=$(aws sts get-caller-identity --profile default --query Account --output text)
+          [[ "$ROLE_ARN" == "arn:aws:iam::${payer}:role/AnvilBenchmarkOIDCRole" ]]
+          [[ "$BENCHMARK_ACCOUNT_ID" =~ ^[0-9]{12}$ && "$payer" != "$BENCHMARK_ACCOUNT_ID" ]]
+      - name: Measure and compare with latest recorded release
+        env:
+          BENCHMARK_ACCOUNT_ID: ${{ secrets.BENCHMARK_ACCOUNT_ID }}
+          BENCHMARK_ROLE_NAME: ${{ secrets.BENCHMARK_ROLE_NAME }}
+        run: |
+          uv run --locked --extra aws --with ./benchmarks/plugin python benchmarks/run.py \
+            --version "v$(uv version --short)" --output measurement.json
+          python3 -m benchmarks.history --compare measurement.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: aws-timings
+          path: measurement.json
+          if-no-files-found: error
+          retention-days: 30

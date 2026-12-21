@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "benchmarks/data/**"
 
   workflow_dispatch:
 
@@ -23,7 +25,7 @@ jobs:
     steps:
       - name: Create release bot token
         id: app-token
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ secrets.PYTHON_RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.PYTHON_RELEASE_BOT_PRIVATE_KEY }}
@@ -90,6 +92,64 @@ jobs:
     uses: ./.github/workflows/publish.yaml
     with:
       tag: ${{ needs.tag-release.outputs.tag }}
+
+  benchmarks:
+    needs: [tag-release, publish]
+    if: github.ref == 'refs/heads/main' && needs.tag-release.outputs.released == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/benchmark.yaml
+    with:
+      sha: ${{ needs.tag-release.outputs.sha }}
+
+  record-benchmarks:
+    needs: [tag-release, benchmarks]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/create-github-app-token@v3.5.0
+        id: bot
+        with:
+          client-id: ${{ secrets.PYTHON_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.PYTHON_RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          token: ${{ steps.bot.outputs.token }}
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: aws-timings
+      - name: Record validated measurements for this release
+        env:
+          TAG: ${{ needs.tag-release.outputs.tag }}
+          SHA: ${{ needs.tag-release.outputs.sha }}
+          BOT: ${{ steps.bot.outputs.app-slug }}
+        run: |
+          python3 -m benchmarks.history --record measurement.json --tag "$TAG" --sha "$SHA"
+          git config user.name "$BOT[bot]"
+          git config user.email "$BOT[bot]@users.noreply.github.com"
+          git add -- "benchmarks/data/$TAG.json"
+          git commit -m "chore(benchmarks): record $TAG timings [skip ci]"
+          git push origin HEAD:main
+
+  refresh-opsfoundry:
+    needs: record-benchmarks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Create a downstream token for Ops Foundry
+        id: downstream
+        uses: actions/create-github-app-token@v3.5.0
+        with:
+          client-id: ${{ secrets.DOWNSTREAM_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DOWNSTREAM_BOT_PRIVATE_KEY }}
+          owner: JSChronicles
+          repositories: opsfoundry
+          permission-contents: write
+      - name: Request a dashboard refresh after the history commit
+        env:
+          GH_TOKEN: ${{ steps.downstream.outputs.token }}
+        run: gh api --method POST repos/JSChronicles/opsfoundry/dispatches -f event_type=anvil_benchmarks_updated
 
   publish-container:
     needs: tag-release
