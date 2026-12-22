@@ -5,11 +5,12 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
+use serde::ser::{SerializeMap, Serializer};
 use serde_json::{Value, json};
 
 pub(crate) fn write_run(
     config: &Path,
-    payload: Value,
+    mut payload: Value,
     programs: &crate::extensions::Programs,
     succeeded: bool,
     elapsed: Option<(f64, u64)>,
@@ -23,9 +24,12 @@ pub(crate) fn write_run(
     fs::create_dir(run.join("targets"))?;
     let mut rows = BufWriter::new(File::create(run.join("results.jsonl"))?);
     let generated_at = payload["generated_at"].clone();
-    let targets = payload["targets"]
-        .as_array()
-        .map_or(std::slice::from_ref(&payload), Vec::as_slice);
+
+    let targets = match payload.get_mut("targets").and_then(Value::as_array_mut) {
+        Some(items) => std::mem::take(items),
+        None => vec![payload],
+    };
+    let target_count = targets.len();
     let mut auth = Vec::new();
     let mut summaries = Vec::new();
     let mut names = HashSet::new();
@@ -33,8 +37,7 @@ pub(crate) fn write_run(
     let mut counts = [0_u64; 5];
     let mut record_count = 0;
     let display_path = path_text(config);
-    for wire in targets {
-        let mut target = wire.clone();
+    for mut target in targets {
         if let Some(check) = target
             .as_object_mut()
             .ok_or("invalid engine target")?
@@ -241,7 +244,7 @@ pub(crate) fn write_run(
         "total_failed_tasks": counts[2], "total_interrupted_tasks": counts[3], "total_skipped_tasks": counts[4],
     });
     if let Some((seconds, max_parallel_targets)) = elapsed {
-        summary["benchmark"] = json!({"rust_subprocess_seconds":seconds,"run_multiple_targets_seconds":seconds,"max_parallel_targets":max_parallel_targets,"target_count":targets.len(),"result_write":{"target_files":files}});
+        summary["benchmark"] = json!({"rust_subprocess_seconds":seconds,"run_multiple_targets_seconds":seconds,"max_parallel_targets":max_parallel_targets,"target_count":target_count,"result_write":{"target_files":files}});
     }
     summary["engine"] = json!("rust");
     dump(&run.join("summary.json"), &summary)?;
@@ -336,27 +339,32 @@ fn row(
     value: &Value,
     kind: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let mut row = base.clone();
-    row["record_type"] = json!(kind);
-    // Keep the result fields in the same order as Python's JSONL records.
+    // Preserve Python JSONL field order while borrowing nested results and actions.
+    let mut encoder = serde_json::Serializer::new(&mut *output);
+    let mut row = encoder.serialize_map(None)?;
+    for (key, field) in base.as_object().ok_or("row base must be an object")? {
+        row.serialize_entry(key, field)?;
+    }
+    row.serialize_entry("record_type", kind)?;
     if kind == "task" {
         for field in ["task_id", "task_name", "task_engine", "region"] {
-            row[field] = value[field].clone();
+            row.serialize_entry(field, &value[field])?;
         }
     }
     for field in ["status", "started_at", "ended_at", "duration_seconds"] {
-        row[field] = value[field].clone();
+        row.serialize_entry(field, &value[field])?;
     }
     if kind == "task" {
-        row["result"] = value["result"].clone();
+        row.serialize_entry("result", &value["result"])?;
     }
-    row["error"] = value["error"].clone();
+    row.serialize_entry("error", &value["error"])?;
     if kind == "task" {
-        row["skip_reason"] = value["skip_reason"].clone();
-        row["actions"] = value["actions"].clone();
+        for field in ["skip_reason", "actions"] {
+            row.serialize_entry(field, &value[field])?;
+        }
     }
-    row["engine"] = json!("rust");
-    serde_json::to_writer(&mut *output, &row)?;
+    row.serialize_entry("engine", "rust")?;
+    row.end()?;
     writeln!(output)?;
     Ok(())
 }
@@ -426,4 +434,40 @@ fn path_text(path: &Path) -> String {
             .replace('\\', "/");
     }
     path.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row;
+    use serde_json::json;
+
+    #[test]
+    fn jsonl_preserves_record_order_nested_values_and_missing_fields() {
+        let base = json!({"target":"inventory","entity_metadata":{"alias":"test"}});
+        let entity = json!({"status":"error","error":"first\nsecond"});
+        let task = json!({
+            "task_id":"list","status":"success","result":{"items":[{"id":42}]},
+            "actions":[{"name":"inspect"}]
+        });
+        let mut output = Vec::new();
+        row(&mut output, &base, &entity, "entity").unwrap();
+        row(&mut output, &base, &task, "task").unwrap();
+
+        let expected_entity = json!({
+            "target":"inventory","entity_metadata":{"alias":"test"},"record_type":"entity",
+            "status":"error","started_at":null,"ended_at":null,"duration_seconds":null,
+            "error":"first\nsecond","engine":"rust"
+        });
+        let expected_task = json!({
+            "target":"inventory","entity_metadata":{"alias":"test"},"record_type":"task",
+            "task_id":"list","task_name":null,"task_engine":null,"region":null,
+            "status":"success","started_at":null,"ended_at":null,"duration_seconds":null,
+            "result":{"items":[{"id":42}]},"error":null,"skip_reason":null,
+            "actions":[{"name":"inspect"}],"engine":"rust"
+        });
+        assert_eq!(
+            output,
+            format!("{expected_entity}\n{expected_task}\n").as_bytes()
+        );
+    }
 }
