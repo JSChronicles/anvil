@@ -6,7 +6,7 @@ import json
 import sys
 from contextlib import closing, nullcontext, redirect_stdout
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache, lru_cache
 from time import perf_counter
 from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from anvil.providers.aws.provider import AwsExecutionRuntime
+    from anvil.providers.aws.session import SessionFactory
 
 
 class AwsSessionWire(TypedDict):
@@ -55,6 +56,14 @@ class AwsSessionOptions:
     external_id: str | None
 
 
+@cache
+def _assume_role_factory() -> SessionFactory:
+    """Reuse the worker's thread-local Boto3 client builder across assumed roles."""
+    from anvil.providers.aws.session import SessionFactory
+
+    return SessionFactory()
+
+
 @lru_cache(maxsize=8)
 def _aws_runtime(
     account_id: str, bootstrap_region: str, options: AwsSessionOptions
@@ -66,13 +75,20 @@ def _aws_runtime(
     from anvil.providers.aws.provider import AwsExecutionRuntime
     from anvil.providers.aws.session import SessionFactory
 
-    factory = SessionFactory()
+    strategy = AccountAccessStrategy(options.access_strategy)
+    # Each runtime still owns its credentials and refresh state. Direct sessions
+    # can be customized by tasks, so keep their factory local to the runtime.
+    factory = (
+        _assume_role_factory()
+        if strategy is AccountAccessStrategy.ASSUME_ROLE
+        else SessionFactory()
+    )
     return AwsExecutionRuntime(
         account=Account(
             account_id=account_id,
             account_alias=account_id,
             is_management=False,
-            access_strategy=AccountAccessStrategy(options.access_strategy),
+            access_strategy=strategy,
             role_name=options.role_name,
             role_session_name=options.role_session_name or DEFAULT_ROLE_SESSION_NAME,
             external_id=options.external_id,
