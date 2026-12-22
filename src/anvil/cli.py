@@ -15,6 +15,7 @@ import shutil
 import sys
 import warnings
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from importlib import util as importlib_util
 from pathlib import Path
@@ -267,6 +268,8 @@ def _write_run_results(
     summary["engine"] = engine
     if target_engines is not None:
         summary["target_engines"] = target_engines
+    if journal.pending:
+        summary["total_unfinished_entities"] = len(journal.pending)
     summary_path = run_dir / "summary.json"
 
     summary_json = json.dumps(summary, indent=2)
@@ -296,6 +299,7 @@ def _summary_has_queryable_failures(summary: dict[str, object]) -> bool:
     for key in (
         "total_failed_entities",
         "total_interrupted_entities",
+        "total_unfinished_entities",
         "total_failed_tasks",
     ):
         value = summary.get(key)
@@ -402,44 +406,51 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
 
     using_rust = rust_plan is not None and rust_plan.compatibility_reason is None
     prepared_rust = rust_plan is not None and rust_plan.prepared_providers
-    if (
-        rust_plan is not None
-        and using_rust
-        and not prepared_rust
-        and not rust_plan.mixed
-    ):
-        from anvil._rust_engine import run_rust_workflow
+    with ExitStack() as stack:
+        if (
+            rust_plan is not None
+            and using_rust
+            and not prepared_rust
+            and not rust_plan.mixed
+        ):
+            from anvil._rust_engine import run_rust_workflow
 
-        if rust_plan.has_post_run:
-            loaded_config = _load_targets_from_config_file(config_file)
-        engine_result = run_rust_workflow(
-            config_file=config_file,
-            include=args.include,
-            exclude=args.exclude,
-            dry_run=args.dry_run,
-            benchmark=args.benchmark,
-            python_tasks=rust_plan.python_tasks,
-            terminal_progress=getattr(args, "terminal_progress", None),
-        )
-        written_results = _write_run_results(
-            config_file=config_file, engine_result=engine_result, engine="rust"
-        )
-    else:
-        loaded_config = _load_targets_from_config_file(config_file)
-        _validate_cli_overrides(loaded_config=loaded_config, args=args)
-        mixed_rust_targets = frozenset()
-        if rust_plan is not None and rust_plan.mixed:
-            from anvil._rust_engine import RUST_PROVIDERS
-
-            mixed_rust_targets = frozenset(
-                target.name
-                for target in loaded_config.targets
-                if target.provider in RUST_PROVIDERS
+            if rust_plan.has_post_run:
+                loaded_config = _load_targets_from_config_file(config_file)
+            journal = stack.enter_context(
+                recording(_create_results_run_dir(config_file=config_file), config_file)
             )
-            target_engines = _target_engines(loaded_config.targets, mixed_rust_targets)
-        with recording(
-            _create_results_run_dir(config_file=config_file), config_file
-        ) as journal:
+            engine_result = run_rust_workflow(
+                config_file=config_file,
+                include=args.include,
+                exclude=args.exclude,
+                dry_run=args.dry_run,
+                benchmark=args.benchmark,
+                python_tasks=rust_plan.python_tasks,
+                retain_results=rust_plan.has_post_run,
+                terminal_progress=getattr(args, "terminal_progress", None),
+            )
+            written_results = _write_run_results(
+                config_file=config_file, engine_result=engine_result, engine="rust"
+            )
+        else:
+            loaded_config = _load_targets_from_config_file(config_file)
+            _validate_cli_overrides(loaded_config=loaded_config, args=args)
+            mixed_rust_targets = frozenset()
+            if rust_plan is not None and rust_plan.mixed:
+                from anvil._rust_engine import RUST_PROVIDERS
+
+                mixed_rust_targets = frozenset(
+                    target.name
+                    for target in loaded_config.targets
+                    if target.provider in RUST_PROVIDERS
+                )
+                target_engines = _target_engines(
+                    loaded_config.targets, mixed_rust_targets
+                )
+            journal = stack.enter_context(
+                recording(_create_results_run_dir(config_file=config_file), config_file)
+            )
             engine_result = _execute_targets(
                 targets=loaded_config.targets,
                 max_parallel_targets=loaded_config.max_parallel_targets,
@@ -460,18 +471,18 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
                 else "python",
                 target_engines=target_engines,
             )
-        if journal.pending:
-            __LOGGER__.warning(
-                f"Incomplete execution. Retained {journal.directory / 'execution.jsonl'}"
+        if loaded_config is not None:
+            run_configured_post_processors(
+                targets=loaded_config.targets,
+                target_results=engine_result.target_results,
+                run_dir=written_results.run_dir,
+                summary_path=written_results.summary_path,
+                summary=written_results.summary,
+                target_result_paths=written_results.target_result_paths,
             )
-    if loaded_config is not None:
-        run_configured_post_processors(
-            targets=loaded_config.targets,
-            target_results=engine_result.target_results,
-            run_dir=written_results.run_dir,
-            summary_path=written_results.summary_path,
-            summary=written_results.summary,
-            target_result_paths=written_results.target_result_paths,
+    if journal.pending:
+        __LOGGER__.warning(
+            f"Incomplete execution. Retained {journal.directory / 'execution.jsonl'}"
         )
     if _summary_has_queryable_failures(written_results.summary):
         _print_failure_followups(results_file=written_results.jsonl_path)
@@ -1320,6 +1331,14 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
         print("No matching failures to rerun.")
         return 0
 
+    if not args.dry_run and any(
+        record.get("recovery_state") == "unconfirmed"
+        and record.get("dry_run") is not True
+        for record in failures
+    ):
+        raise ValueError(
+            "Interrupted work may have changed resources. Review the affected entities and use --rerun --dry-run to preview them."
+        )
     records_by_config = config_file_for_failure_records(failures=failures)
 
     exit_code = 0

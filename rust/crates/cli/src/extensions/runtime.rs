@@ -210,6 +210,7 @@ fn adapter(
     request: &Value,
     live: Option<&Live>,
     index: usize,
+    journal: Option<&Journal<'_>>,
 ) -> Result<Value> {
     let mut worker = Command::new(programs.python.as_ref().ok_or(BRIDGE)?);
     if env::var_os("ANVIL_RUST_ENGINE").is_none_or(|engine_path| engine_path.is_empty()) {
@@ -223,7 +224,7 @@ fn adapter(
         .args(["-P", "-m", "anvil._target_worker"])
         .env("ANVIL_CLI_FRONTEND", env::current_exe()?)
         .env("ANVIL_CLI_NATIVE", "1");
-    let (ok, reply) = exchange(&mut worker, request, live, index, false)?;
+    let (ok, reply) = exchange_with_results(&mut worker, request, live, index, false, journal)?;
     if !ok {
         return Err("Python provider adapter failed".into());
     }
@@ -289,7 +290,13 @@ fn run_config(
             if let Some(live) = live {
                 live.phase(index, Phase::Preparing, None);
             }
-            let mut reply = adapter(programs, &adapter_request("run", target, args), live, index)?;
+            let mut reply = adapter(
+                programs,
+                &adapter_request("run", target, args),
+                live,
+                index,
+                Some(journal),
+            )?;
             let ok = reply["success"] == true;
             if let Some(live) = live {
                 live.phase(
@@ -515,6 +522,7 @@ pub fn run_all(
                 &json!({"operation":"aws","target":null,"names":plan.aws}),
                 None,
                 0,
+                None,
             )?;
             programs.aws_scopes = serde_json::from_value(reply)?;
         }
@@ -535,6 +543,7 @@ pub fn run_all(
                 &adapter_request("validate", &config["targets"][index], args),
                 None,
                 index,
+                None,
             )?;
         }
         check(&engine, config, args, false)
@@ -591,6 +600,7 @@ pub fn run_all(
                             &adapter_request("auth", target, args),
                             None,
                             target_index,
+                            None,
                         )?);
                         continue;
                     }
@@ -634,7 +644,7 @@ pub fn run_all(
                 Phase::Failed
             });
         }
-        let (directory, mut summary) = write_run(journal, payload, &programs, success, elapsed)?;
+        let (directory, mut summary) = write_run(&journal, payload, &programs, success, elapsed)?;
         ok &= success;
         if args["rerun"] != true
             && config["targets"]
@@ -643,9 +653,12 @@ pub fn run_all(
         {
             let summary_path = directory.join("summary.json");
             let result = run_processors(&mut summary, &config, &directory, &programs, bridge);
-            crate::artifacts::dump(&summary_path, &summary)?;
+            let staged = summary_path.with_extension("tmp");
+            crate::artifacts::dump(&staged, &summary)?;
+            fs::rename(staged, summary_path)?;
             result?;
         }
+        journal.finish()?;
         crate::artifacts::print_failure_followups(&directory, &summary);
     }
     Ok(ok)

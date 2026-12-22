@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -65,7 +66,7 @@ class RunJournal:
         self.events = events
         self.lock = threading.RLock()
         self.pending: set[tuple[int, str]] = set()
-        self.offsets: dict[int, tuple[int, int]] = {}
+        self.offsets: dict[tuple[str, str], tuple[int, int]] = {}
         self.total = 0
         self.failed = False
         self.finalized = False
@@ -73,6 +74,9 @@ class RunJournal:
             {
                 "event": "run",
                 "version": 1,
+                "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest()
+                if config.is_file()
+                else None,
                 "config_file": config.as_posix(),
                 "config_file_resolved": config.resolve().as_posix(),
             }
@@ -127,16 +131,18 @@ class RunJournal:
     def remaining(self, index: int, target: TargetResult, engine: str) -> None:
         """Include standalone, configured-target and legacy engine replies exactly once."""
         for entity in target.entities:
-            if id(entity) not in self.offsets:
+            if (target.target_name, entity.id) not in self.offsets:
                 self.commit(
                     index, replace(target, entities=[entity], tasks=[]), engine, entity
                 )
         if target.tasks:
             self.commit(index, replace(target, entities=[]), engine, None)
 
-    def restore(self, source: BinaryIO, entity: EntityResult) -> dict[str, object]:
+    def restore(
+        self, source: BinaryIO, target_name: str, entity: EntityResult
+    ) -> dict[str, object]:
         payload = entity.to_dict()
-        position = self.offsets.get(id(entity))
+        position = self.offsets.get((target_name, entity.id))
         if position is None:
             return payload
         offset, length = position
@@ -189,7 +195,9 @@ class RunJournal:
                     continue
                 emit("[")
                 for index, entity in enumerate(target.entities):
-                    body = json.dumps(self.restore(source, entity), indent=2)
+                    body = json.dumps(
+                        self.restore(source, target.target_name, entity), indent=2
+                    )
                     emit(
                         (",\n" if index else "\n")
                         + "    "
@@ -209,10 +217,27 @@ class RunJournal:
         }
 
 
+class ForwardJournal:
+    """Send framed provider results to the parent CLI that owns the files."""
+
+    def __init__(self, output: BinaryIO) -> None:
+        self.output = output
+        self.lock = threading.RLock()
+        self.pending: set[tuple[int, str]] = set()
+
+    def log(self, event: dict[str, object]) -> None:
+        with self.lock:
+            self.output.write(b"\x1e" + _line(event))
+            self.output.flush()
+
+
+forward_run: ContextVar[ForwardJournal | None] = ContextVar("forward_run", default=None)
+
+
 class EntityStream:
     def __init__(
         self,
-        run: RunJournal,
+        run: RunJournal | ForwardJournal,
         index: int,
         target: TargetResult,
         entities: Sequence[ExecutionTarget],
@@ -253,14 +278,20 @@ class EntityStream:
                 self.started.add(entity_id)
 
     def complete(self, entity: EntityResult) -> EntityResult:
-        position = self.run.commit(
-            self.index, replace(self.target, entities=[entity]), self.engine, entity
-        )
+        if isinstance(self.run, ForwardJournal):
+            self.run.log(
+                {"event": "entity", "index": self.index, "entity": entity.to_dict()}
+            )
+        else:
+            position = self.run.commit(
+                self.index, replace(self.target, entities=[entity]), self.engine, entity
+            )
         if not self.retain:
             entity = replace(
                 entity,
                 tasks=[replace(task, result=None, actions=[]) for task in entity.tasks],
             )
-        with self.run.lock:
-            self.run.offsets[id(entity)] = position
+        if isinstance(self.run, RunJournal):
+            with self.run.lock:
+                self.run.offsets[self.target.target_name, entity.id] = position
         return entity

@@ -3,11 +3,21 @@ use super::{create_run, mark_engines, path_text, row};
 use crate::extensions::Programs;
 use chrono::Utc;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+pub(crate) fn config_fingerprint(config: &Path) -> io::Result<String> {
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(64);
+    for byte in Sha256::digest(fs::read(config)?) {
+        write!(encoded, "{byte:02x}").expect("writing to String");
+    }
+    Ok(encoded)
+}
 
 type Key = (usize, String);
 #[derive(Clone, Copy)]
@@ -53,7 +63,8 @@ impl<'run> Journal<'run> {
         let data = File::create_new(directory.join("results.jsonl"))?;
         let mut log = File::create_new(directory.join("execution.jsonl"))?;
         log.lock()?;
-        let config = json!({"event":"run","version":1,"config_file":path_text(config),"config_file_resolved":path_text(&config.canonicalize()?)});
+        let fingerprint = config_fingerprint(config)?;
+        let config = json!({"event":"run","version":1,"config_sha256":fingerprint,"config_file":path_text(config),"config_file_resolved":path_text(&config.canonicalize()?)});
         append(&mut log, &config)?;
         Ok(Self {
             directory,
@@ -179,6 +190,10 @@ impl<'run> Journal<'run> {
             blocks,
             bytes: Vec::new(),
         }))
+    }
+
+    pub fn unfinished(&self) -> io::Result<usize> {
+        Ok(self.lock()?.pending.len())
     }
 
     pub fn finish(self) -> io::Result<()> {

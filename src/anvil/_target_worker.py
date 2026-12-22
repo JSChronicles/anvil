@@ -1,10 +1,12 @@
 """Adapt one already selected target to Anvil's Python SDK contracts."""
 
 import json
+import os
 import sys
 from contextlib import redirect_stdout
 
 from anvil._worker_logging import configure_worker_logging
+from anvil.execution_journal import ForwardJournal, forward_run
 from anvil.runner import run_auth_checks, run_multiple_targets
 from anvil.task_loader import TaskScope, resolve_tasks
 from anvil.validators import load_config_descriptors
@@ -64,7 +66,12 @@ def _dispatch(request: dict) -> dict:
 def main() -> None:
     """Keep standard output reserved for the response."""
     configure_worker_logging()
-    with redirect_stdout(sys.stderr):
+    journal = (
+        ForwardJournal(sys.stdout.buffer)
+        if os.environ.get("ANVIL_RESULT_EVENTS") == "1"
+        else None
+    )
+    with forward_run.set(journal), redirect_stdout(sys.stderr):
         response = _dispatch(json.load(sys.stdin.buffer))
     print(json.dumps(response))
 

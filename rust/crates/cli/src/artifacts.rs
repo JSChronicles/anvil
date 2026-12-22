@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 pub(crate) fn write_run(
-    journal: Journal<'_>,
+    journal: &Journal<'_>,
     mut payload: Value,
     programs: &crate::extensions::Programs,
     succeeded: bool,
@@ -191,10 +191,14 @@ pub(crate) fn write_run(
         summary["benchmark"] = json!({"rust_subprocess_seconds":seconds,"run_multiple_targets_seconds":seconds,"max_parallel_targets":max_parallel_targets,"target_count":target_count,"result_write":{"target_files":files}});
     }
     summary["engine"] = json!("rust");
+    let unfinished = journal.unfinished()?;
+    if unfinished > 0 {
+        summary["total_unfinished_entities"] = json!(unfinished);
+    }
     let staged = run.join("summary.tmp");
     dump(&staged, &summary)?;
     fs::rename(staged, run.join("summary.json"))?;
-    journal.finish()?;
+
     let absolute = std::env::current_dir()?.join(&run);
     crate::logging::info(&format!(
         "Wrote run results to {}: summary={}, target_files={}, jsonl_records={record_count}",
@@ -209,6 +213,7 @@ pub(crate) fn print_failure_followups(run: &Path, summary: &Value) {
     if ![
         "total_failed_entities",
         "total_interrupted_entities",
+        "total_unfinished_entities",
         "total_failed_tasks",
     ]
     .iter()

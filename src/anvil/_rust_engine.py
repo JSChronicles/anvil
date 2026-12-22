@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -18,6 +19,8 @@ import yaml
 
 from anvil._worker_logging import relay_diagnostic
 
+from anvil.execution_journal import EntityStream, current_run
+from anvil.providers.base import ExecutionTarget
 from anvil.progress import (
     ProgressCallback,
     ProgressEvent,
@@ -36,6 +39,7 @@ from anvil.results import (
 from anvil.validators import validate_config_schema
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from anvil.descriptors import TargetDescriptor
     from anvil.terminal import TerminalProgress
 
@@ -148,7 +152,9 @@ def _find_executable() -> str:
     )
 
 
-def _target_result(payload: dict) -> TargetResult:
+def _target_result(
+    payload: dict, streamed: dict[str, EntityResult] | None = None
+) -> TargetResult:
     return TargetResult(
         target_name=payload["target"],
         benchmark=payload.get("benchmark"),
@@ -157,7 +163,9 @@ def _target_result(payload: dict) -> TargetResult:
         generated_at=payload["generated_at"],
         dry_run=payload["dry_run"],
         entities=[
-            EntityResult(
+            streamed[entity["id"]]
+            if streamed is not None
+            else EntityResult(
                 id=entity["id"],
                 name=entity["name"],
                 type=entity["type"],
@@ -214,6 +222,8 @@ def run_rust_workflow(
     benchmark: bool,
     python_tasks: tuple[tuple[str, str], ...] = (),
     config_input: str | None = None,
+    target_offset: int = 0,
+    retain_results: bool = False,
     terminal_progress: TerminalProgress | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> EngineResult:
@@ -250,8 +260,45 @@ def run_rust_workflow(
                     ("--python-task", name, "--task-scope", f"{name}={scope}")
                 )
     started = perf_counter()
+    journal = current_run.get()
+    streams: dict[int, EntityStream] = {}
+    completed: dict[str, dict[str, EntityResult]] = {}
+
+    def receive(frame: dict) -> None:
+        assert journal is not None
+        index = frame["index"]
+        if frame["event"] == "plan":
+            target = _target_result(
+                {**frame, "entities": [], "tasks": [], "error": None}
+            )
+            entities = [
+                ExecutionTarget(**entry, provider=target.provider, regions=[])
+                for entry in frame["entities"]
+            ]
+            streams[index] = EntityStream(
+                journal, target_offset + index, target, entities, "rust", retain_results
+            )
+            completed[target.target_name] = {}
+        elif frame["event"] == "started":
+            streams[index].start(frame["entity_id"])
+        elif frame["event"] == "entity":
+            stream = streams[index]
+            target = stream.target
+            entity = _target_result(
+                {
+                    **target.to_dict(),
+                    "entities": [frame["entity"]],
+                    "tasks": [],
+                    "error": None,
+                }
+            ).entities[0]
+            completed[target.target_name][entity.id] = stream.complete(entity)
+        else:
+            raise ValueError("Unknown result frame")
+
+    consumer = receive if journal is not None else None
     if terminal_progress is None and progress_callback is None:
-        process = _run_with_diagnostics(command, config_input, None, [])
+        process = _run_with_diagnostics(command, config_input, None, [], consumer)
     else:
         config_text = config_input
         if config_text is None and config_file is not None:
@@ -271,12 +318,16 @@ def run_rust_workflow(
         if terminal_progress is not None:
             with terminal_progress:
                 process = _run_with_diagnostics(
-                    command, config_input, terminal_progress.handle, progress_targets
+                    command,
+                    config_input,
+                    terminal_progress.handle,
+                    progress_targets,
+                    consumer,
                 )
         else:
             assert progress_callback is not None
             process = _run_with_diagnostics(
-                command, config_input, progress_callback, progress_targets
+                command, config_input, progress_callback, progress_targets, consumer
             )
     elapsed = perf_counter() - started
     if not process.stdout:
@@ -293,7 +344,7 @@ def run_rust_workflow(
             auth_results.append(auth_result)
             if auth_result.is_error:
                 continue
-        targets.append(_target_result(target))
+        targets.append(_target_result(target, completed.get(target["target"])))
     if any(auth.is_error for auth in auth_results):
         state = EngineState.AUTH_FAILED
     elif process.returncode or any(target.has_failures for target in targets):
@@ -323,6 +374,7 @@ def _run_with_diagnostics(
     config_input: str | None,
     callback: ProgressCallback | None,
     targets: list[ProgressTarget],
+    receive: Callable[[dict], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Relay worker logs and optional progress while collecting target results."""
     if callback is not None:
@@ -334,19 +386,38 @@ def _run_with_diagnostics(
         if config_input is not None:
             config.write(config_input)
             config.seek(0)
-        with subprocess.Popen(
-            command,
-            env={
-                **os.environ,
-                "ANVIL_LOG_EVENTS": "1",
-                "ANVIL_LOG_THRESHOLD": str(logging.getLogger().getEffectiveLevel()),
-            },
-            stdin=config if config_input is not None else None,
-            stdout=results,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-            errors="replace",
-        ) as child:
+        with (
+            subprocess.Popen(
+                command,
+                env={
+                    **os.environ,
+                    "ANVIL_RESULT_EVENTS": "1" if receive is not None else "0",
+                    "ANVIL_LOG_EVENTS": "1",
+                    "ANVIL_LOG_THRESHOLD": str(logging.getLogger().getEffectiveLevel()),
+                },
+                stdin=config if config_input is not None else None,
+                stdout=subprocess.PIPE if receive is not None else results,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="replace",
+            ) as child,
+            ThreadPoolExecutor(max_workers=1) as reader,
+        ):
+
+            def drain() -> None:
+                assert child.stdout is not None and receive is not None
+                try:
+                    for line in child.stdout:
+                        if line.startswith("\x1e"):
+                            receive(json.loads(line[1:]))
+                        else:
+                            results.write(line)
+                except BaseException:
+                    if child.poll() is None:
+                        child.kill()
+                    raise
+
+            frames = reader.submit(drain) if receive is not None else None
             assert child.stderr is not None
             for line in child.stderr:
                 prefix = "anvil-progress "
@@ -364,6 +435,8 @@ def _run_with_diagnostics(
                     )
                 )
             returncode = child.wait()
+            if frames is not None:
+                frames.result()
         results.seek(0)
         return subprocess.CompletedProcess(command, returncode, stdout=results.read())
 
@@ -386,6 +459,7 @@ def run_rust_rerun(
         dry_run=dry_run,
         benchmark=benchmark,
         python_tasks=plan.python_tasks,
+        retain_results=plan.has_post_run,
         terminal_progress=terminal_progress,
     )
 
@@ -418,6 +492,7 @@ def _aws_config_input(
 def run_rust_aws_target(
     *,
     target: TargetDescriptor,
+    target_offset: int,
     include: list[str] | None,
     exclude: list[str] | None,
     dry_run: bool | None,
@@ -429,6 +504,8 @@ def run_rust_aws_target(
     return run_rust_workflow(
         config_file=None,
         config_input=_aws_config_input([target], 1),
+        target_offset=target_offset,
+        retain_results=bool(target.post_run),
         include=include,
         exclude=exclude,
         dry_run=dry_run,

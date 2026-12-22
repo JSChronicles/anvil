@@ -1271,9 +1271,11 @@ def test_configured_target_limit_and_organization_exclusivity(
         .read_text(encoding="utf-8")
         .splitlines()
     ]
-    assert [
+    assert sorted(
         record["target"] for record in records if record["record_type"] == "task"
-    ] == names
+    ) == sorted(names)
+    summary = json.loads((result_dir / "summary.json").read_bytes())
+    assert [entry["target"] for entry in summary["targets"]] == names
     assert AwsResponses.ec2_peak_regions == {ACCOUNT: peak}
     if mode == "organization":
         assert AwsResponses.calls.count(("ListAccounts", "")) == 1
@@ -1339,11 +1341,11 @@ def test_organization_cache_shares_discovery_but_not_filters(
     assert AwsResponses.calls.count(("ListRegions", "")) == organizations
     (results,) = (workflow_config.parent / "results/mixed").glob("*/results.jsonl")
     rows = [json.loads(line) for line in results.read_bytes().splitlines()]
-    assert [
+    assert sorted(
         (row["target"], row["entity_id"], row["region"])
         for row in rows
         if row["record_type"] == "task"
-    ] == selections
+    ) == sorted(selections)
 
 
 @pytest.mark.parametrize("engine", ["python", "rust"])
@@ -2203,3 +2205,140 @@ def test_native_phase_metrics_are_opt_in(
         metrics["sum_entity_duration_seconds"]
         / (workers * metrics["entity_execution_window_seconds"])
     )
+
+
+@pytest.mark.parametrize("engine", ["rust", "python"])
+def test_crash_recovers_only_unfinished_accounts(
+    workflow_config: Path, aws_environment: dict[str, str], engine: str
+) -> None:
+    """Interrupt the CLI while the second account is waiting for a local response."""
+    AwsResponses.member_accounts = True
+    AwsResponses.extra_account = True
+    accounts = [ACCOUNT, MEMBER, EXTRA]
+    configure_aws(
+        workflow_config,
+        mode="organization",
+        include=accounts,
+        regions=["us-east-2"],
+        tasks=[{"name": "count_vpc"}],
+        max_workers=1,
+        dry_run=False,
+    )
+    AwsResponses.ec2_delay = 0.4
+    executable = (
+        [str(BINARY.with_name("anvil" + BINARY.suffix)), "run"]
+        if engine == "rust"
+        else [sys.executable, "-m", "anvil.cli", "run", "--engine", "python"]
+    )
+    root = workflow_config.parent / "results/mixed"
+    with subprocess.Popen(
+        [*executable, "--config-file", workflow_config.name],
+        cwd=workflow_config.parent,
+        env=aws_environment,
+        stdout=subprocess.DEVNULL,
+    ) as process:
+        try:
+            for _ in range(600):
+                if len(AwsResponses.ec2_accounts) >= 2 or process.poll() is not None:
+                    break
+                sleep(0.02)
+            assert process.poll() is None and len(AwsResponses.ec2_accounts) == 2
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=10)
+    (run,) = root.iterdir()
+    path = run / "results.jsonl"
+    assert (run / "execution.jsonl").exists()
+    original = path.read_bytes()
+    assert len(original.splitlines()) == 2
+    complete = json.loads(original.splitlines()[0])["entity_id"]
+    args = ["results", "--status", "failed", "--results-file", str(path)]
+    query = standalone_cli(workflow_config, aws_environment, *args, "--jsonl")
+    assert query.returncode == 0, query.stderr
+    rows = [json.loads(line) for line in query.stdout.splitlines()]
+    assert {row["entity_id"] for row in rows} == set(accounts) - {complete}
+    assert {row["recovery_state"] for row in rows} == {"unconfirmed", "not_started"}
+    from anvil.recovery import recover
+
+    assert rows == [
+        row for row in recover(path, rerun=True) if row["status"] == "interrupted"
+    ]
+    denied = standalone_cli(workflow_config, aws_environment, *args, "--rerun")
+    assert denied.returncode != 0 and "may have changed" in denied.stderr
+    AwsResponses.ec2_delay = 0
+    if engine == "rust":
+        retry = standalone_cli(
+            workflow_config, aws_environment, *args, "--rerun", "--dry-run"
+        )
+    else:
+        retry = subprocess.run(
+            [sys.executable, "-m", "anvil.cli", *args, "--rerun", "--dry-run"],
+            env=aws_environment,
+            cwd=workflow_config.parent,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    assert retry.returncode == 0, retry.stderr
+    (second,) = set(root.iterdir()) - {run}
+    assert not (second / "execution.jsonl").exists()
+    assert {
+        json.loads(line)["entity_id"]
+        for line in (second / "results.jsonl").read_bytes().splitlines()
+    } == set(accounts) - {complete}
+    assert path.read_bytes() == original
+
+    with workflow_config.open("a", encoding="utf-8") as config:
+        config.write("\n# Different config\n")
+    with pytest.raises(ValueError, match="Configuration changed"):
+        list(recover(path, rerun=True))
+    changed = standalone_cli(
+        workflow_config, aws_environment, *args, "--rerun", "--dry-run"
+    )
+    assert changed.returncode != 0 and "Configuration changed" in changed.stderr
+
+
+@pytest.mark.parametrize("engine", ["rust", "python"])
+def test_fail_fast_preserves_unstarted_accounts(
+    workflow_config: Path, aws_environment: dict[str, str], engine: str
+) -> None:
+    AwsResponses.member_accounts = True
+    AwsResponses.extra_account = True
+    AwsResponses.fail_region = "us-east-2"
+    configure_aws(
+        workflow_config,
+        regions=["us-east-2"],
+        tasks=[{"name": "count_vpc"}],
+        max_workers=1,
+        fail_fast=True,
+    )
+    result = (
+        standalone_cli(
+            workflow_config,
+            aws_environment,
+            "run",
+            "--config-file",
+            workflow_config.name,
+        )
+        if engine == "rust"
+        else run_anvil_cli(workflow_config, aws_environment, engine="python")
+    )
+    assert result.returncode != 0
+    (run,) = (workflow_config.parent / "results/mixed").iterdir()
+    summary = json.loads((run / "summary.json").read_bytes())
+    assert summary["total_unfinished_entities"] == 2
+    query = standalone_cli(
+        workflow_config,
+        aws_environment,
+        "results",
+        "--status",
+        "failed",
+        "--results-file",
+        str(run / "results.jsonl"),
+        "--jsonl",
+    )
+    assert query.returncode == 0, query.stderr
+    rows = [json.loads(line) for line in query.stdout.splitlines()]
+    assert {row["entity_id"] for row in rows} == {ACCOUNT, MEMBER, EXTRA}
+    assert sum(row.get("recovery_state") == "not_started" for row in rows) == 2

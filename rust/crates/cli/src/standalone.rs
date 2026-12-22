@@ -161,6 +161,12 @@ fn rerun_failures(
     let mut groups: IndexMap<PathBuf, Vec<Value>> = IndexMap::new();
     for line in rows.lines() {
         let record: Value = serde_json::from_str(line)?;
+        if record["recovery_state"] == "unconfirmed"
+            && record["dry_run"] != true
+            && args["dry_run"] != true
+        {
+            return Err("Interrupted work may have changed resources. Review the affected entities and use --rerun --dry-run to preview them.".into());
+        }
         if !record["engine"].is_null()
             && !matches!(record["engine"].as_str(), Some("rust" | "python"))
         {

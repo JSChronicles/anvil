@@ -311,9 +311,11 @@ def run_configured_post_processors(
                 for entry in summaries:
                     if entry["target"] == target_result.target_name:
                         entry["processors"] = records
-                        summary_path.write_text(
+                        staged = summary_path.with_suffix(".tmp")
+                        staged.write_text(
                             json.dumps(summary, indent=2), encoding="utf-8"
                         )
+                        staged.replace(summary_path)
                         break
 
 

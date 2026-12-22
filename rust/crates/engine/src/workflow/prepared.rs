@@ -157,11 +157,12 @@ pub async fn run() -> ProtocolResult<()> {
     };
     let adapter = Adapter::start();
     let native_session = OnceCell::new();
+    let events = super::events::Events::enabled(0);
     let (_, entities, tasks) = execution
         .run(
             &plan.targets,
             plan.configured.as_ref(),
-            None,
+            events.as_ref(),
             |target| {
                 let _ = write_message(
                     &json!({"type": "complete", "target": target}),

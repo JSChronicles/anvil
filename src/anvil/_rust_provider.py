@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
@@ -17,6 +18,7 @@ from anvil._rust_cloud import (
     credential_environment,
 )
 from anvil._rust_engine import _find_executable, _target_result
+from anvil.execution_journal import current_target
 from anvil.progress import ProgressPhase
 from anvil.results import TaskResult, WireTaskResult
 from anvil.runner import _invoke_task
@@ -320,6 +322,10 @@ def execute_prepared_provider(
     output_lock = Lock()
     completed = 0
     payload = None
+    stream = current_target.get()
+    streamed = {}
+    environment = credential_environment(credentials_path) or dict(os.environ)
+    environment["ANVIL_RESULT_EVENTS"] = "1" if stream is not None else "0"
     started = perf_counter()
     with (
         ThreadPoolExecutor(
@@ -330,7 +336,7 @@ def execute_prepared_provider(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             encoding="utf-8",
-            env=credential_environment(credentials_path),
+            env=environment,
         ) as child,
     ):
         assert child.stdin is not None and child.stdout is not None
@@ -348,6 +354,23 @@ def execute_prepared_provider(
         try:
             _send(child.stdin, plan)
             for line in child.stdout:
+                if stream is not None and line.startswith("\x1e"):
+                    event = json.loads(line[1:])
+                    if event["event"] == "started":
+                        stream.start(event["entity_id"])
+                    elif event["event"] == "entity":
+                        entity = event["entity"]
+                        entity["tasks"] = [
+                            _restore_task(task, results).to_dict()
+                            for task in entity["tasks"]
+                        ]
+                        restored = _target_result(
+                            {**stream.target.to_dict(), "entities": [entity]}
+                        ).entities[0]
+                        streamed[restored.id] = stream.complete(restored)
+                    else:
+                        raise ValueError("Unexpected prepared result event")
+                    continue
                 message = json.loads(line)
                 match message["type"]:
                     case "invoke":
@@ -394,14 +417,15 @@ def execute_prepared_provider(
     payload["tasks"] = [
         _restore_task(task, results).to_dict() for task in payload["tasks"]
     ]
-    for entity in payload["entities"]:
-        entity["tasks"] = [
-            _restore_task(task, results).to_dict() for task in entity["tasks"]
-        ]
+    if not streamed:
+        for entity in payload["entities"]:
+            entity["tasks"] = [
+                _restore_task(task, results).to_dict() for task in entity["tasks"]
+            ]
     payload["entities"].sort(key=lambda item: (item["name"].lower(), item["id"]))
     if benchmark_data is not None:
         benchmark_data["rust_scheduler_seconds"] = perf_counter() - started
-    return replace(_target_result(payload), benchmark=benchmark_data)
+    return replace(_target_result(payload, streamed or None), benchmark=benchmark_data)
 
 
 def _close_runtime(runtime: _TargetRuntime) -> None:

@@ -376,11 +376,16 @@ impl ScopedExecution<'_> {
             .iter()
             .map(|target| vec![0; target.regions.len()])
             .collect();
-        for instance in &topology.instances {
+        let mut members = vec![Vec::new(); targets.len()];
+        let mut entities = vec![None; ordinary.len()];
+        for (index, instance) in topology.instances.iter().enumerate() {
+            members[instance.account].push(index);
             account_tasks[instance.account] += 1;
             coordinate_tasks[instance.account][instance.region] += 1;
         }
-        let mut complete = |index: usize| {
+        let mut complete = |index: usize,
+                            results: &mut [Option<SettledTask>]|
+         -> ProtocolResult<()> {
             let Instance {
                 account, region, ..
             } = topology.instances[index];
@@ -397,8 +402,74 @@ impl ScopedExecution<'_> {
                         self.stopped.set(true);
                     }
                 }
-                on_target_complete(account);
+                let indices = &mut members[account];
+                indices.sort_unstable_by_key(|&index| {
+                    let instance = &topology.instances[index];
+                    (
+                        topology.stages[instance.task],
+                        self.scopes[instance.task] == Scope::Region,
+                        instance.region,
+                        index,
+                    )
+                });
+                let tasks: Vec<_> = indices
+                    .iter()
+                    .map(|&index| &results[index].as_ref().expect("settled account").timed)
+                    .collect();
+                let account_index = account;
+                let account = targets[account_index];
+                let status = if tasks.iter().any(|task| task.status == TaskStatus::Error) {
+                    "error"
+                } else if tasks.iter().any(|task| {
+                    task.status == TaskStatus::Interrupted
+                        || task.skip_reason.as_deref() == Some("cancelled_before_start")
+                }) {
+                    "interrupted"
+                } else {
+                    "success"
+                };
+                let started_at = tasks
+                    .iter()
+                    .map(|task| task.started_at.as_str())
+                    .min()
+                    .expect("completed account");
+                let ended_at = tasks
+                    .iter()
+                    .map(|task| task.ended_at.as_str())
+                    .max()
+                    .expect("completed account");
+                let mut entity = json!({
+                    "id": account.id,
+                    "name": account.name,
+                    "type": account.kind,
+                    "provider": self.provider,
+                    "metadata": account.metadata,
+                    "status": status,
+                    "started_at": started_at,
+                    "ended_at": ended_at,"duration_seconds": crate::benchmark::window(started_at,ended_at),
+                    "tasks": tasks,
+                    "error": null,
+                });
+
+                if let Some(events) = events {
+                    events.complete(&mut entity)?;
+                    // A configured-target task can still depend on a completed account.
+                    for &index in indices.iter() {
+                        if topology.instances[index]
+                            .children
+                            .iter()
+                            .all(|&child| results[child].is_some())
+                        {
+                            let task = &mut results[index].as_mut().expect("settled account").timed;
+                            task.result = None;
+                            task.actions.clear();
+                        }
+                    }
+                }
+                entities[account_index] = Some(entity);
+                on_target_complete(account_index);
             }
+            Ok(())
         };
         let worker_limit = self.max_workers.saturating_mul(self.max_parallel_regions);
 
@@ -431,6 +502,7 @@ impl ScopedExecution<'_> {
                     active_entities.set(active_entities.get() + 1);
                 }
                 if let Some(events) = events
+                    && admitted[instance.account].get()
                     && instance.account < ordinary.len()
                     && started.insert(instance.account)
                 {
@@ -495,7 +567,7 @@ impl ScopedExecution<'_> {
                         },
                     );
                     settled += 1;
-                    complete(index);
+                    complete(index, &mut results)?;
                     continue;
                 }
                 coordinates.insert(coordinate);
@@ -554,81 +626,22 @@ impl ScopedExecution<'_> {
                 result,
             );
             settled += 1;
-            complete(index);
+            complete(index, &mut results)?;
         }
-        let mut entities: Vec<Vec<_>> = (0..ordinary.len()).map(|_| Vec::new()).collect();
         let mut configured = Vec::new();
         let mut succeeded = true;
         for (index, result) in results.into_iter().enumerate() {
             let task = result.expect("all task instances settled").timed;
             succeeded &= !unsuccessful(task.status);
-            let instance = &topology.instances[index];
-            let scope = self.scopes[instance.task];
-            if scope == Scope::ConfiguredTarget {
+            if self.scopes[topology.instances[index].task] == Scope::ConfiguredTarget {
                 configured.push(task);
-            } else if admitted[instance.account].get() {
-                let order = (
-                    topology.stages[instance.task],
-                    scope == Scope::Region,
-                    instance.region,
-                    index,
-                );
-                entities[instance.account].push((order, task));
             }
         }
-        let mut entities:Vec<Value> = ordinary
-            .iter()
-            .zip(entities)
-            .filter_map(|(account, mut rows)| {
-                if rows.is_empty() {
-                    return None;
-                }
-                rows.sort_unstable_by_key(|(order, _)| *order);
-                let tasks: Vec<_> = rows.into_iter().map(|(_, task)| task).collect();
-                let status = if tasks.iter().any(|task| task.status == TaskStatus::Error) {
-                    "error"
-                } else if tasks.iter().any(|task| {
-                    task.status == TaskStatus::Interrupted
-                        || task.skip_reason.as_deref() == Some("cancelled_before_start")
-                }) {
-                    "interrupted"
-                } else {
-                    "success"
-                };
-                let started_at=tasks.iter().map(|task|task.started_at.as_str()).min()?;
-                let ended_at=tasks.iter().map(|task|task.ended_at.as_str()).max()?;
-                Some(json!({
-                    "id": account.id,
-                    "name": account.name,
-                    "type": account.kind,
-                    "provider": self.provider,
-                    "metadata": account.metadata,
-                    "status": status,
-                    "started_at": started_at,
-                    "ended_at": ended_at,"duration_seconds": crate::benchmark::window(started_at,ended_at),
-                    "tasks": tasks,
-                    "error": null,
-                }))
-            })
-            .collect();
-        if let Some(events) = events {
-            entities
-                .sort_by(|left, right| left["ended_at"].as_str().cmp(&right["ended_at"].as_str()));
-            for entity in &mut entities {
-                events.complete(entity)?;
-            }
-            let positions: HashMap<_, _> = ordinary
-                .iter()
-                .enumerate()
-                .map(|(index, account)| (account.id.as_str(), index))
-                .collect();
-            entities.sort_by_key(|entity| {
-                positions
-                    .get(entity["id"].as_str().unwrap_or_default())
-                    .copied()
-            });
-        }
-        Ok((succeeded, entities, configured))
+        Ok((
+            succeeded,
+            entities.into_iter().flatten().collect(),
+            configured,
+        ))
     }
 
     fn settle_scoped(

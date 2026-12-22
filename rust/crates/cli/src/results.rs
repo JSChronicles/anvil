@@ -1,3 +1,4 @@
+mod recovery;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -36,26 +37,44 @@ pub(crate) fn scan(query: Query, mut output: impl Write) -> Result<(), Box<dyn E
         return Ok(());
     }
     let mut count = 0;
+    let mut emit = |line: &str| -> Result<bool, Box<dyn Error>> {
+        if line.trim_end_matches(['\r', '\n']).contains('\r') {
+            return Err("bare carriage returns require Python newline handling".into());
+        }
+        let line = line.trim();
+        if line.is_empty() {
+            return Ok(false);
+        }
+        let record: Value = serde_json::from_str(line)?;
+        if !record.is_object() {
+            return Err("expected a JSONL object".into());
+        }
+        if query.filters.matches(&record)? && (!query.failures_only || is_failure(&record)?) {
+            writeln!(output, "{line}")?;
+            count += 1;
+            if query.limit.is_some_and(|limit| count >= limit) {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    };
     'files: for path in query.paths {
-        for line in BufReader::new(File::open(path)?).lines() {
-            let line = line?;
-            if line.contains('\r') {
-                return Err("bare carriage returns require Python newline handling".into());
-            }
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let record: Value = serde_json::from_str(line)?;
-            if !record.is_object() {
-                return Err("expected a JSONL object".into());
-            }
-            if query.filters.matches(&record)? && (!query.failures_only || is_failure(&record)?) {
-                writeln!(output, "{line}")?;
-                count += 1;
-                if query.limit.is_some_and(|limit| count >= limit) {
-                    break 'files;
+        if path.file_name().is_some_and(|name| name == "results.jsonl") {
+            match File::open(path.with_file_name("execution.jsonl")) {
+                Ok(log) => {
+                    if recovery::scan(&path, log, query.failures_only, &mut emit)? {
+                        break;
+                    }
+                    continue;
                 }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        for line in BufReader::new(File::open(path)?).lines() {
+            if emit(&line?)? {
+                break 'files;
             }
         }
     }

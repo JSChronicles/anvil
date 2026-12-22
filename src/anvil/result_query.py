@@ -173,12 +173,17 @@ def load_result_records(
 
 
 def iter_result_records(
-    *, results_dir: Path, files: list[Path] | None
+    *, results_dir: Path, files: list[Path] | None, rerun: bool = False
 ) -> Iterator[dict[str, object]]:
     """Yield result records from explicit files or the default results directory."""
     paths = _result_paths(results_dir=results_dir, files=files)
 
     for path in paths:
+        if path.name == JSONL_FILENAME and path.with_name("execution.jsonl").is_file():
+            from anvil.recovery import recover
+
+            yield from recover(path, rerun=rerun)
+            continue
         with path.open("r", encoding="utf-8") as handle:
             for line_number, line in enumerate(handle, start=1):
                 stripped = line.strip()
@@ -260,7 +265,8 @@ def query_result_records(
             return [json.loads(line) for line in response.splitlines()]
 
     matching = iter_filtered_records(
-        iter_result_records(results_dir=results_dir, files=files), filters=filters
+        iter_result_records(results_dir=results_dir, files=files, rerun=failures_only),
+        filters=filters,
     )
     if failures_only:
         return limit_records(failure_records(list(matching)), limit=limit)
