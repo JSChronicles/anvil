@@ -565,8 +565,7 @@ pub fn run_all(
                 Phase::Failed
             });
         }
-        let directory = write_run(&path, payload, &programs, success, elapsed)?;
-        crate::logging::info(&format!("Results: {}", directory.display()));
+        let (directory, mut summary) = write_run(&path, payload, &programs, success, elapsed)?;
         ok &= success;
         if args["rerun"] != true
             && config["targets"]
@@ -574,11 +573,11 @@ pub fn run_all(
                 .is_some_and(|targets| targets.iter().any(|t| t["post_run"].is_array()))
         {
             let summary_path = directory.join("summary.json");
-            let mut summary: Value = serde_json::from_reader(fs::File::open(&summary_path)?)?;
             let result = run_processors(&mut summary, &config, &directory, &programs, bridge);
             crate::artifacts::dump(&summary_path, &summary)?;
             result?;
         }
+        crate::artifacts::print_failure_followups(&directory, &summary);
     }
     Ok(ok)
 }

@@ -1185,6 +1185,10 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
     serde_json::to_writer_pretty(&mut stdout, &output)?;
     writeln!(stdout)?;
     if !success {
+        // The public CLI consumes stdout and writes the result files itself.
+        if std::env::var_os("ANVIL_LOG_EVENTS").is_some() {
+            return Err("one or more workflow operations failed".into());
+        }
         return Err("one or more workflow operations failed; see target JSON on stdout".into());
     }
     Ok(())

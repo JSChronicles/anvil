@@ -13,7 +13,7 @@ pub(crate) fn write_run(
     programs: &crate::extensions::Programs,
     succeeded: bool,
     elapsed: Option<f64>,
-) -> Result<PathBuf, Box<dyn Error>> {
+) -> Result<(PathBuf, Value), Box<dyn Error>> {
     let mut files = Vec::new();
     let resolved = path_text(&config.canonicalize()?);
     let parent = Path::new("results").join(config.file_stem().ok_or("config has no filename")?);
@@ -31,6 +31,7 @@ pub(crate) fn write_run(
     let mut names = HashSet::new();
     let mut auth_failed = false;
     let mut counts = [0_u64; 5];
+    let mut record_count = 0;
     let display_path = path_text(config);
     for wire in targets {
         let mut target = wire.clone();
@@ -114,6 +115,17 @@ pub(crate) fn write_run(
             }
         }
         target["engine"] = json!("rust");
+        // Match Python's report order without changing scheduling or fail-fast behavior.
+        if provider == "aws"
+            && let Some(entities) = target["entities"].as_array_mut()
+        {
+            entities.sort_by_cached_key(|entity| {
+                (
+                    entity["name"].as_str().unwrap_or_default().to_lowercase(),
+                    entity["id"].as_str().unwrap_or_default().to_owned(),
+                )
+            });
+        }
         let name = target["target"]
             .as_str()
             .ok_or("engine result lacks target name")?;
@@ -152,6 +164,7 @@ pub(crate) fn write_run(
                     .flat_map(|entity| entity["tasks"].as_array().into_iter().flatten()),
             )
             .collect();
+        record_count += entities.len() + all_tasks.len();
         let current = [
             entities
                 .iter()
@@ -231,7 +244,40 @@ pub(crate) fn write_run(
     }
     summary["engine"] = json!("rust");
     dump(&run.join("summary.json"), &summary)?;
-    Ok(run)
+    let absolute = std::env::current_dir()?.join(&run);
+    crate::logging::info(&format!(
+        "Wrote run results to {}: summary={}, target_files={}, jsonl_records={record_count}",
+        absolute.display(),
+        absolute.join("summary.json").display(),
+        summaries.len(),
+    ));
+    Ok((run, summary))
+}
+
+pub(crate) fn print_failure_followups(run: &Path, summary: &Value) {
+    if ![
+        "total_failed_entities",
+        "total_interrupted_entities",
+        "total_failed_tasks",
+    ]
+    .iter()
+    .any(|key| summary[*key].as_u64().is_some_and(|count| count > 0))
+    {
+        return;
+    }
+    let path = format!("./{}", path_text(&run.join("results.jsonl")));
+    let path = if path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b))
+    {
+        path
+    } else if cfg!(windows) {
+        format!("'{}'", path.replace('\'', "''"))
+    } else {
+        format!("'{}'", path.replace('\'', "'\"'\"'"))
+    };
+    let command = format!("anvil results --status failed --results-file {path}");
+    println!("\nView failures:\n  {command}\n\nRerun failed entities:\n  {command} --rerun");
 }
 
 // Mirror the Python report's source labels. The SDK handles credential resolution.

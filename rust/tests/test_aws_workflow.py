@@ -1780,6 +1780,66 @@ def standalone_cli(
     )
 
 
+def test_standalone_account_failure_commands_and_report_order(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """Show the actual JSONL path for account failures, including failed retries."""
+    AwsResponses.member_accounts = True
+    AwsResponses.extra_account = True
+    AwsResponses.denied_account = MEMBER
+    config = workflow_config.rename(workflow_config.with_name("account check.yaml"))
+    configure_aws(config, regions=["us-east-2"], tasks=[{"name": "noop"}])
+    failed = standalone_cli(
+        config, aws_environment, "run", "--config-file", config.name
+    )
+    assert failed.returncode == 1, failed.stderr
+    root = config.parent / "results" / config.stem
+    (first,) = root.iterdir()
+    target = json.loads((first / "targets" / "rust-aws-mixed.json").read_bytes())
+    assert [entity["id"] for entity in target["entities"]] == [EXTRA, ACCOUNT, MEMBER]
+    records = [
+        json.loads(line) for line in (first / "results.jsonl").read_bytes().splitlines()
+    ]
+    assert [row["entity_id"] for row in records if row["record_type"] == "entity"] == [
+        EXTRA,
+        ACCOUNT,
+        MEMBER,
+    ]
+    path = f"./results/{config.stem}/{first.name}/results.jsonl"
+    assert (
+        f"anvil results --status failed --results-file '{path}' --rerun"
+        in failed.stdout
+    )
+    retry = standalone_cli(
+        config,
+        aws_environment,
+        "results",
+        "--status",
+        "failed",
+        "--results-file",
+        path,
+        "--rerun",
+    )
+    assert retry.returncode == 1, retry.stderr
+    (second,) = set(root.iterdir()) - {first}
+    assert f"./results/{config.stem}/{second.name}/results.jsonl" in retry.stdout
+    assert path not in retry.stdout
+
+
+def test_standalone_auth_failure_has_no_query_commands(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    """An auth failure has no entity or task rows to query."""
+    AwsResponses.deny_base_identity = True
+    set_tasks(workflow_config, [{"name": "noop"}])
+    run = standalone_cli(
+        workflow_config, aws_environment, "run", "--config-file", workflow_config.name
+    )
+    assert run.returncode == 1
+    assert "jsonl_records=0" in run.stderr
+    assert "anvil results" not in run.stdout
+
+
 def test_standalone_run_query_and_rerun(
     workflow_config: Path, aws_environment: dict[str, str]
 ) -> None:
@@ -1801,12 +1861,19 @@ def test_standalone_run_query_and_rerun(
     root = workflow_config.parent / "results" / workflow_config.stem
     assert root.is_dir(), failed.stderr
     (first,) = root.iterdir()
+    results_path = f"./results/{workflow_config.stem}/{first.name}/results.jsonl"
+    command = f"anvil results --status failed --results-file {results_path}"
+    assert failed.stdout.strip() == (
+        f"View failures:\n  {command}\n\nRerun failed entities:\n  {command} --rerun"
+    )
+    assert "see target JSON on stdout" not in failed.stderr
+    assert "summary=" in failed.stderr and "jsonl_records=" in failed.stderr
     summary = json.loads((first / "summary.json").read_bytes())
     assert summary["state"] == "completed_with_failures"
     assert summary["total_failed_tasks"] == 1
     assert summary["total_failed_entities"] == 1
     assert (first / "targets" / "rust-aws-mixed.json").is_file()
-    query = cli("results", "--status", "failed", "--type", "task", "--jsonl")
+    query = cli(*command.split()[1:], "--type", "task", "--jsonl")
     assert query.returncode == 0, query.stderr
     record = json.loads(query.stdout)
     assert record["engine"] == "rust" and record["task_id"] == "inventory"
@@ -1823,6 +1890,7 @@ def test_standalone_run_query_and_rerun(
         "bar",
     )
     assert retry.returncode == 0, retry.stderr
+    assert "View failures:" not in retry.stdout
     assert "✓ complete · " in retry.stderr
     assert [region for op, region in AwsResponses.calls if op == "DescribeVpcs"] == [
         REGIONS[1]
