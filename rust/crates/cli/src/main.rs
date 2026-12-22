@@ -100,7 +100,7 @@ fn main() {
                         || (handler == arguments::Command::Validate
                             && ["tasks", "processors", "providers"]
                                 .iter()
-                                .any(|k| !request[*k].is_null())))
+                                .any(|key| !request[*key].is_null())))
                 {
                     bridge = python::discover();
                 }

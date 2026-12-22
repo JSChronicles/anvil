@@ -31,9 +31,9 @@ fn main() -> anvil_task_contract::ProtocolResult<()> {
 
 fn cache() -> Result<PathBuf> {
     let home = env::var_os("ANVIL_COMPONENT_CACHE")
-        .filter(|v| !v.is_empty())
+        .filter(|cache_dir| !cache_dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|p| p.join(".cache/anvil/components")))
+        .or_else(|| env::home_dir().map(|home| home.join(".cache/anvil/components")))
         .ok_or("set ANVIL_COMPONENT_CACHE")?;
     fs::create_dir_all(&home)?;
     Ok(std::path::absolute(home)?)
@@ -68,7 +68,7 @@ pub fn compile(source: &Path, root: &Path, kind: &str, name: &str) -> Result<Pat
     let component_id = Sha256::digest(main.as_bytes())
         .iter()
         .take(8)
-        .map(|b| format!("{b:02x}"))
+        .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let manifest = format!(
         r#"[package]
@@ -121,9 +121,9 @@ features = ["preserve_order"]
         .arg(&target)
         .stderr(std::process::Stdio::inherit())
         .output()
-        .map_err(|e| {
+        .map_err(|error| {
             format!(
-                "cannot build {}. Install Rust and Cargo or use a compiled component ({e})",
+                "cannot build {}. Install Rust and Cargo or use a compiled component ({error})",
                 source.display()
             )
         })?;
@@ -162,5 +162,5 @@ features = ["preserve_order"]
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

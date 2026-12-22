@@ -35,7 +35,7 @@ impl Session {
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| std::env::var(format!("AZURE_{}", key.to_ascii_uppercase())).ok())
-                .filter(|s| !s.trim().is_empty())
+                .filter(|text| !text.trim().is_empty())
                 .ok_or_else(|| format!("missing Azure {key}").into())
         };
         let client = Client::builder()
@@ -82,7 +82,7 @@ impl Session {
         let tenant = credential("tenant_id")?;
         if !tenant
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
             || matches!(tenant.as_str(), "." | "..")
         {
             return Err("invalid Azure tenant ID".into());
@@ -99,16 +99,16 @@ impl Session {
             ])
             .send()
             .await
-            .map_err(|e| e.without_url())?;
+            .map_err(|error| error.without_url())?;
         if !response.status().is_success() {
             return Err(format!("Azure authentication failed ({})", response.status()).into());
         }
-        let body: Value = response.json().await.map_err(|e| e.without_url())?;
+        let body: Value = response.json().await.map_err(|error| error.without_url())?;
         Ok(Self {
             client,
             token: body["access_token"]
                 .as_str()
-                .filter(|v| !v.is_empty())
+                .filter(|value| !value.is_empty())
                 .ok_or("missing Azure token")?
                 .into(),
         })
@@ -142,13 +142,13 @@ impl Session {
                 .bearer_auth(&self.token)
                 .send()
                 .await
-                .map_err(|e| e.without_url())?;
+                .map_err(|error| error.without_url())?;
             if !response.status().is_success() {
                 return Err(
                     format!("Azure management request failed ({})", response.status()).into(),
                 );
             }
-            let mut page: Value = response.json().await.map_err(|e| e.without_url())?;
+            let mut page: Value = response.json().await.map_err(|error| error.without_url())?;
             rows.append(
                 page["value"]
                     .as_array_mut()
@@ -184,7 +184,7 @@ impl Session {
             value["resource_groups"] = Value::Array(
                 groups
                     .iter()
-                    .map(|g| json!({"name":g["name"],"location":g["location"],"id":g["id"]}))
+                    .map(|group| json!({"name":group["name"],"location":group["location"],"id":group["id"]}))
                     .collect(),
             );
         }

@@ -9,13 +9,16 @@ pub(super) fn rows(value: &Value) -> impl Iterator<Item = &Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|v| v.is_object())
+        .filter(|record| record.is_object())
 }
 
 fn records(targets: &[Value]) -> Vec<Value> {
     let mut records = Vec::new();
     for target in targets {
-        if target.get("entities").is_some_and(|v| !v.is_array()) {
+        if target
+            .get("entities")
+            .is_some_and(|entities| !entities.is_array())
+        {
             continue;
         }
         let configured = json!({"type":"configured_target"});
@@ -57,13 +60,14 @@ fn records(targets: &[Value]) -> Vec<Value> {
 }
 
 fn cards(rows: &[Value]) -> Value {
-    let count = |status: &str| rows.iter().filter(|r| r["status"] == status).count();
+    let count = |status: &str| rows.iter().filter(|row| row["status"] == status).count();
     let failed = |kind: Option<&str>| {
         rows.iter()
-            .filter(|r| {
-                kind.is_none_or(|k| r["record_type"] == k)
-                    && r["status"].as_str().is_some_and(|s| {
-                        s.eq_ignore_ascii_case("error") || s.eq_ignore_ascii_case("interrupted")
+            .filter(|row| {
+                kind.is_none_or(|record_type| row["record_type"] == record_type)
+                    && row["status"].as_str().is_some_and(|text| {
+                        text.eq_ignore_ascii_case("error")
+                            || text.eq_ignore_ascii_case("interrupted")
                     })
             })
             .count()
@@ -100,7 +104,7 @@ pub(super) fn document(
     let title = metadata["title"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|text| !text.is_empty())
         .unwrap_or(default_title)
         .replace('&', "&amp;")
         .replace('<', "&lt;")

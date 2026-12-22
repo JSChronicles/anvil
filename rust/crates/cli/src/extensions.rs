@@ -55,7 +55,7 @@ fn valid(name: &str) -> bool {
         && !name.starts_with(['_', '-'])
         && name
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, b'_' | b'-'))
 }
 
 fn scan(root: &Path, dev: bool, components: &mut Vec<Component>) -> Result<()> {
@@ -65,7 +65,10 @@ fn scan(root: &Path, dev: bool, components: &mut Vec<Component>) -> Result<()> {
                 continue;
             }
             let path = entry.path();
-            let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
+            let extension = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or("");
             let source = extension == "rs";
             if source {
                 if !dev {
@@ -83,8 +86,8 @@ fn scan(root: &Path, dev: bool, components: &mut Vec<Component>) -> Result<()> {
             }
             let Some(stem) = path
                 .file_stem()
-                .and_then(|v| v.to_str())
-                .filter(|v| valid(v))
+                .and_then(|file_name| file_name.to_str())
+                .filter(|name| valid(name))
             else {
                 continue;
             };
@@ -116,7 +119,7 @@ fn scan(root: &Path, dev: bool, components: &mut Vec<Component>) -> Result<()> {
         let Some(provider) = entry
             .file_name()
             .to_str()
-            .filter(|v| valid(v))
+            .filter(|name| valid(name))
             .map(str::to_owned)
         else {
             continue;
@@ -159,10 +162,15 @@ pub fn discover() -> Result<Vec<Component>> {
     if let Some(dir) = env::var_os("ANVIL_COMPONENT_ROOT").filter(|dir| !dir.is_empty()) {
         scan(&std::path::absolute(dir)?, false, &mut found)?;
     }
-    found.sort_by(|a, b| {
-        (&a.kind, &a.provider, &a.name, &a.path).cmp(&(&b.kind, &b.provider, &b.name, &b.path))
+    found.sort_by(|left, right| {
+        (&left.kind, &left.provider, &left.name, &left.path).cmp(&(
+            &right.kind,
+            &right.provider,
+            &right.name,
+            &right.path,
+        ))
     });
-    found.dedup_by(|a, b| a.path == b.path);
+    found.dedup_by(|left, right| left.path == right.path);
     Ok(found)
 }
 
@@ -172,8 +180,10 @@ pub fn find<'a>(
     provider: &str,
     name: &str,
 ) -> Result<Option<&'a Component>> {
-    let mut matches = components.iter().filter(|c| {
-        c.kind == kind && c.name == name && (c.provider == provider || c.provider.is_empty())
+    let mut matches = components.iter().filter(|component| {
+        component.kind == kind
+            && component.name == name
+            && (component.provider == provider || component.provider.is_empty())
     });
     let first = matches.next();
     if matches.next().is_some() {
@@ -188,10 +198,10 @@ pub fn operation(prepare: bool) -> Result<()> {
         let request: Value = serde_json::from_reader(io::stdin().lock())?;
         let item = entries
             .iter()
-            .find(|c| {
+            .find(|component| {
                 request["path"]
                     .as_str()
-                    .is_some_and(|v| c.path == Path::new(v))
+                    .is_some_and(|requested_path| component.path == Path::new(requested_path))
             })
             .ok_or("component is no longer installed")?;
         serde_json::to_writer(io::stdout().lock(), &item.executable()?)?;
@@ -333,7 +343,7 @@ impl<'a> Plan<'a> {
                 let implicit = options.get("token_env").is_none()
                     && !["GITHUB_TOKEN", "GH_TOKEN"]
                         .iter()
-                        .any(|key| env::var(key).is_ok_and(|s| !s.trim().is_empty()));
+                        .any(|key| env::var(key).is_ok_and(|setting| !setting.trim().is_empty()));
                 if options.get("app_id").is_some() || implicit {
                     adapters.insert(index);
                     missing.get_or_insert_with(|| "GitHub requires GITHUB_TOKEN, GH_TOKEN, token_env or Python authentication".into());
@@ -367,10 +377,11 @@ impl<'a> Plan<'a> {
                 let name = task["name"].as_str().ok_or("missing task name")?;
                 let component = find(all, "task", provider, name)?;
                 if matches!(name, "noop" | "noop_fail")
-                    || (provider == "aws" && anvil_task_contract::aws_tasks().any(|n| n == name))
-                    || CLOUD
-                        .iter()
-                        .any(|(p, tasks)| *p == provider && tasks.contains(&name))
+                    || (provider == "aws"
+                        && anvil_task_contract::aws_tasks().any(|task_name| task_name == name))
+                    || CLOUD.iter().any(|(provider_name, tasks)| {
+                        *provider_name == provider && tasks.contains(&name)
+                    })
                 {
                     if component.is_some() {
                         return Err(format!("cannot replace standard task {name}").into());

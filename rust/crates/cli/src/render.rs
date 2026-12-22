@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write as _};
 
@@ -176,9 +177,9 @@ fn table(
     let mut widths: Vec<_> = headers
         .iter()
         .enumerate()
-        .map(|(i, header)| {
+        .map(|(column_index, header)| {
             rows.iter()
-                .map(|row| measure(&row[i]))
+                .map(|row| measure(&row[column_index]))
                 .fold(measure(header), usize::max)
         })
         .collect();
@@ -186,32 +187,35 @@ fn table(
     if let Some(limit) = width {
         let total =
             |sizes: &[usize]| sizes.iter().sum::<usize>() + 2 * sizes.len().saturating_sub(1);
-        compact =
-            total(&widths) > limit || rows.iter().flatten().any(|s| s.contains(char::is_control));
+        compact = total(&widths) > limit
+            || rows
+                .iter()
+                .flatten()
+                .any(|cell_text| cell_text.contains(char::is_control));
         if compact {
-            for (i, (field, _)) in columns.iter().enumerate().rev() {
+            for (column_index, (field, _)) in columns.iter().enumerate().rev() {
                 if matches!(field.as_str(), "entity_metadata" | "entity_type")
-                    || rows.iter().all(|row| row[i].is_empty())
+                    || rows.iter().all(|row| row[column_index].is_empty())
                 {
-                    headers.remove(i);
-                    widths.remove(i);
+                    headers.remove(column_index);
+                    widths.remove(column_index);
                     for row in &mut rows {
-                        row.remove(i);
+                        row.remove(column_index);
                     }
                     continue;
                 }
                 for row in &mut rows {
                     let text = if field == "error" {
-                        error_summary(&row[i])
+                        error_summary(&row[column_index])
                     } else {
-                        &row[i]
+                        Cow::Borrowed(row[column_index].as_str())
                     };
-                    row[i] = text.replace(char::is_control, " ");
+                    row[column_index] = text.replace(char::is_control, " ");
                 }
-                widths[i] = rows
+                widths[column_index] = rows
                     .iter()
-                    .map(|row| row[i].width())
-                    .fold(headers[i].width(), usize::max);
+                    .map(|row| row[column_index].width())
+                    .fold(headers[column_index].width(), usize::max);
             }
             // Preserve identifiers on narrow terminals by switching to one field per line.
             let cap = (12..=limit).rev().find(|&cap| {
@@ -277,13 +281,21 @@ fn stacked(headers: &[&str], rows: &[Vec<String>], limit: usize) -> String {
     lines.join("\n")
 }
 
-fn error_summary(text: &str) -> &str {
+fn error_summary(text: &str) -> Cow<'_, str> {
+    // Keep the service code visible even when only the first few words fit.
+    if let Some((code, rest)) = text
+        .strip_prefix("An error occurred (")
+        .and_then(|value| value.split_once(") when calling the "))
+        && let Some((operation, message)) = rest.split_once(" operation: ")
+    {
+        return Cow::Owned(format!("{code}: {operation}: {message}"));
+    }
     // The SDK can repeat the nested STS service error before its debug response.
     let Some((_, service)) = text
         .strip_prefix("STS GetCallerIdentity:")
         .and_then(|message| message.split_once("service error: "))
     else {
-        return text;
+        return Cow::Borrowed(text);
     };
     let detail = service
         .split_once(" (DispatchFailure(")
@@ -291,9 +303,9 @@ fn error_summary(text: &str) -> &str {
     if let Some((code, _)) = detail.split_once(": ")
         && let Some((first, _)) = detail.split_once(&format!(": {code}: "))
     {
-        return first;
+        return Cow::Borrowed(first);
     }
-    detail
+    Cow::Borrowed(detail)
 }
 
 fn cell(value: Option<&RawValue>) -> serde_json::Result<String> {
@@ -342,10 +354,11 @@ pub(crate) fn standalone(
         "started_at",
         "target_type",
     ];
-    let fields = args["fields"].as_str().map(|s| {
-        s.split(',')
+    let fields = args["fields"].as_str().map(|selection| {
+        selection
+            .split(',')
             .map(str::trim)
-            .filter(|f| !f.is_empty())
+            .filter(|field| !field.is_empty())
             .collect::<Vec<_>>()
     });
     if let Some(names) = &fields {
@@ -409,6 +422,19 @@ pub(crate) fn standalone(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn normalized_service_errors_lead_with_the_code_in_compact_tables() {
+        let error = "An error occurred (RegionDisabledException) when calling the AssumeRole operation: STS is not activated.";
+        assert_eq!(
+            error_summary(error),
+            "RegionDisabledException: AssumeRole: STS is not activated."
+        );
+        assert_eq!(
+            error_summary("connection timed out"),
+            "connection timed out"
+        );
+    }
 
     #[test]
     fn terminal_summarizes_nested_sts_errors_without_changing_raw_output() {

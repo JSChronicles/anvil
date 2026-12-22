@@ -172,7 +172,11 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
     assert run.returncode == (0 if dry_run else 1), run.stderr
     assert "fixture-token" not in run.stderr
     assert deletes == (
-        [] if dry_run else [f"/v4/accounts/{ACCOUNT}/members/user{i}" for i in [1, 2]]
+        []
+        if dry_run
+        else [
+            f"/v4/accounts/{ACCOUNT}/members/user{user_index}" for user_index in [1, 2]
+        ]
     )
     assert (f"/v4/accounts/{ACCOUNT}/members", 2) in requests
     results = next((tmp_path / "results/cf").iterdir()) / "targets"

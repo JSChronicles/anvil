@@ -4,13 +4,16 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 fn text(value: &Value) -> Option<&str> {
-    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
 }
 
 fn level(value: &Value) -> Result<&str> {
     value
         .as_str()
-        .filter(|s| matches!(*s, "none" | "note" | "warning" | "error"))
+        .filter(|level| matches!(*level, "none" | "note" | "warning" | "error"))
         .ok_or_else(|| "invalid SARIF level".into())
 }
 
@@ -67,7 +70,7 @@ fn location(entry: &Value) -> Result<Value> {
     }
     if entry["properties"]
         .as_object()
-        .is_some_and(|v| !v.is_empty())
+        .is_some_and(|value| !value.is_empty())
     {
         result["properties"] = entry["properties"].clone();
     }
@@ -75,31 +78,34 @@ fn location(entry: &Value) -> Result<Value> {
 }
 
 fn finding(
-    f: &Value,
+    finding: &Value,
     target: &Value,
     entity: &Value,
     task: &Value,
     rules: &mut IndexMap<String, Value>,
 ) -> Result<Value> {
-    let id = text(&f["rule"]["id"]).ok_or("SARIF finding requires a rule ID")?;
-    let rule = descriptor(&f["rule"], id)?;
+    let id = text(&finding["rule"]["id"]).ok_or("SARIF finding requires a rule ID")?;
+    let rule = descriptor(&finding["rule"], id)?;
     if rules.get(id).is_some_and(|existing| existing != &rule) {
         return Err(format!("conflicting metadata for rule {id:?}").into());
     }
-    let severity = if f["level"].is_null() || f["level"] == "" {
+    let severity = if finding["level"].is_null() || finding["level"] == "" {
         level(&rule["defaultConfiguration"]["level"])?
     } else {
-        level(&f["level"])?
+        level(&finding["level"])?
     };
-    let message = text(&f["message"]).ok_or("SARIF finding requires a message")?;
-    let locations = f["locations"]
+    let message = text(&finding["message"]).ok_or("SARIF finding requires a message")?;
+    let locations = finding["locations"]
         .as_array()
-        .filter(|v| !v.is_empty())
+        .filter(|value| !value.is_empty())
         .ok_or("SARIF finding requires locations")?
         .iter()
         .map(location)
         .collect::<Result<Vec<_>>>()?;
-    let mut properties = f["properties"].as_object().cloned().unwrap_or_default();
+    let mut properties = finding["properties"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     properties.insert("target_type".into(), json!("target"));
     for (key, value) in [
         ("target", &target["target"]),
@@ -112,9 +118,9 @@ fn finding(
     ] {
         properties.insert(key.into(), value.clone());
     }
-    properties.retain(|_, v| !v.is_null());
+    properties.retain(|_, property| !property.is_null());
     let mut result = json!({"ruleId":id,"message":{"text":message},"locations":locations,"level":severity,"properties":properties});
-    if let Some(value) = text(&f["fingerprint"]) {
+    if let Some(value) = text(&finding["fingerprint"]) {
         result["partialFingerprints"] = json!({"anvilResourceFinding":value});
     }
     rules.insert(id.into(), rule);
@@ -130,7 +136,7 @@ pub(super) fn render(targets: &[Value], metadata: &Value) -> Result<Value> {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|e| (e, &e["tasks"]));
+            .map(|entity| (entity, &entity["tasks"]));
         for (entity, tasks) in std::iter::once((&configured, &target["tasks"])).chain(entities) {
             for task in tasks.as_array().into_iter().flatten() {
                 if let Some(items) = task["result"].get("sarif_findings") {

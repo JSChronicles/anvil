@@ -79,24 +79,24 @@ fn highlight(text: &str) -> String {
         .expect("valid log tokens")
     });
     TOKENS
-        .replace_all(text, |m: &regex::Captures<'_>| {
-            let style = if m.name("url").is_some() {
+        .replace_all(text, |captures: &regex::Captures<'_>| {
+            let style = if captures.name("url").is_some() {
                 "4;34"
-            } else if m.name("path").is_some() {
+            } else if captures.name("path").is_some() {
                 "35"
-            } else if m.name("literal").is_some() {
+            } else if captures.name("literal").is_some() {
                 "1;35"
             } else {
                 "1;36"
             };
-            format!("\x1b[{style}m{}\x1b[0m", &m[0])
+            format!("\x1b[{style}m{}\x1b[0m", &captures[0])
         })
         .into_owned()
 }
 
 fn clean(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
         .collect()
 }
 
@@ -125,7 +125,7 @@ impl Settings {
                 text.push_str(&format!("  {source}"));
             }
         }
-        if let Some(trace) = record.exception.filter(|t| !t.is_empty()) {
+        if let Some(trace) = record.exception.filter(|traceback| !traceback.is_empty()) {
             let trace = clean(&trace);
             if self.color {
                 text.push_str(&panel(&trace, Terminal::open().size().0));
@@ -161,8 +161,8 @@ fn panel(trace: &str, columns: usize) -> String {
             let mut used = 0;
             let split = piece
                 .char_indices()
-                .find_map(|(offset, c)| {
-                    used += c.width().unwrap_or_default();
+                .find_map(|(offset, character)| {
+                    used += character.width().unwrap_or_default();
                     (used > width).then_some(offset)
                 })
                 .unwrap_or(piece.len());

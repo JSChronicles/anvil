@@ -249,7 +249,7 @@ def test_native_sarif_matches_python(tmp_path: Path) -> None:
 
 def test_datadog_missing_keys(tmp_path: Path) -> None:
     """Missing credentials fail during auth, not offline validation."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("DD_")}
+    env = {key: value for key, value in os.environ.items() if not key.startswith("DD_")}
     config = cloud_config(tmp_path, "datadog", "organization", "list_user")
     args = ("validate", "--config-file", config.name)
     assert standalone_cli(config, env, *args).returncode == 0
@@ -288,7 +288,9 @@ def test_azure_preflight(tmp_path: Path) -> None:
         assert "secret-value" not in result.stderr + result.stdout
     target["provider"]["options"] = {}
     config.write_text(json.dumps(data), encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AZURE_")}
+    env = {
+        key: value for key, value in os.environ.items() if not key.startswith("AZURE_")
+    }
     assert (
         standalone_cli(config, env, "validate", "--config-file", config.name).returncode
         == 0
@@ -322,9 +324,9 @@ def test_azure_managed_identity(tmp_path: Path) -> None:
 
     config = cloud_config(tmp_path, "azure", "tenant", "count_resource_groups")
     env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("AZURE_", "IDENTITY_", "MSI_"))
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("AZURE_", "IDENTITY_", "MSI_"))
     }
     with ThreadingHTTPServer(("127.0.0.1", 0), Identity) as server:
         env.update(

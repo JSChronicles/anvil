@@ -17,7 +17,7 @@ pub(super) const OPTIONS: &[&str] = &[
 ];
 
 fn id(value: &str) -> ProtocolResult<()> {
-    if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if value.len() != 32 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("Cloudflare IDs must contain 32 hexadecimal digits".into());
     }
     Ok(())
@@ -100,7 +100,7 @@ pub(super) fn validate(plan: &Cloud, target: &Value) -> ProtocolResult<()> {
                 .or_else(|| target["metadata"].get(key))
         };
         if name != "remove_account_member"
-            && field("max_results").is_some_and(|n| n.as_u64().unwrap_or(0) == 0)
+            && field("max_results").is_some_and(|count| count.as_u64().unwrap_or(0) == 0)
         {
             return Err("Cloudflare metadata.max_results must be a positive integer".into());
         }
@@ -138,8 +138,8 @@ fn members(values: Option<&Value>) -> ProtocolResult<Vec<&str>> {
 fn variable(key: &str) -> Option<String> {
     std::env::var(key)
         .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+        .map(|text| text.trim().to_owned())
+        .filter(|trimmed| !trimmed.is_empty())
 }
 
 pub struct Client {
@@ -270,7 +270,7 @@ impl Client {
                 id: value.into(),
                 name: row["name"]
                     .as_str()
-                    .filter(|s| !s.is_empty())
+                    .filter(|text| !text.is_empty())
                     .unwrap_or(value)
                     .into(),
                 kind: if zones { "zone" } else { "account" }.into(),
@@ -279,13 +279,16 @@ impl Client {
             });
         }
         if plan.include.is_none() {
-            targets.sort_by(|a, b| a.id.cmp(&b.id));
+            targets.sort_by(|left, right| left.id.cmp(&right.id));
         }
         if let Some(exclude) = &plan.exclude {
-            if exclude.iter().any(|v| !seen.contains(v.as_str())) {
+            if exclude
+                .iter()
+                .any(|identifier| !seen.contains(identifier.as_str()))
+            {
                 return Err("unknown excluded Cloudflare ID".into());
             }
-            targets.retain(|t| !exclude.contains(&t.id));
+            targets.retain(|target| !exclude.contains(&target.id));
         }
         Ok(targets)
     }
@@ -347,7 +350,7 @@ impl Client {
                 if let Some(values) = call.metadata.get("members") {
                     let mut matched = Vec::new();
                     for member in members(Some(values))? {
-                        if let Some(row) = rows.iter().find(|r| r["id"] == member) {
+                        if let Some(row) = rows.iter().find(|record| record["id"] == member) {
                             matched.push(row.clone())
                         } else {
                             unmatched.push(member)
@@ -388,7 +391,7 @@ impl Client {
             let data: Value = response.error_for_status()?.json().await?;
             let ruleset = data
                 .get("result")
-                .filter(|v| v.is_object())
+                .filter(|value| value.is_object())
                 .ok_or("invalid Cloudflare WAF ruleset response")?;
             if data["success"] == false {
                 return Err("Cloudflare WAF ruleset request failed".into());
@@ -420,7 +423,7 @@ impl Client {
                     Ok(response) if response.status().is_success() => response
                         .json::<Value>()
                         .await
-                        .is_ok_and(|v| v["success"] == true),
+                        .is_ok_and(|response| response["success"] == true),
                     _ => false,
                 };
                 if !success {

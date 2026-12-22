@@ -77,8 +77,8 @@ fn validate_component(component: &Component) -> Result<()> {
             &[],
             &component.name,
         )
-        .map_err(|e| e.to_string())?;
-        worker.finish().map_err(|e| e.to_string())?;
+        .map_err(|error| error.to_string())?;
+        worker.finish().map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -106,7 +106,7 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
             .env_remove("ANVIL_CLI_NATIVE");
         let (ok, reply) = super::runtime::exchange(
             &mut command,
-            &json!({"selectors":selectors,"validate":validate,"detail":detail, "native_providers":builtins("provider").into_iter().map(|d|d.name).collect::<Vec<_>>()}),
+            &json!({"selectors":selectors,"validate":validate,"detail":detail, "native_providers":builtins("provider").into_iter().map(|definition|definition.name).collect::<Vec<_>>()}),
             None,
             0,
             false,
@@ -132,14 +132,15 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
             mut errors,
         } = python.remove(kind).unwrap_or_default();
         for builtin in builtins(kind) {
-            if !rows
-                .iter()
-                .any(|d| d.stock && d.provider == builtin.provider && d.name == builtin.name)
-            {
+            if !rows.iter().any(|definition| {
+                definition.stock
+                    && definition.provider == builtin.provider
+                    && definition.name == builtin.name
+            }) {
                 rows.push(builtin);
             }
         }
-        for item in all.iter().filter(|c| c.kind == kind) {
+        for item in all.iter().filter(|component| component.kind == kind) {
             let provider = if kind == "task" {
                 item.provider.as_str()
             } else {
@@ -147,9 +148,11 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
             };
             let selected = names.is_empty() || names.contains(&item.name);
             if selected
-                && rows.iter().any(|d| {
-                    d.name == item.name
-                        && (d.provider == provider || d.provider.is_empty() || provider.is_empty())
+                && rows.iter().any(|definition| {
+                    definition.name == item.name
+                        && (definition.provider == provider
+                            || definition.provider.is_empty()
+                            || provider.is_empty())
                 })
             {
                 errors.push(format!("duplicate {kind} {:?} for {provider}", item.name));
@@ -176,8 +179,8 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
                 doc: Some(item.path.display().to_string()),
             });
         }
-        rows.sort_by(|a, b| (&a.source, &a.name).cmp(&(&b.source, &b.name)));
-        let available: HashSet<_> = rows.iter().map(|d| &d.name).collect();
+        rows.sort_by(|left, right| (&left.source, &left.name).cmp(&(&right.source, &right.name)));
+        let available: HashSet<_> = rows.iter().map(|definition| &definition.name).collect();
         for name in names {
             if !available.contains(name) {
                 errors.push(format!("Unknown {kind}: {name}"));
@@ -185,7 +188,7 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
         }
         let selected: Vec<_> = rows
             .iter()
-            .filter(|d| names.is_empty() || names.contains(&d.name))
+            .filter(|definition| names.is_empty() || names.contains(&definition.name))
             .collect();
         if validate {
             success &= errors.is_empty();

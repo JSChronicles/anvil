@@ -361,24 +361,24 @@ details.panel summary { cursor: pointer; font-weight: var(--cds-font-weight-medi
 const DATA = JSON.parse(document.getElementById("report-data").textContent);
 const $ = id => document.getElementById(id);
 const LIMIT = 500;
-const state = { q: "", flags: new Set(), facets: {}, sort: null, dir: 1 };
-const el = (tag, value, cls) => { const e = document.createElement(tag); if (value !== undefined) e.textContent = value ?? ""; if (cls) e.className = cls; return e; };
-const fmt = (n, d = 0) => Number(n).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+const state = { query: "", flags: new Set(), facets: {}, sort: null, dir: 1 };
+const el = (tag, value, cls) => { const element = document.createElement(tag); if (value !== undefined) element.textContent = value ?? ""; if (cls) element.className = cls; return element; };
+const fmt = (number, decimals = 0) => Number(number).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 $("generated").textContent = "Generated " + new Date(DATA.generated_at).toLocaleString();
 
 // ---- sidebar: filters and facets
 const sidebar = $("sidebar");
 if (DATA.filters.length) {
   const fs = el("fieldset"); fs.append(el("legend", "Show only"));
-  for (const f of DATA.filters) {
-    const label = el("label", undefined, "opt"), box = el("input"); box.type = "checkbox"; box.dataset.flag = f.key;
-    box.addEventListener("change", () => { box.checked ? state.flags.add(f.key) : state.flags.delete(f.key); render(); });
-    label.append(box, el("span", f.label)); label.title = f.label; fs.append(label);
+  for (const filterSpec of DATA.filters) {
+    const label = el("label", undefined, "opt"), box = el("input"); box.type = "checkbox"; box.dataset.flag = filterSpec.key;
+    box.addEventListener("change", () => { box.checked ? state.flags.add(filterSpec.key) : state.flags.delete(filterSpec.key); render(); });
+    label.append(box, el("span", filterSpec.label)); label.title = filterSpec.label; fs.append(label);
   }
   sidebar.append(fs);
 }
 for (const facet of DATA.facets) {
-  const values = [...new Set(DATA.rows.map(r => String(r[facet.key] ?? "")))].filter(Boolean).sort((a, b) => a.localeCompare(b));
+  const values = [...new Set(DATA.rows.map(row => String(row[facet.key] ?? "")))].filter(Boolean).sort((left, right) => left.localeCompare(right));
   state.facets[facet.key] = new Set(values);
   const fs = el("fieldset"), legend = el("legend"), links = el("span");
   legend.append(el("span", facet.label), links);
@@ -386,12 +386,12 @@ for (const facet of DATA.facets) {
   all.type = none.type = "button";
   links.append(all, document.createTextNode(" · "), none);
   const list = el("div", undefined, "opts-scroll"), boxes = [];
-  for (const v of values) {
-    const label = el("label", undefined, "opt"), box = el("input"); box.type = "checkbox"; box.checked = true; box.value = v;
-    box.addEventListener("change", () => { box.checked ? state.facets[facet.key].add(v) : state.facets[facet.key].delete(v); render(); });
-    boxes.push(box); label.append(box, el("span", v)); label.title = v; list.append(label);
+  for (const value of values) {
+    const label = el("label", undefined, "opt"), box = el("input"); box.type = "checkbox"; box.checked = true; box.value = value;
+    box.addEventListener("change", () => { box.checked ? state.facets[facet.key].add(value) : state.facets[facet.key].delete(value); render(); });
+    boxes.push(box); label.append(box, el("span", value)); label.title = value; list.append(label);
   }
-  const setAll = on => { boxes.forEach(b => { b.checked = on; }); state.facets[facet.key] = new Set(on ? values : []); render(); };
+  const setAll = on => { boxes.forEach(checkbox => { checkbox.checked = on; }); state.facets[facet.key] = new Set(on ? values : []); render(); };
   all.addEventListener("click", () => setAll(true)); none.addEventListener("click", () => setAll(false));
   fs.append(legend, list); sidebar.append(fs);
 }
@@ -400,38 +400,38 @@ for (const facet of DATA.facets) {
 for (const col of DATA.columns) {
   const th = el("th", col.label, col.kind === "num" ? "num" : ""); th.tabIndex = 0; th.dataset.key = col.key;
   const sort = () => { state.dir = state.sort === col.key ? -state.dir : 1; state.sort = col.key; render(); };
-  th.addEventListener("click", sort); th.addEventListener("keydown", e => { if (e.key === "Enter") sort(); });
+  th.addEventListener("click", sort); th.addEventListener("keydown", event => { if (event.key === "Enter") sort(); });
   $("head").append(th);
 }
 
 // ---- data
-const HAY = DATA.rows.map(r => DATA.columns.map(c => String(r[c.key] ?? "")).join(" ").toLowerCase());
+const HAY = DATA.rows.map(row => DATA.columns.map(column => String(row[column.key] ?? "")).join(" ").toLowerCase());
 function view() {
-  const q = state.q.trim().toLowerCase();
-  const out = DATA.rows.filter((r, i) =>
-    (!q || HAY[i].includes(q)) &&
-    [...state.flags].every(f => r[f] === true) &&
-    DATA.facets.every(f => state.facets[f.key].has(String(r[f.key] ?? ""))));
+  const query = state.query.trim().toLowerCase();
+  const out = DATA.rows.filter((row, rowIndex) =>
+    (!query || HAY[rowIndex].includes(query)) &&
+    [...state.flags].every(flag => row[flag] === true) &&
+    DATA.facets.every(facet => state.facets[facet.key].has(String(row[facet.key] ?? ""))));
   if (state.sort) {
-    const col = DATA.columns.find(c => c.key === state.sort), num = col.kind === "num";
-    out.sort((a, b) => state.dir * (num ? (Number(a[col.key]) || 0) - (Number(b[col.key]) || 0)
-      : String(a[col.key] ?? "").localeCompare(String(b[col.key] ?? ""), undefined, { numeric: true })));
+    const col = DATA.columns.find(column => column.key === state.sort), num = col.kind === "num";
+    out.sort((left, right) => state.dir * (num ? (Number(left[col.key]) || 0) - (Number(right[col.key]) || 0)
+      : String(left[col.key] ?? "").localeCompare(String(right[col.key] ?? ""), undefined, { numeric: true })));
   }
   return out;
 }
 function aggregate(card, rows) {
   switch (card.agg) {
-    case "distinct": return new Set(rows.map(r => r[card.key])).size;
-    case "sum": return rows.reduce((t, r) => t + (Number(r[card.key]) || 0), 0);
-    case "true": return rows.filter(r => r[card.key] === true).length;
+    case "distinct": return new Set(rows.map(row => row[card.key])).size;
+    case "sum": return rows.reduce((total, row) => total + (Number(row[card.key]) || 0), 0);
+    case "true": return rows.filter(row => row[card.key] === true).length;
     default: return rows.length;
   }
 }
 const cardEls = DATA.cards.map(card => {
-  const e = el(card.filter ? "button" : "div", undefined, "card");
-  if (card.filter) { e.type = "button"; e.dataset.filter = card.filter; e.addEventListener("click", () => {
+  const cardElement = el(card.filter ? "button" : "div", undefined, "card");
+  if (card.filter) { cardElement.type = "button"; cardElement.dataset.filter = card.filter; cardElement.addEventListener("click", () => {
     const box = sidebar.querySelector('[data-flag="' + card.filter + '"]'); if (box) { box.checked = !box.checked; box.dispatchEvent(new Event("change")); } }); }
-  const v = el("div", "", "v"); e.append(el("div", card.label, "k"), v); $("cards").append(e); return { card, e, v };
+  const valueElement = el("div", "", "v"); cardElement.append(el("div", card.label, "k"), valueElement); $("cards").append(cardElement); return { card, cardElement, valueElement };
 });
 
 // ---- charts
@@ -440,21 +440,21 @@ function makeChart(spec) {
   panel.append(el("h2", spec.title), bars); $("charts").append(panel);
   return rows => {
     const groups = new Map();
-    for (const r of rows) {
-      const k = String(r[spec.group] ?? "") || "(none)", w = spec.value ? (Number(r[spec.value]) || 0) : 1;
-      const g = groups.get(k) || { total: 0, bad: 0 }; g.total += w; if (r.flagged === true) g.bad += w; groups.set(k, g);
+    for (const row of rows) {
+      const groupKey = String(row[spec.group] ?? "") || "(none)", weight = spec.value ? (Number(row[spec.value]) || 0) : 1;
+      const group = groups.get(groupKey) || { total: 0, bad: 0 }; group.total += weight; if (row.flagged === true) group.bad += weight; groups.set(groupKey, group);
     }
-    const data = [...groups].sort((a, b) => b[1].total - a[1].total).slice(0, spec.limit || 12);
-    const max = Math.max(1e-9, ...data.map(([, g]) => g.total));
+    const data = [...groups].sort((left, right) => right[1].total - left[1].total).slice(0, spec.limit || 12);
+    const max = Math.max(1e-9, ...data.map(([, group]) => group.total));
     bars.replaceChildren();
     if (!data.length) { bars.append(el("p", "Nothing matches the current filters.", "note")); return; }
-    for (const [name, g] of data) {
+    for (const [name, group] of data) {
       const row = el("div", undefined, "brow"), track = el("div", undefined, "track");
       const main = el("i", undefined, "seg seg-main"), bad = el("i", undefined, "seg seg-bad");
-      main.style.width = (100 * (g.total - g.bad) / max) + "%"; bad.style.width = (100 * g.bad / max) + "%";
+      main.style.width = (100 * (group.total - group.bad) / max) + "%"; bad.style.width = (100 * group.bad / max) + "%";
       track.append(main, bad);
-      const num = el("span", undefined, "bnum"), b = el("b", fmt(g.total, spec.value ? 2 : 0));
-      num.append(b); if (g.bad) num.append(document.createTextNode(" · " + fmt(g.bad, spec.value ? 2 : 0) + " flagged"));
+      const num = el("span", undefined, "bnum"), right = el("b", fmt(group.total, spec.value ? 2 : 0));
+      num.append(right); if (group.bad) num.append(document.createTextNode(" · " + fmt(group.bad, spec.value ? 2 : 0) + " flagged"));
       const label = el("span", name, "blabel"); label.title = name;
       row.append(label, track, num); bars.append(row);
     }
@@ -465,39 +465,39 @@ const drawCharts = DATA.charts.map(makeChart);
 // ---- render
 function render() {
   const rows = view();
-  for (const { card, e, v } of cardEls) {
+  for (const { card, cardElement, valueElement } of cardEls) {
     const value = aggregate(card, rows);
-    v.textContent = fmt(value, card.decimals || 0);
-    e.classList.toggle("bad", card.tone === "bad" && value > 0); e.classList.toggle("warn", card.tone === "warn" && value > 0);
-    e.classList.toggle("on", !!card.filter && state.flags.has(card.filter));
+    valueElement.textContent = fmt(value, card.decimals || 0);
+    cardElement.classList.toggle("bad", card.tone === "bad" && value > 0); cardElement.classList.toggle("warn", card.tone === "warn" && value > 0);
+    cardElement.classList.toggle("on", !!card.filter && state.flags.has(card.filter));
   }
   drawCharts.forEach(draw => draw(rows));
   for (const th of $("head").children) th.setAttribute("aria-sort", th.dataset.key === state.sort ? (state.dir > 0 ? "ascending" : "descending") : "none");
   const body = $("body"); body.replaceChildren();
-  for (const r of rows.slice(0, LIMIT)) {
-    const tr = document.createElement("tr"); if (r.flagged === true) tr.className = "flag";
-    for (const c of DATA.columns) tr.append(el("td", r[c.key], c.kind === "num" ? "num" : ""));
+  for (const row of rows.slice(0, LIMIT)) {
+    const tr = document.createElement("tr"); if (row.flagged === true) tr.className = "flag";
+    for (const column of DATA.columns) tr.append(el("td", row[column.key], column.kind === "num" ? "num" : ""));
     body.append(tr);
   }
   if (!rows.length) { const tr = document.createElement("tr"), td = el("td", "Nothing matches the current filters."); td.colSpan = DATA.columns.length; tr.append(td); body.append(tr); }
   $("count").textContent = fmt(rows.length) + " of " + fmt(DATA.rows.length) + " rows" + (rows.length > LIMIT ? " (first " + LIMIT + " shown; export for all)" : "");
 }
-const csvCell = v => { const s = String(v ?? ""); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+const csvCell = value => { const text = String(value ?? ""); return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text; };
 $("export").addEventListener("click", () => {
-  const lines = [DATA.columns.map(c => csvCell(c.label)).join(",")];
-  for (const r of view()) lines.push(DATA.columns.map(c => csvCell(r[c.key])).join(","));
-  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv" }));
-  a.download = document.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".csv"; a.click(); URL.revokeObjectURL(a.href);
+  const lines = [DATA.columns.map(column => csvCell(column.label)).join(",")];
+  for (const row of view()) lines.push(DATA.columns.map(column => csvCell(row[column.key])).join(","));
+  const downloadLink = document.createElement("a"); downloadLink.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv" }));
+  downloadLink.download = document.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".csv"; downloadLink.click(); URL.revokeObjectURL(downloadLink.href);
 });
-let timer; $("q").addEventListener("input", e => { clearTimeout(timer); const v = e.target.value; timer = setTimeout(() => { state.q = v; render(); }, 150); });
+let timer; $("q").addEventListener("input", event => { clearTimeout(timer); const value = event.target.value; timer = setTimeout(() => { state.query = value; render(); }, 150); });
 $("theme").addEventListener("click", () => {
   const root = document.documentElement, dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const now = root.dataset.theme || (dark ? "dark" : "light"); root.dataset.theme = now === "dark" ? "light" : "dark";
 });
 if (DATA.errors.length) {
   $("errors").hidden = false; $("error-title").textContent = DATA.errors.length + " collection error" + (DATA.errors.length === 1 ? "" : "s");
-  for (const e of DATA.errors) { const tr = document.createElement("tr");
-    [e.org, e.account ? e.account + (e.account_id ? " (" + e.account_id + ")" : "") : e.account_id, e.source, e.error].forEach(v => tr.append(el("td", v))); $("error-body").append(tr); }
+  for (const error of DATA.errors) { const tr = document.createElement("tr");
+    [error.org, error.account ? error.account + (error.account_id ? " (" + error.account_id + ")" : "") : error.account_id, error.source, error.error].forEach(value => tr.append(el("td", value))); $("error-body").append(tr); }
 }
 render();
 </script>

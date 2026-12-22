@@ -286,7 +286,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
             .tasks
             .iter()
             .any(|task| task.id().is_empty() || !ids.insert(task.id()))
-        || plan.targets.iter().any(|t| t.regions.is_empty())
+        || plan.targets.iter().any(|target| target.regions.is_empty())
     {
         return Err("invalid extension workflow or duplicate task ID".into());
     }

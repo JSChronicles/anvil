@@ -11,21 +11,24 @@ const OPTIONS: [&str; 3] = ["site", "api_key_env", "app_key_env"];
 fn read(path: &Path) -> Result<toml::Table> {
     let source = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(toml::Table::new()),
-        Err(e) => {
-            return Err(format!("could not read Anvil config {}: {e}", path.display()).into());
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(toml::Table::new()),
+        Err(error) => {
+            return Err(format!("could not read Anvil config {}: {error}", path.display()).into());
         }
     };
     // TOML parse errors can contain the input line, including unrelated secrets.
     let mut table = source
         .parse::<toml::Table>()
         .map_err(|_| format!("invalid TOML in Anvil config {}", path.display()))?;
-    if path.file_name().is_some_and(|v| v == "pyproject.toml") {
+    if path
+        .file_name()
+        .is_some_and(|file_name| file_name == "pyproject.toml")
+    {
         return Ok(table
             .remove("tool")
             .and_then(|mut tool| tool.as_table_mut()?.remove("anvil"))
-            .and_then(|v| match v {
-                toml::Value::Table(t) => Some(t),
+            .and_then(|value| match value {
+                toml::Value::Table(table) => Some(table),
                 _ => None,
             })
             .unwrap_or_default());
@@ -35,7 +38,7 @@ fn read(path: &Path) -> Result<toml::Table> {
 
 fn source() -> Result<(PathBuf, toml::Table)> {
     let home = || env::home_dir().ok_or("unable to locate home directory");
-    let path = if let Some(path) = env::var_os("ANVIL_CONFIG").filter(|p| !p.is_empty()) {
+    let path = if let Some(path) = env::var_os("ANVIL_CONFIG").filter(|path| !path.is_empty()) {
         let path = PathBuf::from(path);
         if let Ok(suffix) = path.strip_prefix("~") {
             home()?.join(suffix)
@@ -90,7 +93,7 @@ impl Profiles {
                             )
                             .into());
                         }
-                        let value=value.as_str().map(str::trim).filter(|s|!s.is_empty()).ok_or_else(||format!("{provider} profile {name:?} option {key:?} must be a non-empty string"))?;
+                        let value=value.as_str().map(str::trim).filter(|text|!text.is_empty()).ok_or_else(||format!("{provider} profile {name:?} option {key:?} must be a non-empty string"))?;
                         settings.insert(key.clone(), Value::from(value));
                     }
                     entries.insert(name.clone(), Value::Object(settings));
@@ -135,10 +138,11 @@ pub fn resolve(jobs: &mut [(PathBuf, Value)]) -> Result<()> {
             let profile = options.remove("profile");
             let requested = profile
                 .as_ref()
-                .map(|v| {
-                    v.as_str()
+                .map(|value| {
+                    value
+                        .as_str()
                         .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                        .filter(|text| !text.is_empty())
                         .ok_or("provider.options.profile must be a non-empty string")
                 })
                 .transpose()?;

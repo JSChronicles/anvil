@@ -52,8 +52,10 @@ impl Settings {
         }
         for key in [&self.api_key_env, &self.app_key_env] {
             if key.is_empty()
-                || key.starts_with(|c: char| c.is_ascii_digit())
-                || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || key.starts_with(|character: char| character.is_ascii_digit())
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
             {
                 return Err("invalid Datadog credential environment variable name".into());
             }

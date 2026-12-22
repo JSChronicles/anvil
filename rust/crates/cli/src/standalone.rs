@@ -20,7 +20,7 @@ pub fn can_plan(handler: arguments::Command, args: &Value) -> bool {
             args["config_file"].is_array()
                 || ["tasks", "providers", "processors"]
                     .iter()
-                    .any(|k| !args[*k].is_null())
+                    .any(|key| !args[*key].is_null())
         }
         arguments::Command::Results => {
             args["processor"].is_null()
@@ -86,7 +86,7 @@ pub(crate) fn execute(
 }
 
 fn load(path: &Path) -> Result<Value> {
-    let input = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let input = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut config: Value = serde_saphyr::from_str(&input)?;
     if !schema::embedded(&config)? {
         return Err(format!("{} does not match Anvil schema v2", path.display()).into());
@@ -135,9 +135,9 @@ fn query(args: &Value, bridge: Option<&mut std::process::Command>) -> Result<boo
     let retry = args["rerun"] == true;
     let request = json!({
         "paths": paths, "record_type": args["type"], "target": args["target"],
-        "status": args["status"].as_str().map(|v| v.trim().to_lowercase()),
+        "status": args["status"].as_str().map(|status| status.trim().to_lowercase()),
         "region": args["region"], "entity": args["entity"], "task": args["task"],
-        "limit": args["limit"].as_str().and_then(|v| v.parse::<usize>().ok()),
+        "limit": args["limit"].as_str().and_then(|limit| limit.parse::<usize>().ok()),
         "failures_only": retry,
     });
     let mut output = Vec::new();
@@ -168,8 +168,12 @@ fn rerun_failures(
         }
         let path = record["config_file_resolved"]
             .as_str()
-            .filter(|v| !v.is_empty())
-            .or_else(|| record["config_file"].as_str().filter(|v| !v.is_empty()))
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                record["config_file"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+            })
             .ok_or("failure lacks a configuration path")?;
         groups
             .entry(Path::new(path).canonicalize()?)
@@ -185,7 +189,7 @@ fn rerun_failures(
             let name = failure["target"].as_str().ok_or("failure lacks target")?;
             let target = targets
                 .iter()
-                .find(|t| t["name"] == name)
+                .find(|target| target["name"] == name)
                 .ok_or_else(|| format!("unknown failure target {name}"))?;
             let rust = failure["engine"] == "rust";
             if engines
@@ -235,9 +239,9 @@ fn rerun_failures(
         }
         let mut descriptors = Vec::new();
         for target in targets {
-            let tasks: Vec<_> = target["tasks"].as_array().ok_or("missing tasks")?.iter().map(|t| json!({
-                "id": t["id"].as_str().or_else(|| t["name"].as_str()),
-                "depends_on": t["depends_on"].as_array().cloned().unwrap_or_default(), "usable": true
+            let tasks: Vec<_> = target["tasks"].as_array().ok_or("missing tasks")?.iter().map(|task| json!({
+                "id": task["id"].as_str().or_else(|| task["name"].as_str()),
+                "depends_on": task["depends_on"].as_array().cloned().unwrap_or_default(), "usable": true
             })).collect();
             descriptors
                 .push(json!({"name":target["name"], "regions":target["regions"], "tasks":tasks}));
@@ -271,7 +275,7 @@ fn rerun_failures(
                 target["tasks"] = Value::Array(
                     indices
                         .iter()
-                        .map(|i| target["tasks"][*i].clone())
+                        .map(|task_index| target["tasks"][*task_index].clone())
                         .collect(),
                 );
             }

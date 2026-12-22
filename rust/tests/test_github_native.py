@@ -99,7 +99,7 @@ def github(tmp_path: Path) -> Iterator[list[str]]:
             elif path == "/orgs/example/members":
                 page = int(query["page"][0])
                 self.reply(
-                    [{"login": f"member{i}"} for i in range(100)]
+                    [{"login": f"member{member_index}"} for member_index in range(100)]
                     if page == 1
                     else [{"login": "Alex"}]
                 )
@@ -271,7 +271,9 @@ def test_rerun_discovered_repository(tmp_path: Path, github: list[str]) -> None:
 
 
 @pytest.mark.parametrize(
-    "example", sorted((ROOT / "examples").glob("*-github-*.yaml")), ids=lambda p: p.name
+    "example",
+    sorted((ROOT / "examples").glob("*-github-*.yaml")),
+    ids=lambda path: path.name,
 )
 def test_github_examples(tmp_path: Path, example: Path) -> None:
     """Validate existing workflows, including App settings, without fetching tokens."""

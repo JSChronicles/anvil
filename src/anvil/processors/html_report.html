@@ -220,9 +220,9 @@ function detailCell(label, content) {
 }
 
 function compare(left, right) {
-  const a = sortKey === "duration_seconds" ? Number(left[sortKey] ?? -1) : String(value(left, sortKey));
-  const b = sortKey === "duration_seconds" ? Number(right[sortKey] ?? -1) : String(value(right, sortKey));
-  return (a > b ? 1 : a < b ? -1 : 0) * sortDir;
+  const leftValue = sortKey === "duration_seconds" ? Number(left[sortKey] ?? -1) : String(value(left, sortKey));
+  const rightValue = sortKey === "duration_seconds" ? Number(right[sortKey] ?? -1) : String(value(right, sortKey));
+  return (leftValue > rightValue ? 1 : leftValue < rightValue ? -1 : 0) * sortDir;
 }
 
 function renderHead() {
@@ -255,7 +255,7 @@ function renderTable() {
 
   matches.forEach((record) => {
     const row = document.createElement("tr");
-    for (let i = 0; i < 9; i += 1) row.appendChild(document.createElement("td"));
+    for (let columnIndex = 0; columnIndex < 9; columnIndex += 1) row.appendChild(document.createElement("td"));
     const cells = row.children;
     const pill = document.createElement("span");
     pill.className = `pill ${statusClass(record.status)}`;

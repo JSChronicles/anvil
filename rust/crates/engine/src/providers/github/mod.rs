@@ -55,19 +55,23 @@ fn valid_target(id: &str, repository: bool) -> bool {
         && !owner.ends_with('-')
         && owner
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         && if repository {
             !matches!(repo, "" | "." | "..")
                 && repo
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
         } else {
             !id.contains('/')
         }
 }
 
 pub(super) fn validate(plan: &Cloud, target: &Value) -> ProtocolResult<bool> {
-    if plan.regions.iter().any(|r| super::is_region_selector(r)) {
+    if plan
+        .regions
+        .iter()
+        .any(|region| super::is_region_selector(region))
+    {
         return Err("GitHub requires explicit region names".into());
     }
     let repositories = plan.provider.mode == "repositories";
@@ -86,14 +90,14 @@ pub(super) fn validate(plan: &Cloud, target: &Value) -> ProtocolResult<bool> {
     let app = opts.get("app_id").is_some();
     let keys = ["private_key_env", "private_key_path"]
         .iter()
-        .filter(|k| opts.get(**k).is_some())
+        .filter(|key| opts.get(**key).is_some())
         .count();
     if keys != usize::from(app)
         || app
             && (opts.get("token_env").is_some()
                 || opts["app_id"]
                     .as_str()
-                    .and_then(|s| s.parse::<u64>().ok())
+                    .and_then(|text| text.parse::<u64>().ok())
                     .is_none())
     {
         return Err(
@@ -104,7 +108,7 @@ pub(super) fn validate(plan: &Cloud, target: &Value) -> ProtocolResult<bool> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|t| t["name"].as_str())
+        .filter_map(|team| team["name"].as_str())
         .collect();
     let org = tasks.iter().any(|name| ORGANIZATION.contains(name));
     if org && (repositories || !tasks.iter().all(|name| ORGANIZATION.contains(name))) {
@@ -121,8 +125,8 @@ pub struct Client(Octocrab);
 fn variable(key: &str) -> Option<String> {
     std::env::var(key)
         .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+        .map(|text| text.trim().to_owned())
+        .filter(|trimmed| !trimmed.is_empty())
 }
 
 impl Client {
@@ -135,7 +139,7 @@ impl Client {
             None => variable("GITHUB_TOKEN").or_else(|| variable("GH_TOKEN")),
         }
         .ok_or("missing GitHub token")?;
-        if !token.bytes().all(|b| b.is_ascii_graphic()) {
+        if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err("invalid GitHub token".into());
         }
         let version = options["api_version"].as_str().unwrap_or("2022-11-28");
@@ -228,18 +232,17 @@ impl Client {
                         .as_str()
                         .ok_or("missing GitHub repository name")?;
                     if !valid_target(name, true)
-                        || !name
-                            .split('/')
-                            .next()
-                            .is_some_and(|s| s.eq_ignore_ascii_case(&owner))
+                        || !name.split('/').next().is_some_and(|repository_owner| {
+                            repository_owner.eq_ignore_ascii_case(&owner)
+                        })
                     {
                         return Err("unexpected GitHub repository owner or name".into());
                     }
                     discovered.push(name.to_owned());
                 }
             }
-            discovered.sort_by_key(|v| v.to_ascii_lowercase());
-            discovered.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            discovered.sort_by_key(|name| name.to_ascii_lowercase());
+            discovered.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
             ids = discovered;
         }
         let kind = if plan.organization_tasks && plan.provider.mode == "organizations" {
@@ -317,7 +320,7 @@ impl Client {
                 let branch = branch
                     .as_str()
                     .map(str::trim)
-                    .filter(|v| !matches!(*v, "" | "." | ".."))
+                    .filter(|segment| !matches!(*segment, "" | "." | ".."))
                     .ok_or("missing GitHub branch")?;
                 let mut url = Url::parse("https://api.github.com")?;
                 url.path_segments_mut()
@@ -405,9 +408,9 @@ impl Client {
                 };
                 let mut filters = json!({});
                 for &key in keys {
-                    if let Some(value) = meta.get(key).filter(|v| !v.is_null()) {
+                    if let Some(value) = meta.get(key).filter(|value| !value.is_null()) {
                         filters[key] = match value {
-                            Value::String(s) if !s.trim().is_empty() => json!(s.trim()),
+                            Value::String(text) if !text.trim().is_empty() => json!(text.trim()),
                             Value::Bool(_) | Value::Number(_) => value.clone(),
                             _ => return Err(format!("invalid GitHub metadata.{key}").into()),
                         };
@@ -493,10 +496,11 @@ impl Client {
         for row in rows {
             let slug = row["slug"]
                 .as_str()
-                .filter(|s| {
-                    !s.is_empty()
-                        && s.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                .filter(|name| {
+                    !name.is_empty()
+                        && name
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
                 })
                 .ok_or("invalid GitHub team slug")?;
             let remaining = limit - memberships.len();
@@ -511,10 +515,12 @@ impl Client {
                     &Value::Null,
                     remaining,
                     size,
-                    |m| {
+                    |member| {
                         members.is_empty()
-                            || m["login"].as_str().is_some_and(|login| {
-                                members.iter().any(|s| s.eq_ignore_ascii_case(login))
+                            || member["login"].as_str().is_some_and(|login| {
+                                members.iter().any(|requested_login| {
+                                    requested_login.eq_ignore_ascii_case(login)
+                                })
                             })
                     },
                 )
@@ -531,7 +537,7 @@ impl Client {
         }
         let unmatched: Vec<_> = members
             .into_iter()
-            .filter(|m| !found.contains(&m.to_lowercase()))
+            .filter(|member| !found.contains(&member.to_lowercase()))
             .collect();
         Ok((
             json!({"membership_count":memberships.len(),"memberships":memberships,"unmatched_members":unmatched,"unmatched_teams":missing}),
@@ -687,12 +693,12 @@ impl Client {
     async fn search(&self, call: &Invocation) -> ProtocolResult<TaskResult> {
         let meta = &call.metadata;
         let text = |key: &str| -> ProtocolResult<Option<&str>> {
-            match meta.get(key).filter(|v| !v.is_null()) {
+            match meta.get(key).filter(|value| !value.is_null()) {
                 None => Ok(None),
                 Some(value) => value
                     .as_str()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|text| !text.is_empty())
                     .map(Some)
                     .ok_or_else(|| {
                         format!("search_code expects metadata.{key} to be a non-empty string")
@@ -818,10 +824,11 @@ impl Client {
 fn segment(value: &Value) -> ProtocolResult<&str> {
     value
         .as_str()
-        .filter(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
         })
         .ok_or_else(|| "invalid GitHub resource identifier".into())
 }
@@ -831,8 +838,8 @@ fn maximum(meta: &Map<String, Value>, default: usize) -> ProtocolResult<usize> {
         None => Ok(default),
         Some(value) => value
             .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|n| *n > 0)
+            .and_then(|number| usize::try_from(number).ok())
+            .filter(|limit| *limit > 0)
             .ok_or_else(|| "GitHub requires positive metadata.max_results".into()),
     }
 }
@@ -851,7 +858,7 @@ fn selectors(value: Option<&Value>) -> ProtocolResult<Vec<&str>> {
         let key = item
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .ok_or("invalid GitHub selector")?;
         if !selected.contains(&key) {
             selected.push(key)
@@ -885,7 +892,7 @@ fn identity(row: &Value) -> ProtocolResult<Value> {
         ],
     )?;
     if let Some(obj) = value.as_object_mut() {
-        obj.retain(|_, v| !v.is_null())
+        obj.retain(|_, value| !value.is_null())
     }
     Ok(value)
 }

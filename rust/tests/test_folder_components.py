@@ -113,7 +113,7 @@ def test_edit_and_deploy(tmp_path: Path, folders: dict[str, str]) -> None:
             json.loads(line)
             for line in (run / "results.jsonl").read_bytes().splitlines()
         ]
-        assert [r["entity_id"] for r in rows] == ["test-a", "test-a"]
+        assert [row["entity_id"] for row in rows] == ["test-a", "test-a"]
         target = json.loads((run / "targets/fixture.json").read_bytes())
         assert list(target) == [
             "target",
@@ -313,11 +313,15 @@ def test_aws_folder_and_python_task(
     """Execute an AWS task by name and then mix it with a Python dependency consumer."""
     fixture_env = request.getfixturevalue("aws_environment")
     env = {
-        **{k: v for k, v in folders.items() if not k.upper().startswith("AWS_")},
         **{
-            k: v
-            for k, v in fixture_env.items()
-            if k.startswith("AWS_") or k == "NO_PROXY"
+            key: value
+            for key, value in folders.items()
+            if not key.upper().startswith("AWS_")
+        },
+        **{
+            key: value
+            for key, value in fixture_env.items()
+            if key.startswith("AWS_") or key == "NO_PROXY"
         },
     }
     tasks = tmp_path / "providers/aws/tasks"

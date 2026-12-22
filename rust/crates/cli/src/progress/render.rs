@@ -46,7 +46,7 @@ fn status(row: &Row, tick: usize, width: usize, color: bool) -> String {
     let spinner = DOTS[tick % DOTS.len()];
     let duration = event
         .duration_seconds
-        .map(|d| format!(" · {d:.1}s"))
+        .map(|duration| format!(" · {duration:.1}s"))
         .unwrap_or_default();
     let (style, text) = match event.phase {
         Phase::Queued => ("2", "○ queued".into()),
@@ -90,8 +90,8 @@ pub(super) fn table(
     let width = columns.saturating_sub(1).max(1);
     let mut widths = [10, 16, 16, 7];
     for row in rows {
-        for (w, label) in widths.iter_mut().zip([&row.provider, &row.name, &row.mode]) {
-            *w = (*w).max(label.width());
+        for (width, label) in widths.iter_mut().zip([&row.provider, &row.name, &row.mode]) {
+            *width = (*width).max(label.width());
         }
     }
     let mut budget = width.saturating_sub(23);
@@ -112,15 +112,15 @@ pub(super) fn table(
     }
     let mut used = widths
         .iter()
-        .filter(|&&w| w != 0)
-        .map(|w| w + 1)
+        .filter(|&&width| width != 0)
+        .map(|width| width + 1)
         .sum::<usize>();
     while used > budget {
         let Some((_, largest)) = widths
             .iter_mut()
             .enumerate()
-            .filter(|(i, w)| *i != 3 && **w > 4)
-            .max_by_key(|(_, w)| **w)
+            .filter(|(index, width)| *index != 3 && **width > 4)
+            .max_by_key(|(_, width)| **width)
         else {
             break;
         };
@@ -129,12 +129,12 @@ pub(super) fn table(
     }
     let available = width.saturating_sub(used);
     let mut heading = String::new();
-    for (label, w) in ["PROVIDER", "TARGET", "MODE", "DRY RUN"]
+    for (label, width) in ["PROVIDER", "TARGET", "MODE", "DRY RUN"]
         .into_iter()
         .zip(widths)
     {
-        if w > 0 {
-            heading.push_str(&fit(label, w, true));
+        if width > 0 {
+            heading.push_str(&fit(label, width, true));
             heading.push(' ');
         }
     }
@@ -149,7 +149,7 @@ pub(super) fn table(
     };
     for row in rows.iter().take(visible) {
         let mut line = String::new();
-        for (i, (label, w)) in [
+        for (index, (label, width)) in [
             row.provider.as_str(),
             &row.name,
             &row.mode,
@@ -159,11 +159,11 @@ pub(super) fn table(
         .zip(widths)
         .enumerate()
         {
-            if w == 0 {
+            if width == 0 {
                 continue;
             }
-            let cell = fit(label, w, true);
-            match i {
+            let cell = fit(label, width, true);
+            match index {
                 2 => line.push_str(&paint(color, "94", &cell)),
                 3 => line.push_str(&paint(color, if row.dry_run { "1;33" } else { "2" }, &cell)),
                 _ => line.push_str(&cell),
@@ -174,7 +174,7 @@ pub(super) fn table(
         lines.push(line);
     }
     if overflow {
-        let finished = rows.iter().filter(|r| r.event.phase.finished()).count();
+        let finished = rows.iter().filter(|row| row.event.phase.finished()).count();
         lines.push(fit(
             &format!(
                 "… {} more · {finished}/{} finished",

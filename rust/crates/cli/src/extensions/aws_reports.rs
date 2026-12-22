@@ -20,7 +20,7 @@ fn number(value: &Value) -> Value {
 
 fn warning(value: &Value) -> String {
     match value {
-        Value::String(s) => s.clone(),
+        Value::String(text) => text.clone(),
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
         Value::Null => "None".into(),
@@ -41,7 +41,7 @@ fn account_row(target: &str, account: &Value) -> Value {
     let mut owners: Vec<_> = ownership["resource_ownership"]["owner_counts"]
         .as_object()
         .into_iter()
-        .flat_map(|m| m.keys())
+        .flat_map(|fields| fields.keys())
         .collect();
     owners.sort_unstable();
     let warnings: Vec<_> = account["warnings"]
@@ -94,7 +94,7 @@ fn band(rows: &[Value], status: &str) -> String {
 fn payload(rows: Vec<Value>, generated_at: &str) -> Value {
     let multi = rows
         .first()
-        .is_some_and(|first| rows.iter().any(|r| r["target"] != first["target"]));
+        .is_some_and(|first| rows.iter().any(|row| row["target"] != first["target"]));
     json!({"rows":rows,"generated_at":generated_at,"multi_target":multi,
         "rendered_at":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros,false)})
 }
@@ -111,8 +111,10 @@ pub(super) fn inactive(targets: &[Value], metadata: &Value) -> Result<String> {
             if generated.unwrap_or("").is_empty() {
                 generated = Some(text(&target["generated_at"]));
             }
-            accounts
-                .extend(rows(&report["accounts"]).map(|a| account_row(text(&target["target"]), a)));
+            accounts.extend(
+                rows(&report["accounts"])
+                    .map(|account| account_row(text(&target["target"]), account)),
+            );
         }
     }
     let generated = generated.ok_or("inactive_account_html_report requires an 'inactive_account_report' task result in the target results")?;
@@ -122,10 +124,10 @@ pub(super) fn inactive(targets: &[Value], metadata: &Value) -> Result<String> {
         ("LIKELY_INACTIVE","Strong inactivity signals. Candidate for review and possible quarantine."),
     ].into_iter().map(|(status,description)|json!({"status":status,"description":description,"band":band(&accounts,status)})).collect::<Value>();
     let neutral = !accounts.is_empty()
-        && accounts.iter().all(|r| {
+        && accounts.iter().all(|row| {
             ["activity_score", "iam_usage_score"]
                 .iter()
-                .all(|k| r["scores"][k].as_f64() == Some(50.0))
+                .all(|score_key| row["scores"][score_key].as_f64() == Some(50.0))
         });
     let mut data = payload(accounts, generated);
     data["statuses"] = statuses;
@@ -142,19 +144,22 @@ pub(super) fn inactive(targets: &[Value], metadata: &Value) -> Result<String> {
     )
 }
 
-fn truthy(v: &Value) -> bool {
-    match v {
+fn truthy(value: &Value) -> bool {
+    match value {
         Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(object) => !object.is_empty(),
     }
 }
 
 fn trail_summary(trails: &[Value], month: &str, failed: usize) -> Value {
-    let accounts: HashSet<_> = trails.iter().map(|t| text(&t["account_id"])).collect();
+    let accounts: HashSet<_> = trails
+        .iter()
+        .map(|trail| text(&trail["account_id"]))
+        .collect();
     // Compensate for rounding during accumulation, as in Python's float sum.
     let (mut sum, mut correction) = (0.0_f64, 0.0);
     let mut missing = 0;
@@ -190,7 +195,7 @@ pub(super) fn cloudtrail(targets: &[Value], metadata: &Value) -> Result<String> 
         }
         for entity in rows(&target["entities"]) {
             for task in
-                rows(&entity["tasks"]).filter(|t| t["task_name"] == "list_non_org_cloudtrail")
+                rows(&entity["tasks"]).filter(|task| task["task_name"] == "list_non_org_cloudtrail")
             {
                 found = true;
                 let result = &task["result"];
@@ -204,7 +209,7 @@ pub(super) fn cloudtrail(targets: &[Value], metadata: &Value) -> Result<String> 
                 for trail in rows(&result["trails"]) {
                     let region = trail["home_region"]
                         .as_str()
-                        .filter(|s| !s.is_empty())
+                        .filter(|text| !text.is_empty())
                         .unwrap_or_else(|| text(&task["region"]));
                     trails.push(json!({
                         "target":text(&target["target"]),"account_name":text(&entity["name"]),

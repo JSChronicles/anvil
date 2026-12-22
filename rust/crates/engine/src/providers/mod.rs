@@ -69,7 +69,7 @@ impl Runtime {
             Self::Cloudflare(client) => client
                 .run(call)
                 .await
-                .unwrap_or_else(|e| TaskResult::failure(call, e.to_string())),
+                .unwrap_or_else(|error| TaskResult::failure(call, error.to_string())),
             Self::Cloud(session) => session.run(call).await,
             Self::Azure(session) => session
                 .count(call)
@@ -129,7 +129,7 @@ impl Cloud {
                             if users.is_none_or(|items| {
                                 items.is_empty()
                                     || items.iter().any(|item| {
-                                        item.as_str().is_none_or(|s| s.trim().is_empty())
+                                        item.as_str().is_none_or(|text| text.trim().is_empty())
                                     })
                             }) {
                                 return Err(
@@ -139,7 +139,7 @@ impl Cloud {
                         }
                         if matches!(name, "list_user" | "list_monitor" | "list_dashboard")
                             && field("max_results")
-                                .is_some_and(|v| v.as_u64().unwrap_or_default() == 0)
+                                .is_some_and(|count| count.as_u64().unwrap_or_default() == 0)
                         {
                             return Err(
                                 format!("{name} requires a positive metadata.max_results").into()
@@ -170,7 +170,7 @@ impl Cloud {
         if let Some(map) = options.as_object() {
             for (key, value) in map {
                 if !allowed.contains(&key.as_str())
-                    || value.as_str().is_none_or(|v| v.trim().is_empty())
+                    || value.as_str().is_none_or(|text| text.trim().is_empty())
                 {
                     return Err(
                         format!("invalid {} provider option {key}", plan.provider.name).into(),
@@ -181,7 +181,7 @@ impl Cloud {
         if plan.regions.is_empty() {
             plan.regions.push(default.into());
         }
-        if plan.regions.len() > 1 && plan.regions.iter().any(|r| r == "all") {
+        if plan.regions.len() > 1 && plan.regions.iter().any(|region| region == "all") {
             return Err("all must be the only region selector".into());
         }
         if plan.discover {
@@ -267,7 +267,7 @@ impl Cloud {
         let error = if source == "deferred" {
             None
         } else {
-            self.open().await.err().map(|e| e.to_string())
+            self.open().await.err().map(|error| error.to_string())
         };
         let success_message = match self.provider.name.as_str() {
             "gcp" => "GCP authentication is validated at runtime.",
@@ -344,7 +344,7 @@ impl Cloud {
             if self.exclude.as_ref().is_some_and(|list| list.contains(&id)) {
                 continue;
             }
-            let regions = if self.regions.iter().any(|r| is_region_selector(r)) {
+            let regions = if self.regions.iter().any(|region| is_region_selector(region)) {
                 let rows = match &session {
                     Runtime::Cloud(Session::Gcp(client)) => client.regions(&id).await?,
                     Runtime::Azure(client) => client.locations(&id).await?,

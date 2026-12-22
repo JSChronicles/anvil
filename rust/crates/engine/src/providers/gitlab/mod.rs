@@ -43,7 +43,7 @@ fn option<'a>(options: &'a Value, key: &str) -> Option<&'a str> {
     options[key]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|text| !text.is_empty())
 }
 
 fn endpoint(options: &Value) -> ProtocolResult<Url> {
@@ -82,7 +82,7 @@ pub(super) fn validate(plan: &Cloud) -> ProtocolResult<()> {
     for selector in plan.include.iter().chain(plan.exclude.iter()).flatten() {
         if selector.trim().is_empty()
             || matches!(selector.as_str(), "." | "..")
-            || selector.bytes().all(|b| b.is_ascii_digit()) && positive_id(selector).is_none()
+            || selector.bytes().all(|byte| byte.is_ascii_digit()) && positive_id(selector).is_none()
         {
             return Err(format!("invalid GitLab resource selector {selector:?}").into());
         }
@@ -94,7 +94,7 @@ fn positive_id(value: &str) -> Option<u64> {
     value
         .parse::<u64>()
         .ok()
-        .filter(|&id| id > 0 && value.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|&id| id > 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn resource_id(row: &Value) -> Option<u64> {
@@ -115,7 +115,7 @@ impl Client {
         let token_env = option(options, "token_env").ok_or("GitLab token_env is required")?;
         let token = std::env::var(token_env)
             .ok()
-            .filter(|s| !s.trim().is_empty())
+            .filter(|text| !text.trim().is_empty())
             .ok_or_else(|| {
                 format!("GitLab authentication requires environment variable '{token_env}'")
             })?;
@@ -291,8 +291,8 @@ impl Client {
             let next_page = response
                 .headers()
                 .get("x-next-page")
-                .and_then(|v| v.to_str().ok())
-                .filter(|v| !v.is_empty())
+                .and_then(|header| header.to_str().ok())
+                .filter(|value| !value.is_empty())
                 .map(str::to_owned);
             let items: Vec<Value> = response
                 .json()
@@ -372,7 +372,7 @@ impl Client {
             }]
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .ok_or("GitLab resource is missing its path")?;
             let mut metadata = Map::from_iter([
                 ("gitlab_instance_url".into(), json!(self.instance)),
@@ -390,7 +390,7 @@ impl Client {
                 if let Some(namespace) = row["namespace"]["full_path"]
                     .as_str()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|text| !text.is_empty())
                 {
                     metadata.insert("namespace_path".into(), json!(namespace));
                 }
@@ -415,14 +415,16 @@ impl Client {
             for selector in exclude {
                 if !targets
                     .values()
-                    .any(|t| &t.id == selector || &t.name == selector)
+                    .any(|target| &target.id == selector || &target.name == selector)
                 {
                     return Err(
                         format!("unknown GitLab excluded {kind} selector {selector}").into(),
                     );
                 }
             }
-            targets.retain(|_, t| !exclude.contains(&t.id) && !exclude.contains(&t.name));
+            targets.retain(|_, target| {
+                !exclude.contains(&target.id) && !exclude.contains(&target.name)
+            });
         }
         Ok(targets.into_values().collect())
     }
@@ -620,8 +622,8 @@ fn max_results(call: &Invocation) -> ProtocolResult<usize> {
         None => Ok(1000),
         Some(value) => value
             .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|&n| n > 0)
+            .and_then(|number| usize::try_from(number).ok())
+            .filter(|&limit| limit > 0)
             .ok_or_else(|| {
                 format!(
                     "{} metadata.max_results must be an integer greater than or equal to 1",
@@ -644,7 +646,7 @@ fn metadata_string<'a>(
     value
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|text| !text.is_empty())
         .map(Some)
         .ok_or_else(|| {
             format!(
@@ -657,13 +659,16 @@ fn metadata_string<'a>(
 }
 
 fn members(call: &Invocation, required: bool) -> ProtocolResult<Option<Vec<&str>>> {
-    let value = call.metadata.get("members").filter(|v| !v.is_null());
+    let value = call
+        .metadata
+        .get("members")
+        .filter(|value| !value.is_null());
     if value.is_none() && !required {
         return Ok(None);
     }
     let values = value
         .and_then(Value::as_array)
-        .filter(|v| !v.is_empty())
+        .filter(|items| !items.is_empty())
         .ok_or_else(|| {
             format!(
                 "{} expects metadata.members to be a non-empty array",
@@ -676,7 +681,7 @@ fn members(call: &Invocation, required: bool) -> ProtocolResult<Option<Vec<&str>
         let member = value
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .ok_or("metadata.members must contain only non-empty strings")?;
         if seen.insert(member) {
             members.push(member);

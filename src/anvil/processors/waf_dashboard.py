@@ -467,9 +467,12 @@ def rows_to_csv(rows: list[dict[str, Any]]) -> str:
                 row["arn"],
                 "; ".join(row["hostnames"]),
                 row["aws_waf_acl"],
-                "; ".join(f"{v['distribution']} ({v['acl'] or 'no WAF'})" for v in via),
-                "; ".join(sorted({m["zone"] for m in matches})),
-                "; ".join(m["record"] for m in matches),
+                "; ".join(
+                    f"{distribution_link['distribution']} ({distribution_link['acl'] or 'no WAF'})"
+                    for distribution_link in via
+                ),
+                "; ".join(sorted({record_match["zone"] for record_match in matches})),
+                "; ".join(record_match["record"] for record_match in matches),
                 "; ".join(row["cloudflare_rulesets"]),
                 row["status"],
                 "; ".join(row["errors"]),
@@ -745,98 +748,98 @@ const DATA = JSON.parse(document.getElementById("report-data").textContent);
 const ROWS = DATA.rows;
 const $ = id => document.getElementById(id);
 const STATUSES = ["AWS WAF", "Cloudflare WAF", "Both", "No WAF"];
-const fmt = n => Number(n).toLocaleString();
+const fmt = number => Number(number).toLocaleString();
 const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const uniq = key => [...new Set(ROWS.map(r => r[key]))].sort();
+const uniq = key => [...new Set(ROWS.map(row => row[key]))].sort();
 const ORGS = uniq("org"), SERVICES = uniq("service");
-const state = { statuses: new Set(STATUSES), orgs: new Set(ORGS), services: new Set(SERVICES), via: true, q: "" };
+const state = { statuses: new Set(STATUSES), orgs: new Set(ORGS), services: new Set(SERVICES), via: true, query: "" };
 
-function statusOf(r) {
-  const aws = !!r.aws_waf_acl || (state.via && Number(r.via_has_waf) === 1);
-  const cf = Number(r.cloudflare_waf) === 1;
+function statusOf(row) {
+  const aws = !!row.aws_waf_acl || (state.via && Number(row.via_has_waf) === 1);
+  const cf = Number(row.cloudflare_waf) === 1;
   return aws && cf ? "Both" : aws ? "AWS WAF" : cf ? "Cloudflare WAF" : "No WAF";
 }
 function group(view, keyOf, labelOf) {
   const groups = new Map();
-  view.forEach(r => {
-    const k = keyOf(r);
-    let g = groups.get(k);
-    if (!g) { g = { key: k, label: labelOf(r), aws: 0, cloudflare: 0, both: 0, none: 0, total: 0 }; groups.set(k, g); }
-    g.total++;
-    if (r.status === "AWS WAF") g.aws++; else if (r.status === "Cloudflare WAF") g.cloudflare++;
-    else if (r.status === "Both") g.both++; else g.none++;
+  view.forEach(row => {
+    const groupKey = keyOf(row);
+    let bucket = groups.get(groupKey);
+    if (!bucket) { bucket = { key: groupKey, label: labelOf(row), aws: 0, cloudflare: 0, both: 0, none: 0, total: 0 }; groups.set(groupKey, bucket); }
+    bucket.total++;
+    if (row.status === "AWS WAF") bucket.aws++; else if (row.status === "Cloudflare WAF") bucket.cloudflare++;
+    else if (row.status === "Both") bucket.both++; else bucket.none++;
   });
   return [...groups.values()]
-    .map(g => ({ ...g, covered_pct: Math.round((g.total - g.none) / g.total * 100) }))
-    .sort((a, b) => b.none - a.none || b.total - a.total || a.label.localeCompare(b.label));
+    .map(bucket => ({ ...bucket, covered_pct: Math.round((bucket.total - bucket.none) / bucket.total * 100) }))
+    .sort((left, right) => right.none - left.none || right.total - left.total || left.label.localeCompare(right.label));
 }
 function compute() {
-  const q = state.q.trim().toLowerCase();
+  const query = state.query.trim().toLowerCase();
   const view = [];
-  ROWS.forEach((r, i) => {
-    const status = statusOf(r);
-    if (!state.statuses.has(status) || !state.orgs.has(r.org) || !state.services.has(r.service)) return;
-    if (q && !r.search_text.includes(q)) return;
-    view.push({ ...r, rid: i, status });
+  ROWS.forEach((row, rowIndex) => {
+    const status = statusOf(row);
+    if (!state.statuses.has(status) || !state.orgs.has(row.org) || !state.services.has(row.service)) return;
+    if (query && !row.search_text.includes(query)) return;
+    view.push({ ...row, rid: rowIndex, status });
   });
-  const s = { total: view.length, aws: 0, cloudflare: 0, both: 0, none: 0 };
-  view.forEach(r => { if (r.status === "AWS WAF") s.aws++; else if (r.status === "Cloudflare WAF") s.cloudflare++; else if (r.status === "Both") s.both++; else s.none++; });
-  s.none_pct = s.total ? Math.round(s.none / s.total * 100) : 0;
+  const summary = { total: view.length, aws: 0, cloudflare: 0, both: 0, none: 0 };
+  view.forEach(row => { if (row.status === "AWS WAF") summary.aws++; else if (row.status === "Cloudflare WAF") summary.cloudflare++; else if (row.status === "Both") summary.both++; else summary.none++; });
+  summary.none_pct = summary.total ? Math.round(summary.none / summary.total * 100) : 0;
   const order = { "No WAF": 0, "AWS WAF": 1, "Cloudflare WAF": 2, "Both": 3 };
   return {
-    view, summary: s,
-    byService: group(view, r => r.service, r => r.service),
-    byOrg: group(view, r => r.org, r => r.org),
-    byAccount: group(view, r => r.account_id, r => r.account).slice(0, 12),
-    resources: [...view].sort((a, b) => order[a.status] - order[b.status] || a.service.localeCompare(b.service) || a.name.localeCompare(b.name)),
+    view, summary: summary,
+    byService: group(view, row => row.service, row => row.service),
+    byOrg: group(view, row => row.org, row => row.org),
+    byAccount: group(view, row => row.account_id, row => row.account).slice(0, 12),
+    resources: [...view].sort((left, right) => order[left.status] - order[right.status] || left.service.localeCompare(right.service) || left.name.localeCompare(right.name)),
   };
 }
 
 // ---- filters ----
 function buildList(id, values, group) {
-  $(id).replaceChildren(...values.map(v => {
+  $(id).replaceChildren(...values.map(value => {
     const label = document.createElement("label"); label.className = "opt";
-    const box = document.createElement("input"); box.type = "checkbox"; box.value = v; box.dataset.filter = group;
-    const text = document.createElement("span"); text.textContent = v; text.title = v;
+    const box = document.createElement("input"); box.type = "checkbox"; box.value = value; box.dataset.filter = group;
+    const text = document.createElement("span"); text.textContent = value; text.title = value;
     label.append(box, text); return label;
   }));
 }
 buildList("org-filter", ORGS, "orgs");
 buildList("service-filter", SERVICES, "services");
 function syncControls() {
-  document.querySelectorAll("input[data-filter]").forEach(i => { i.checked = state[i.dataset.filter].has(i.value); });
+  document.querySelectorAll("input[data-filter]").forEach(input => { input.checked = state[input.dataset.filter].has(input.value); });
   $("via").checked = state.via;
   const only = state.statuses.size === 1 ? [...state.statuses][0] : null;
-  document.querySelectorAll("[data-card]").forEach(c => {
-    const on = c.dataset.card === "total" ? state.statuses.size === STATUSES.length : only === c.dataset.card;
-    c.classList.toggle("on", on); c.setAttribute("aria-pressed", String(on));
+  document.querySelectorAll("[data-card]").forEach(card => {
+    const on = card.dataset.card === "total" ? state.statuses.size === STATUSES.length : only === card.dataset.card;
+    card.classList.toggle("on", on); card.setAttribute("aria-pressed", String(on));
   });
 }
-document.addEventListener("change", e => {
-  const t = e.target;
-  if (t.matches("input[data-filter]")) {
-    state[t.dataset.filter] = new Set([...document.querySelectorAll(`input[data-filter="${t.dataset.filter}"]:checked`)].map(i => i.value));
-  } else if (t.id === "via") state.via = t.checked; else return;
+document.addEventListener("change", event => {
+  const target = event.target;
+  if (target.matches("input[data-filter]")) {
+    state[target.dataset.filter] = new Set([...document.querySelectorAll(`input[data-filter="${target.dataset.filter}"]:checked`)].map(input => input.value));
+  } else if (target.id === "via") state.via = target.checked; else return;
   render();
 });
-document.addEventListener("click", e => {
-  const card = e.target.closest("[data-card]");
+document.addEventListener("click", event => {
+  const card = event.target.closest("[data-card]");
   if (card) {
     const only = state.statuses.size === 1 ? [...state.statuses][0] : null;
     state.statuses = (card.dataset.card === "total" || only === card.dataset.card) ? new Set(STATUSES) : new Set([card.dataset.card]);
     render(); return;
   }
-  const all = e.target.closest("[data-all]");
+  const all = event.target.closest("[data-all]");
   if (all) { state[all.dataset.all] = new Set(all.dataset.all === "orgs" ? ORGS : SERVICES); render(); return; }
-  const none = e.target.closest("[data-none]");
+  const none = event.target.closest("[data-none]");
   if (none) { state[none.dataset.none] = new Set(); render(); return; }
-  if (e.target.closest("#reset")) {
-    Object.assign(state, { statuses: new Set(STATUSES), orgs: new Set(ORGS), services: new Set(SERVICES), via: true, q: "" });
+  if (event.target.closest("#reset")) {
+    Object.assign(state, { statuses: new Set(STATUSES), orgs: new Set(ORGS), services: new Set(SERVICES), via: true, query: "" });
     $("q").value = ""; render();
   }
 });
 let timer = null;
-$("q").addEventListener("input", e => { clearTimeout(timer); const v = e.target.value; timer = setTimeout(() => { state.q = v; render(); }, 150); });
+$("q").addEventListener("input", event => { clearTimeout(timer); const value = event.target.value; timer = setTimeout(() => { state.query = value; render(); }, 150); });
 
 // ---- charts: persistent rows so bars slide and resize instead of redrawing ----
 const SEGS = [["aws", "seg-aws", "AWS WAF"], ["cloudflare", "seg-cf", "Cloudflare WAF"], ["both", "seg-both", "Both"], ["none", "seg-none", "No WAF"]];
@@ -845,7 +848,7 @@ function makeRow() {
   const label = document.createElement("span"); label.className = "blabel";
   const track = document.createElement("div"); track.className = "track";
   const segs = {};
-  SEGS.forEach(([f, c]) => { const s = document.createElement("i"); s.className = "seg " + c; s.style.width = "0%"; segs[f] = s; track.append(s); });
+  SEGS.forEach(([field, className]) => { const segment = document.createElement("i"); segment.className = "seg " + className; segment.style.width = "0%"; segs[field] = segment; track.append(segment); });
   const num = document.createElement("span"); num.className = "bnum";
   const none = document.createElement("b"), pct = document.createElement("span");
   num.append(none, " no WAF · ", pct, " covered");
@@ -857,26 +860,26 @@ function makeChart(id) {
   const msg = document.createElement("p"); msg.className = "msg"; msg.textContent = "Nothing matches the current filters."; msg.hidden = true;
   el.append(msg);
   return data => {
-    const h = parseFloat(getComputedStyle($("wa")).getPropertyValue("--rowh")) || 36;
-    el.style.height = Math.max(data.length * h, 48) + "px";
+    const rowHeight = parseFloat(getComputedStyle($("wa")).getPropertyValue("--rowh")) || 36;
+    el.style.height = Math.max(data.length * rowHeight, 48) + "px";
     msg.hidden = data.length > 0;
-    const max = Math.max(1, ...data.map(r => r.total)), seen = new Set();
-    data.forEach((r, i) => {
-      seen.add(r.key);
-      let item = rows.get(r.key);
+    const max = Math.max(1, ...data.map(row => row.total)), seen = new Set();
+    data.forEach((row, rowIndex) => {
+      seen.add(row.key);
+      let item = rows.get(row.key);
       if (!item) {
-        item = makeRow(); rows.set(r.key, item);
-        item.el.style.opacity = "0"; item.el.style.transform = `translateY(${i * h}px)`;
+        item = makeRow(); rows.set(row.key, item);
+        item.el.style.opacity = "0"; item.el.style.transform = `translateY(${rowIndex * rowHeight}px)`;
         el.append(item.el); void item.el.offsetWidth;
       }
-      item.label.textContent = r.label; item.label.title = r.label;
-      item.none.textContent = fmt(r.none); item.pct.textContent = r.covered_pct + "%";
-      item.el.style.opacity = "1"; item.el.style.transform = `translateY(${i * h}px)`;
-      SEGS.forEach(([f, , name]) => { item.segs[f].style.width = (r[f] / max * 100) + "%"; item.segs[f].title = `${name}: ${fmt(r[f])}`; });
+      item.label.textContent = row.label; item.label.title = row.label;
+      item.none.textContent = fmt(row.none); item.pct.textContent = row.covered_pct + "%";
+      item.el.style.opacity = "1"; item.el.style.transform = `translateY(${rowIndex * rowHeight}px)`;
+      SEGS.forEach(([field, , name]) => { item.segs[field].style.width = (row[field] / max * 100) + "%"; item.segs[field].title = `${name}: ${fmt(row[field])}`; });
     });
-    for (const [k, item] of [...rows]) {
-      if (seen.has(k)) continue;
-      rows.delete(k); item.el.style.opacity = "0";
+    for (const [rowKey, item] of [...rows]) {
+      if (seen.has(rowKey)) continue;
+      rows.delete(rowKey); item.el.style.opacity = "0";
       setTimeout(() => item.el.remove(), REDUCE ? 0 : 500);
     }
   };
@@ -888,11 +891,11 @@ const LIMIT = 150;
 let current = null;
 function render() {
   current = compute();
-  const { summary: s } = current;
+  const { summary: summary } = current;
   syncControls();
-  ["total", "aws", "cloudflare", "both", "none"].forEach(k => { $("card-" + k).textContent = fmt(s[k]); });
-  $("takeaway").textContent = s.total
-    ? `${fmt(s.none)} of ${fmt(s.total)} public resources in this view (${s.none_pct}%) have no WAF in front of them.`
+  ["total", "aws", "cloudflare", "both", "none"].forEach(key => { $("card-" + key).textContent = fmt(summary[key]); });
+  $("takeaway").textContent = summary.total
+    ? `${fmt(summary.none)} of ${fmt(summary.total)} public resources in this view (${summary.none_pct}%) have no WAF in front of them.`
     : "Nothing matches these filters.";
   drawService(current.byService); drawOrg(current.byOrg); drawAccount(current.byAccount);
   const body = $("resource-rows");
@@ -900,30 +903,30 @@ function render() {
     const tr = document.createElement("tr"), td = document.createElement("td");
     td.colSpan = 7; td.textContent = "No resources match these filters."; tr.append(td); body.replaceChildren(tr);
   } else {
-    body.replaceChildren(...current.resources.slice(0, LIMIT).map(r => {
+    body.replaceChildren(...current.resources.slice(0, LIMIT).map(resource => {
       const tr = document.createElement("tr");
       const st = document.createElement("td"), pill = document.createElement("span");
-      pill.className = "pill " + (PILL[r.status] || ""); pill.textContent = r.status; st.append(pill); tr.append(st);
-      [r.service, r.name, r.org, r.account, r.region, r.host].forEach(v => { const td = document.createElement("td"); td.textContent = v || ""; tr.append(td); });
+      pill.className = "pill " + (PILL[resource.status] || ""); pill.textContent = resource.status; st.append(pill); tr.append(st);
+      [resource.service, resource.name, resource.org, resource.account, resource.region, resource.host].forEach(value => { const td = document.createElement("td"); td.textContent = value || ""; tr.append(td); });
       return tr;
     }));
   }
-  $("table-note").textContent = s.total > LIMIT
-    ? `Showing the first ${LIMIT} of ${fmt(s.total)} resources, No WAF first. Export CSV for all of them.`
+  $("table-note").textContent = summary.total > LIMIT
+    ? `Showing the first ${LIMIT} of ${fmt(summary.total)} resources, No WAF first. Export CSV for all of them.`
     : "All resources in this view are listed, No WAF first.";
 }
 
 // ---- export and theme ----
-const csvCell = v => { const s = String(v ?? ""); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+const csvCell = value => { const text = String(value ?? ""); return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text; };
 $("export").addEventListener("click", () => {
   const header = ["org", "account", "account_id", "region", "service", "name", "arn", "hostnames", "aws_waf_acl", "aws_waf_via_cloudfront", "cloudflare_zone", "cloudflare_record", "status"];
-  const lines = [header.join(",")].concat(current.view.map(r => [r.org, r.account, r.account_id, r.region, r.service, r.name, r.arn, r.hostnames, r.aws_waf_acl, r.via_cloudfront, r.cloudflare_zone, r.cloudflare_record, r.status].map(csvCell).join(",")));
+  const lines = [header.join(",")].concat(current.view.map(row => [row.org, row.account, row.account_id, row.region, row.service, row.name, row.arn, row.hostnames, row.aws_waf_acl, row.via_cloudfront, row.cloudflare_zone, row.cloudflare_record, row.status].map(csvCell).join(",")));
   const url = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
-  const a = document.createElement("a"); a.href = url; a.download = "waf-coverage-filtered.csv"; a.click();
+  const downloadLink = document.createElement("a"); downloadLink.href = url; downloadLink.download = "waf-coverage-filtered.csv"; downloadLink.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
-function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem("waf-theme", t); } catch (e) {} }
-let saved = null; try { saved = localStorage.getItem("waf-theme"); } catch (e) {}
+function setTheme(theme) { document.documentElement.dataset.theme = theme; try { localStorage.setItem("waf-theme", theme); } catch (error) {} }
+let saved = null; try { saved = localStorage.getItem("waf-theme"); } catch (error) {}
 if (saved) document.documentElement.dataset.theme = saved;
 $("theme").addEventListener("click", () => {
   const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;

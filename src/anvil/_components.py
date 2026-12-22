@@ -149,8 +149,8 @@ class PackageComponentSource(Generic[T]):
                 ComponentDescriptor(
                     name=name,
                     source=self.source,
-                    load=lambda n=name: self.component_loader(
-                        self.package_name, n, self.source
+                    load=lambda component_name=name: self.component_loader(
+                        self.package_name, component_name, self.source
                     ),
                 )
             )

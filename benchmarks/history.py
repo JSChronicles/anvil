@@ -48,7 +48,9 @@ def releases(directory: Path) -> list[dict]:
         if path.stem != report["version"]:
             raise ValueError(f"Wrong filename for {report['version']}")
         reports.append(report)
-    return sorted(reports, key=lambda r: tuple(map(int, r["version"][1:].split("."))))
+    return sorted(
+        reports, key=lambda report: tuple(map(int, report["version"][1:].split(".")))
+    )
 
 
 def main() -> None:

@@ -12,8 +12,8 @@ impl Terminal {
         let value = |name, fallback| {
             env::var(name)
                 .ok()
-                .and_then(|s| s.parse::<usize>().ok())
-                .filter(|&v| v > 0)
+                .and_then(|text| text.parse::<usize>().ok())
+                .filter(|&dimension| dimension > 0)
                 .unwrap_or(fallback)
         };
         (

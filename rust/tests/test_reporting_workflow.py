@@ -72,19 +72,19 @@ def test_reports(
                 "ResultsByTime": [
                     {
                         "TimePeriod": {
-                            "Start": f"2026-0{i}-01",
-                            "End": f"2026-0{i + 1}-01",
+                            "Start": f"2026-0{month}-01",
+                            "End": f"2026-0{month + 1}-01",
                         },
                         "Groups": [
                             {
                                 "Keys": [key],
                                 "Metrics": {
-                                    "UnblendedCost": {"Amount": str(40 - i * 10)}
+                                    "UnblendedCost": {"Amount": str(40 - month * 10)}
                                 },
                             }
                         ],
                     }
-                    for i in (1, 2, 3)
+                    for month in (1, 2, 3)
                 ]
             }
         elif target == "ListTagsForResource":
@@ -325,9 +325,9 @@ def test_python_provider_with_native_target(
     (tmp_path / "sitecustomize.py").write_text(
         "from anvil.providers.cloudflare.session import CloudflareSessionFactory as Factory\n"
         "from types import SimpleNamespace\n"
-        "Factory.validate_client = lambda *a, **k: None\n"
-        "Factory.create_session = lambda *a, **k: SimpleNamespace(client=None)\n"
-        "Factory.close_session = lambda *a, **k: None\n",
+        "Factory.validate_client = lambda *args, **kwargs: None\n"
+        "Factory.create_session = lambda *args, **kwargs: SimpleNamespace(client=None)\n"
+        "Factory.close_session = lambda *args, **kwargs: None\n",
         encoding="utf-8",
     )
     env = {

@@ -142,7 +142,7 @@ impl Live {
             .as_array()?
             .iter()
             .enumerate()
-            .map(|(i, t)| Row::new(i, t, args["dry_run"] == true))
+            .map(|(index, target)| Row::new(index, target, args["dry_run"] == true))
             .collect();
         let (sender, receiver) = mpsc::sync_channel(128);
         let worker = thread::spawn(move || display(rows, receiver, color));
@@ -231,7 +231,7 @@ fn display(mut rows: Vec<Row>, receiver: Receiver<Message>, color: bool) {
                 Err(RecvTimeoutError::Timeout) => {
                     dirty |= rows
                         .iter()
-                        .any(|r| matches!(r.event.phase, Phase::Preparing | Phase::Resolving));
+                        .any(|row| matches!(row.event.phase, Phase::Preparing | Phase::Resolving));
                 }
             }
         }
@@ -302,7 +302,7 @@ mod tests {
             false,
         );
         row.event.phase = Phase::Resolving;
-        let frame = |r: &Row, t| render::table(std::slice::from_ref(r), t, 96, 25, false);
+        let frame = |row: &Row, tick| render::table(std::slice::from_ref(row), tick, 96, 25, false);
         assert_eq!(
             frame(&row, 0)[1],
             "PROVIDER   TARGET           MODE             DRY RUN PROGRESS"
