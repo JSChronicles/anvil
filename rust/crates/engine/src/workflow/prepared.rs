@@ -161,6 +161,7 @@ pub async fn run() -> ProtocolResult<()> {
         .run(
             &plan.targets,
             plan.configured.as_ref(),
+            None,
             |target| {
                 let _ = write_message(
                     &json!({"type": "complete", "target": target}),
@@ -341,10 +342,31 @@ pub async fn run_extensions() -> ProtocolResult<()> {
         total: Cell::new(Some(plan.targets.len())),
     };
     reporter.emit("executing", None);
+    let events = super::events::Events::enabled(0);
+    let provider_engine = if session.is_some() {
+        "rust"
+    } else {
+        "external"
+    };
+    if let Some(events) = &events {
+        let entities = plan
+            .targets
+            .iter()
+            .map(|target| json!({"id":target.id,"name":target.name,"type":target.kind}))
+            .collect();
+        events.plan(
+            &plan.name,
+            &plan.provider,
+            provider_engine,
+            plan.dry_run,
+            entities,
+        )?;
+    }
     let (success, entities, tasks) = execution
         .run(
             &plan.targets,
             None,
+            events.as_ref(),
             |_| reporter.complete_account(),
             |_, _, _| {},
             async |index, _, _, invocation, _| match &pools[index] {
@@ -370,7 +392,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
         .collect();
     write_message(
         &json!({
-            "target": plan.name, "provider": plan.provider, "provider_engine": if session.is_some() { "rust" } else { "external" }, "generated_at": timestamp(),
+            "target": plan.name, "provider": plan.provider, "provider_engine": provider_engine, "generated_at": events.map_or_else(timestamp,|events|events.generated),
             "dry_run": plan.dry_run, "total_entities": entities.len(), "tasks": tasks,
             "entities": entities, "error": (!errors.is_empty()).then(|| errors.join(", ")),
         }),

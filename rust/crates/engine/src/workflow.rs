@@ -1,4 +1,5 @@
 mod dependencies;
+mod events;
 mod prepared;
 mod scoped;
 mod workers;
@@ -972,7 +973,7 @@ async fn execute(
     organizations: &OrganizationLocks,
     discovery: &OrganizationDiscoveryCache,
     progress: &Progress,
-) -> (bool, Value, usize) {
+) -> ProtocolResult<(bool, Value, usize)> {
     let PreparedTarget {
         execution,
         filters,
@@ -987,7 +988,7 @@ async fn execute(
     let identity = match identity {
         Ok(identity) => identity,
         Err(error) => {
-            return (
+            return Ok((
                 false,
                 target_result(
                     target,
@@ -998,7 +999,7 @@ async fn execute(
                     auth,
                 ),
                 0,
-            );
+            ));
         }
     };
     progress.emit("resolving", None);
@@ -1017,7 +1018,7 @@ async fn execute(
     let plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
-            return (
+            return Ok((
                 false,
                 target_result(
                     target,
@@ -1028,7 +1029,7 @@ async fn execute(
                     auth,
                 ),
                 0,
-            );
+            ));
         }
     };
     let organization_lock = plan
@@ -1052,21 +1053,47 @@ async fn execute(
     phases.resolved = plan.accounts.len();
     progress.emit("executing", None);
     let execution_started = Instant::now();
+    let events = events::Events::enabled(progress.index);
+    if let Some(events) = &events {
+        let entities = if has_ordinary_tasks {
+            plan.accounts
+                .iter()
+                .map(|account| json!({"id":account.id,"name":account.name,"type":"account"}))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        events.plan(&target.name, "aws", "rust", execution.dry_run, entities)?;
+    }
     let (succeeded, entities, tasks, execution_error) =
         if execution.scopes.iter().all(|scope| *scope == Scope::Region) {
             let accounts = ordered_parallel(
                 plan.accounts.iter().map(|account| {
                     let execution = &execution;
                     let plan = &plan;
+                    let events = events.as_ref();
                     async move {
-                        let result = execution.run_account(plan, account).await?;
+                        if execution.stopped.get() {
+                            return Ok(None);
+                        }
+                        if let Some(events) = events {
+                            events.start(&account.id)?;
+                        }
+                        let Some(mut result) = execution.run_account(plan, account).await else {
+                            return Ok(None);
+                        };
+                        if let Some(events) = events {
+                            events.complete(&mut result.1)?;
+                        }
                         progress.complete_account();
-                        Some(result)
+                        Ok(Some(result))
                     }
                 }),
                 target.max_workers,
             )
             .await
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()?
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
@@ -1077,7 +1104,7 @@ async fn execute(
                 None,
             )
         } else {
-            match execution.run_scoped(&plan, progress).await {
+            match execution.run_scoped(&plan, progress, events.as_ref()).await {
                 Ok((succeeded, entities, tasks)) => (succeeded, entities, tasks, None),
                 Err(error) => (false, Vec::new(), Vec::new(), Some(error.to_string())),
             }
@@ -1093,11 +1120,11 @@ async fn execute(
     shutdown_errors.extend(execution_error);
     let error = (!shutdown_errors.is_empty()).then(|| shutdown_errors.join("; "));
     let success = succeeded && error.is_none();
-    (
-        success,
-        target_result(target, execution.dry_run, entities, tasks, error, auth),
-        worker_requests,
-    )
+    let mut result = target_result(target, execution.dry_run, entities, tasks, error, auth);
+    if let Some(events) = events {
+        result["generated_at"] = json!(events.generated);
+    }
+    Ok((success, result, worker_requests))
 }
 
 fn target_result(
@@ -1176,7 +1203,7 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
                         let counters = Arc::new(crate::benchmark::Counters::default());
                         let mut result = crate::benchmark::CURRENT
                             .scope(counters.clone(), future)
-                            .await;
+                            .await?;
                         phases.finish(
                             &mut result.1,
                             settings.max_workers,
@@ -1186,18 +1213,20 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
                         );
                         result
                     } else {
-                        future.await
+                        future.await?
                     };
                     progress.emit(
                         if result.0 { "completed" } else { "failed" },
                         Some(started.elapsed().as_secs_f64()),
                     );
-                    result
+                    Ok(result)
                 }
             }),
         config.max_parallel_targets,
     )
-    .await;
+    .await
+    .into_iter()
+    .collect::<ProtocolResult<Vec<_>>>()?;
     let success = runs.iter().all(|(success, _, _)| *success);
     let mut output = if measured {
         let mut tasks = Vec::new();

@@ -13,7 +13,15 @@ from concurrent.futures import (
     ThreadPoolExecutor,
     wait,
 )
+from contextvars import copy_context
 from dataclasses import dataclass, replace
+
+from anvil.execution_journal import (
+    EntityStream,
+    JournalError,
+    current_run,
+    current_target,
+)
 from typing import cast
 
 from anvil.benchmark import BenchmarkRecorder
@@ -1344,6 +1352,7 @@ def _execute_provider_task_graph(
 ) -> TargetResult:
     """Execute a task graph using provider-owned runtime identities."""
 
+    stream = current_target.get()
     plan = plan_task_instances(
         tasks=context.tasks,
         execution_targets=execution_targets,
@@ -1486,6 +1495,11 @@ def _execute_provider_task_graph(
     def execute_instance(
         instance: TaskInstance, dependency_results: DependencyResults
     ) -> TaskResult:
+        if (
+            stream is not None
+            and instance.task.scope is not TaskScope.CONFIGURED_TARGET
+        ):
+            stream.start(instance.execution_target.id)
         return _run_task_instance(
             instance=instance,
             dependency_results=dependency_results,
@@ -1758,6 +1772,10 @@ def _execute_provider_task_graph(
             )
         )
 
+    if stream is not None:
+        # Only drop dependency data after the graph and runtime cleanup have settled.
+        entity_results.sort(key=lambda entity: entity.ended_at)
+        entity_results = [stream.complete(entity) for entity in entity_results]
     entity_results.sort(key=lambda result: (result.name.lower(), result.id))
     _record_entity_execution_metrics(
         recorder=recorder,
@@ -1815,6 +1833,7 @@ def _execute_provider_targets(
     recorder = BenchmarkRecorder(data=benchmark_data)
 
     with recorder.phase("entity_execution_seconds"):
+        stream = current_target.get()
         pending_targets = deque(execution_targets)
         with ThreadPoolExecutor(max_workers=target.max_workers) as executor:
             active_futures: dict[Future[EntityResult], ExecutionTarget] = {}
@@ -1828,6 +1847,8 @@ def _execute_provider_targets(
                         and len(active_futures) < target.max_workers
                     ):
                         execution_target = pending_targets.popleft()
+                        if stream is not None:
+                            stream.start(execution_target.id)
                         future = executor.submit(
                             _execute_provider_execution_target,
                             provider=provider,
@@ -1851,6 +1872,8 @@ def _execute_provider_targets(
                         except CancelledError:
                             continue
 
+                        if stream is not None:
+                            entity_result = stream.complete(entity_result)
                         entity_results.append(entity_result)
                         if context.progress is not None:
                             context.progress.emit(
@@ -2006,26 +2029,71 @@ def _run_prepared_target(
             context.progress.emit(
                 ProgressPhase.EXECUTING, total=len(execution_plan.execution_targets)
             )
-        if rust_scheduler:
-            from anvil._rust_provider import execute_prepared_provider
+        journal = current_run.get()
+        stream = None
+        if journal is not None:
+            descriptor = replace(
+                TargetResult.create(
+                    target_name=target.name,
+                    provider=target.provider,
+                    dry_run=context.dry_run,
+                    entities=[],
+                ),
+                provider_engine=component_engine(provider),
+            )
+            ordinary = any(
+                task.scope is not TaskScope.CONFIGURED_TARGET for task in context.tasks
+            )
+            stream = EntityStream(
+                journal,
+                prepared_target.index,
+                descriptor,
+                execution_plan.execution_targets if ordinary else [],
+                "rust" if rust_scheduler else "python",
+                bool(target.post_run),
+            )
+        with current_target.set(stream):
+            if rust_scheduler:
+                from anvil._rust_provider import execute_prepared_provider
 
-            target_result = execute_prepared_provider(
-                provider=provider,
-                target=target,
-                execution_targets=execution_plan.execution_targets,
-                configured_target=execution_plan.configured_target,
-                benchmark_data=benchmark_data,
-                context=context,
+                target_result = execute_prepared_provider(
+                    provider=provider,
+                    target=target,
+                    execution_targets=execution_plan.execution_targets,
+                    configured_target=execution_plan.configured_target,
+                    benchmark_data=benchmark_data,
+                    context=context,
+                )
+            else:
+                target_result = _execute_provider_targets(
+                    provider=provider,
+                    target=target,
+                    execution_targets=execution_plan.execution_targets,
+                    configured_execution_target=execution_plan.configured_target,
+                    benchmark_data=benchmark_data,
+                    context=context,
+                )
+        if stream is not None:
+            if rust_scheduler:
+                for entity in sorted(
+                    target_result.entities, key=lambda entity: entity.ended_at
+                ):
+                    stream.start(entity.id)
+                streamed = {
+                    entity.id: stream.complete(entity)
+                    for entity in sorted(
+                        target_result.entities, key=lambda entity: entity.ended_at
+                    )
+                }
+                target_result = replace(
+                    target_result,
+                    entities=[streamed[entity.id] for entity in target_result.entities],
+                )
+            target_result = replace(
+                target_result, generated_at=stream.target.generated_at
             )
-        else:
-            target_result = _execute_provider_targets(
-                provider=provider,
-                target=target,
-                execution_targets=execution_plan.execution_targets,
-                configured_execution_target=execution_plan.configured_target,
-                benchmark_data=benchmark_data,
-                context=context,
-            )
+    except JournalError:
+        raise
     except Exception as error:
         target_result = TargetResult.create(
             target_name=target.name,
@@ -2255,6 +2323,7 @@ def _run_target_pipeline(
                         )
                     else:
                         execution_future = execute_executor.submit(
+                            copy_context().run,
                             run_prepared_target,
                             prepared_target=next_target,
                             **scheduler_options(next_target.index),

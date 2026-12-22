@@ -28,7 +28,7 @@ from anvil._cli_launcher import package_version as _package_version
 from anvil._components import DiscoveryIssue as DiscoveryIssue
 from anvil._rust_catalog import select_tasks as select_native_tasks
 from anvil._rust_catalog import task_listing as native_task_listing
-from anvil.benchmark import BenchmarkRecorder
+from anvil.execution_journal import current_run, recording
 from anvil.descriptors import LoadedConfig, TargetDescriptor
 from anvil.filename_utils import safe_filename_component
 from anvil.processor_loader import (
@@ -61,7 +61,6 @@ from anvil.result_query import (
     project_records,
     query_result_records,
     render_records_in_rust,
-    write_jsonl_records,
 )
 from anvil.results import EngineResult, EngineState
 from anvil.runner import run_auth_checks, run_multiple_targets
@@ -233,55 +232,36 @@ def _write_run_results(
     engine: str = "python",
     target_engines: dict[str, str] | None = None,
 ) -> WrittenRunResults:
-    run_dir = _create_results_run_dir(config_file=config_file)
+    journal = current_run.get()
+    if journal is None:
+        with recording(_create_results_run_dir(config_file=config_file), config_file):
+            return _write_run_results(
+                config_file=config_file,
+                engine_result=engine_result,
+                engine=engine,
+                target_engines=target_engines,
+            )
+    run_dir = journal.directory
     target_results_dir = run_dir / "targets"
     target_results_dir.mkdir()
-
-    recorder = BenchmarkRecorder(enabled=engine_result.benchmark is not None)
     target_files: list[dict[str, object]] = []
     target_result_paths: dict[str, Path] = {}
-
-    for target_result in engine_result.target_results:
+    for index, target_result in enumerate(engine_result.target_results):
         result_file = _target_result_file_path(
             target_results_dir=target_results_dir, target_name=target_result.target_name
         )
         target_result_paths[target_result.target_name] = result_file
-
-        with recorder.phase("serialization_seconds"):
-            payload = target_result.to_dict()
-            payload["engine"] = (
-                target_engines[target_result.target_name]
-                if target_engines is not None
-                else engine
-            )
-            target_json = json.dumps(payload, indent=2)
-        target_serialize_seconds = recorder.pop("serialization_seconds")
-
-        with recorder.phase("write_seconds"):
-            with result_file.open("w", encoding="utf-8") as handle:
-                handle.write(target_json)
-        target_write_seconds = recorder.pop("write_seconds")
-        if recorder.enabled:
-            target_files.append(
-                {
-                    "target": target_result.target_name,
-                    "serialization_seconds": target_serialize_seconds,
-                    "write_seconds": target_write_seconds,
-                    "bytes": len(target_json.encode("utf-8")),
-                }
-            )
-
+        selected = (
+            target_engines[target_result.target_name]
+            if target_engines is not None
+            else engine
+        )
+        journal.remaining(index, target_result, selected)
+        target_files.append(journal.write_target(result_file, target_result, selected))
     if engine_result.benchmark is not None:
         engine_result.benchmark["result_write"] = {"target_files": target_files}
-
     jsonl_path = jsonl_path_for_run(run_dir=run_dir)
-    jsonl_record_count = write_jsonl_records(
-        path=jsonl_path,
-        target_results=engine_result.target_results,
-        config_file=config_file,
-        engine=engine,
-        target_engines=target_engines,
-    )
+    jsonl_record_count = journal.total
 
     summary = engine_result.build_summary()
     summary["engine"] = engine
@@ -290,8 +270,10 @@ def _write_run_results(
     summary_path = run_dir / "summary.json"
 
     summary_json = json.dumps(summary, indent=2)
-    with summary_path.open("w", encoding="utf-8") as handle:
-        handle.write(summary_json)
+    staged = summary_path.with_suffix(".tmp")
+    staged.write_text(summary_json, encoding="utf-8")
+    staged.replace(summary_path)
+    journal.finalized = True
 
     __LOGGER__.info(
         f"Wrote run results to {run_dir}: summary={summary_path}, "
@@ -439,6 +421,9 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
             python_tasks=rust_plan.python_tasks,
             terminal_progress=getattr(args, "terminal_progress", None),
         )
+        written_results = _write_run_results(
+            config_file=config_file, engine_result=engine_result, engine="rust"
+        )
     else:
         loaded_config = _load_targets_from_config_file(config_file)
         _validate_cli_overrides(loaded_config=loaded_config, args=args)
@@ -452,28 +437,33 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
                 if target.provider in RUST_PROVIDERS
             )
             target_engines = _target_engines(loaded_config.targets, mixed_rust_targets)
-        engine_result = _execute_targets(
-            targets=loaded_config.targets,
-            max_parallel_targets=loaded_config.max_parallel_targets,
-            args=args,
-            cli_include=args.include,
-            cli_exclude=args.exclude,
-            rust_scheduler=prepared_rust,
-            mixed_rust_targets=mixed_rust_targets,
-            rust_aws_tasks=rust_plan.python_tasks if rust_plan is not None else (),
-        )
-    written_results = _write_run_results(
-        config_file=config_file,
-        engine_result=engine_result,
-        engine=(
-            _combined_engine(target_engines)
-            if target_engines is not None
-            else "rust"
-            if using_rust
-            else "python"
-        ),
-        target_engines=target_engines,
-    )
+        with recording(
+            _create_results_run_dir(config_file=config_file), config_file
+        ) as journal:
+            engine_result = _execute_targets(
+                targets=loaded_config.targets,
+                max_parallel_targets=loaded_config.max_parallel_targets,
+                args=args,
+                cli_include=args.include,
+                cli_exclude=args.exclude,
+                rust_scheduler=prepared_rust,
+                mixed_rust_targets=mixed_rust_targets,
+                rust_aws_tasks=rust_plan.python_tasks if rust_plan is not None else (),
+            )
+            written_results = _write_run_results(
+                config_file=config_file,
+                engine_result=engine_result,
+                engine=_combined_engine(target_engines)
+                if target_engines is not None
+                else "rust"
+                if using_rust
+                else "python",
+                target_engines=target_engines,
+            )
+        if journal.pending:
+            __LOGGER__.warning(
+                f"Incomplete execution. Retained {journal.directory / 'execution.jsonl'}"
+            )
     if loaded_config is not None:
         run_configured_post_processors(
             targets=loaded_config.targets,
@@ -1373,62 +1363,65 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
             rust_plan is not None and rust_plan.prepared_providers and not per_target
         )
         target_engines = None
-        if (
-            rust_plan is not None
-            and rust_plan.compatibility_reason is None
-            and not prepared_rust
-            and not per_target
-        ):
-            from anvil._rust_engine import run_rust_rerun
+        with recording(_create_results_run_dir(config_file=config_file), config_file):
+            if (
+                rust_plan is not None
+                and rust_plan.compatibility_reason is None
+                and not prepared_rust
+                and not per_target
+            ):
+                from anvil._rust_engine import run_rust_rerun
 
-            engine_result = run_rust_rerun(
-                targets=rerun_targets,
-                max_parallel_targets=loaded_config.max_parallel_targets,
-                plan=rust_plan,
-                dry_run=args.dry_run,
-                benchmark=args.benchmark,
-                terminal_progress=getattr(args, "terminal_progress", None),
-            )
-            engine = "rust"
-        else:
-            mixed_rust_targets = frozenset()
-            if per_target:
-                from anvil._rust_engine import RUST_PROVIDERS
+                engine_result = run_rust_rerun(
+                    targets=rerun_targets,
+                    max_parallel_targets=loaded_config.max_parallel_targets,
+                    plan=rust_plan,
+                    dry_run=args.dry_run,
+                    benchmark=args.benchmark,
+                    terminal_progress=getattr(args, "terminal_progress", None),
+                )
+                engine = "rust"
+            else:
+                mixed_rust_targets = frozenset()
+                if per_target:
+                    from anvil._rust_engine import RUST_PROVIDERS
 
-                mixed_rust_targets = frozenset(
-                    target.name
-                    for target in rerun_targets
-                    if target.name in rust_failure_targets
-                    and target.provider in RUST_PROVIDERS
+                    mixed_rust_targets = frozenset(
+                        target.name
+                        for target in rerun_targets
+                        if target.name in rust_failure_targets
+                        and target.provider in RUST_PROVIDERS
+                    )
+                    target_engines = _target_engines(rerun_targets, mixed_rust_targets)
+                if rust_plan is not None and rust_plan.compatibility_reason:
+                    __LOGGER__.info(
+                        "Using the Python engine for %s", rust_plan.compatibility_reason
+                    )
+                engine_result = _execute_targets(
+                    targets=rerun_targets,
+                    max_parallel_targets=loaded_config.max_parallel_targets,
+                    args=args,
+                    cli_include=None,
+                    cli_exclude=None,
+                    rust_scheduler=prepared_rust,
+                    mixed_rust_targets=mixed_rust_targets,
+                    rust_aws_tasks=rust_plan.python_tasks
+                    if rust_plan is not None
+                    else (),
                 )
-                target_engines = _target_engines(rerun_targets, mixed_rust_targets)
-            if rust_plan is not None and rust_plan.compatibility_reason:
-                __LOGGER__.info(
-                    "Using the Python engine for %s", rust_plan.compatibility_reason
+                engine = (
+                    _combined_engine(target_engines)
+                    if target_engines is not None
+                    else "rust"
+                    if prepared_rust
+                    else "python"
                 )
-            engine_result = _execute_targets(
-                targets=rerun_targets,
-                max_parallel_targets=loaded_config.max_parallel_targets,
-                args=args,
-                cli_include=None,
-                cli_exclude=None,
-                rust_scheduler=prepared_rust,
-                mixed_rust_targets=mixed_rust_targets,
-                rust_aws_tasks=rust_plan.python_tasks if rust_plan is not None else (),
+            written_results = _write_run_results(
+                config_file=config_file,
+                engine_result=engine_result,
+                engine=engine,
+                target_engines=target_engines,
             )
-            engine = (
-                _combined_engine(target_engines)
-                if target_engines is not None
-                else "rust"
-                if prepared_rust
-                else "python"
-            )
-        written_results = _write_run_results(
-            config_file=config_file,
-            engine_result=engine_result,
-            engine=engine,
-            target_engines=target_engines,
-        )
         if _summary_has_queryable_failures(written_results.summary):
             _print_failure_followups(results_file=written_results.jsonl_path)
         if engine_result.state is not EngineState.COMPLETED_SUCCESS:

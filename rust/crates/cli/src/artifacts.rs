@@ -1,28 +1,24 @@
+pub(crate) mod journal;
+use journal::Journal;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use serde::ser::{SerializeMap, Serializer};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 pub(crate) fn write_run(
-    config: &Path,
+    journal: Journal<'_>,
     mut payload: Value,
     programs: &crate::extensions::Programs,
     succeeded: bool,
     elapsed: Option<(f64, u64)>,
 ) -> Result<(PathBuf, Value), Box<dyn Error>> {
     let mut files = Vec::new();
-    let resolved = path_text(&config.canonicalize()?);
-    let parent = Path::new("results").join(config.file_stem().ok_or("config has no filename")?);
-    fs::create_dir_all(&parent)?;
-    let id = Utc::now().format("%Y-%m-%dT%H%M%SZ").to_string();
-    let run = create_run(&parent, &id)?;
-    fs::create_dir(run.join("targets"))?;
-    let mut rows = BufWriter::new(File::create(run.join("results.jsonl"))?);
+    let run = journal.directory.clone();
     let generated_at = payload["generated_at"].clone();
 
     let targets = match payload.get_mut("targets").and_then(Value::as_array_mut) {
@@ -36,8 +32,7 @@ pub(crate) fn write_run(
     let mut auth_failed = false;
     let mut counts = [0_u64; 5];
     let mut record_count = 0;
-    let display_path = path_text(config);
-    for mut target in targets {
+    for (index, mut target) in targets.into_iter().enumerate() {
         if let Some(check) = target
             .as_object_mut()
             .ok_or("invalid engine target")?
@@ -87,38 +82,16 @@ pub(crate) fn write_run(
             .as_str()
             .ok_or("missing provider")?
             .to_owned();
-        if target["provider_engine"] == "external"
-            && programs
-                .providers
-                .get(&provider)
-                .is_some_and(|component_path| programs.compiled.contains(component_path))
-        {
-            target["provider_engine"] = json!("rust");
-        }
-        if let Some(paths) = programs
-            .tasks
-            .get(&provider)
-            .filter(|paths| !paths.is_empty())
-        {
-            let mark = |items: &mut Value| {
-                for item in items.as_array_mut().into_iter().flatten() {
-                    if item["task_engine"] == "external"
-                        && item["task_name"]
-                            .as_str()
-                            .and_then(|task_name| paths.get(task_name))
-                            .is_some_and(|component_path| {
-                                programs.compiled.contains(component_path)
-                            })
-                    {
-                        item["task_engine"] = json!("rust");
-                    }
-                }
-            };
-            mark(&mut target["tasks"]);
-            for entity in target["entities"].as_array_mut().into_iter().flatten() {
-                mark(&mut entity["tasks"]);
-            }
-        }
+        let mut entities = target["entities"].take();
+        mark_engines(
+            &mut target,
+            &provider,
+            programs,
+            entities
+                .as_array_mut()
+                .ok_or("engine result lacks entities")?,
+        );
+        target["entities"] = entities;
         target["engine"] = json!("rust");
         // Match Python's report order without changing scheduling or fail-fast behavior.
         if provider == "aws"
@@ -143,18 +116,12 @@ pub(crate) fn write_run(
             filename = format!("{base_name}-{suffix}");
         }
         let path = run.join("targets").join(format!("{filename}.json"));
+        journal.remaining(index, &target)?;
+        let reader = journal.reader(index)?;
+        let (serialization, writing, bytes) = write_target(&path, &target, reader)?;
         if elapsed.is_some() {
-            let start = std::time::Instant::now();
-            let encoded = serde_json::to_vec_pretty(&target)?;
-            let serialization = start.elapsed().as_secs_f64();
-            let write = std::time::Instant::now();
-            fs::write(path, &encoded)?;
-            files.push(json!({"target":name,"serialization_seconds":serialization,
-                "write_seconds":write.elapsed().as_secs_f64(),"bytes":encoded.len()}));
-        } else {
-            dump(&path, &target)?;
+            files.push(json!({"target":name,"serialization_seconds":serialization,"write_seconds":writing,"bytes":bytes}));
         }
-
         let entities = target["entities"]
             .as_array()
             .ok_or("engine result lacks entities")?;
@@ -207,30 +174,7 @@ pub(crate) fn write_run(
             "has_failures": !target["error"].is_null() || current[0] + current[1] > 0 || all_tasks.iter().any(|task|crate::results::is_unsuccessful(task)),
             "error": target["error"],
         }));
-        let base = json!({
-            "target_type": "target", "target": name, "generated_at": target["generated_at"],
-            "dry_run": target["dry_run"],
-            "entity_id": null, "entity_name": null, "entity_type": "configured_target",
-            "provider": target["provider"], "provider_engine": target["provider_engine"], "entity_metadata": {},
-            "config_file": display_path, "config_file_resolved": resolved,
-        });
-        for entity in entities {
-            let mut row_base = base.clone();
-            row_base["provider"] = entity["provider"].clone();
-            row_base["entity_id"] = entity["id"].clone();
-            row_base["entity_name"] = entity["name"].clone();
-            row_base["entity_type"] = entity["type"].clone();
-            row_base["entity_metadata"] = entity["metadata"].clone();
-            row(&mut rows, &row_base, entity, "entity")?;
-            for task in entity["tasks"].as_array().into_iter().flatten() {
-                row(&mut rows, &row_base, task, "task")?;
-            }
-        }
-        for task in tasks {
-            row(&mut rows, &base, task, "task")?;
-        }
     }
-    rows.flush()?;
     let state = if auth_failed {
         "auth_failed"
     } else if succeeded {
@@ -247,7 +191,10 @@ pub(crate) fn write_run(
         summary["benchmark"] = json!({"rust_subprocess_seconds":seconds,"run_multiple_targets_seconds":seconds,"max_parallel_targets":max_parallel_targets,"target_count":target_count,"result_write":{"target_files":files}});
     }
     summary["engine"] = json!("rust");
-    dump(&run.join("summary.json"), &summary)?;
+    let staged = run.join("summary.tmp");
+    dump(&staged, &summary)?;
+    fs::rename(staged, run.join("summary.json"))?;
+    journal.finish()?;
     let absolute = std::env::current_dir()?.join(&run);
     crate::logging::info(&format!(
         "Wrote run results to {}: summary={}, target_files={}, jsonl_records={record_count}",
@@ -434,6 +381,127 @@ fn path_text(path: &Path) -> String {
             .replace('\\', "/");
     }
     path.into_owned()
+}
+
+fn mark_engines(
+    target: &mut Value,
+    provider: &str,
+    programs: &crate::extensions::Programs,
+    entities: &mut [Value],
+) {
+    if target["provider_engine"] == "external"
+        && programs
+            .providers
+            .get(provider)
+            .is_some_and(|component_path| programs.compiled.contains(component_path))
+    {
+        target["provider_engine"] = json!("rust");
+    }
+    if let Some(paths) = programs
+        .tasks
+        .get(provider)
+        .filter(|paths| !paths.is_empty())
+    {
+        let mark = |items: &mut Value| {
+            for item in items.as_array_mut().into_iter().flatten() {
+                if item["task_engine"] == "external"
+                    && item["task_name"]
+                        .as_str()
+                        .and_then(|task_name| paths.get(task_name))
+                        .is_some_and(|component_path| programs.compiled.contains(component_path))
+                {
+                    item["task_engine"] = json!("rust");
+                }
+            }
+        };
+        mark(&mut target["tasks"]);
+        for entity in entities {
+            mark(&mut entity["tasks"]);
+        }
+    }
+}
+
+// The same serializer handles buffered legacy replies and streamed entities.
+// Measure the underlying writes separately so benchmark mode needs no second buffer.
+struct TimedFile {
+    file: File,
+    elapsed: Duration,
+    bytes: usize,
+}
+impl Write for TimedFile {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let start = Instant::now();
+        let size = self.file.write(data)?;
+        self.elapsed += start.elapsed();
+        self.bytes += size;
+        Ok(size)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        let start = Instant::now();
+        self.file.flush()?;
+        self.elapsed += start.elapsed();
+        Ok(())
+    }
+}
+struct Entities<'data> {
+    stubs: &'data [Value],
+    reader: std::cell::RefCell<journal::Reader>,
+}
+impl serde::Serialize for Entities<'_> {
+    fn serialize<Encoder: serde::Serializer>(
+        &self,
+        encoder: Encoder,
+    ) -> Result<Encoder::Ok, Encoder::Error> {
+        use serde::ser::{Error, SerializeSeq};
+        let mut list = encoder.serialize_seq(Some(self.stubs.len()))?;
+        let mut reader = self.reader.borrow_mut();
+        for stub in self.stubs {
+            let entity = reader.restore(stub).map_err(Encoder::Error::custom)?;
+            list.serialize_element(&entity)?;
+        }
+        list.end()
+    }
+}
+fn write_target(
+    path: &Path,
+    target: &Value,
+    reader: Option<journal::Reader>,
+) -> Result<(f64, f64, usize), Box<dyn Error>> {
+    let start = Instant::now();
+    let file = File::create(path)?;
+    let mut output = BufWriter::with_capacity(
+        65536,
+        TimedFile {
+            file,
+            elapsed: start.elapsed(),
+            bytes: 0,
+        },
+    );
+    if let Some(reader) = reader {
+        let entities = Entities {
+            stubs: target["entities"].as_array().ok_or("missing entities")?,
+            reader: std::cell::RefCell::new(reader),
+        };
+        let mut encoder = serde_json::Serializer::pretty(&mut output);
+        let mut map = (&mut encoder).serialize_map(None)?;
+        for (key, value) in target.as_object().ok_or("invalid target")? {
+            if key == "entities" {
+                map.serialize_entry(key, &entities)?;
+            } else {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()?;
+    } else {
+        serde_json::to_writer_pretty(&mut output, target)?;
+    }
+    output.flush()?;
+    let stats = output.get_ref();
+    Ok((
+        start.elapsed().saturating_sub(stats.elapsed).as_secs_f64(),
+        stats.elapsed.as_secs_f64(),
+        stats.bytes,
+    ))
 }
 
 #[cfg(test)]

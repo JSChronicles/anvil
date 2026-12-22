@@ -1888,11 +1888,11 @@ def test_standalone_account_failure_commands_and_report_order(
     records = [
         json.loads(line) for line in (first / "results.jsonl").read_bytes().splitlines()
     ]
-    assert [row["entity_id"] for row in records if row["record_type"] == "entity"] == [
-        EXTRA,
-        ACCOUNT,
-        MEMBER,
-    ]
+    # JSONL follows completion order, while the target above stays sorted.
+    assert sorted(
+        row["entity_id"] for row in records if row["record_type"] == "entity"
+    ) == sorted([EXTRA, ACCOUNT, MEMBER])
+    assert not (first / "execution.jsonl").exists()
     path = f"./results/{config.stem}/{first.name}/results.jsonl"
     assert (
         f"anvil results --status failed --results-file '{path}' --rerun"

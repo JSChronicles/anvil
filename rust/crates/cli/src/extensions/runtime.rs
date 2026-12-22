@@ -1,5 +1,6 @@
+use crate::artifacts::journal::Journal;
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -17,6 +18,35 @@ pub(super) fn exchange(
     offset: usize,
     engine: bool,
 ) -> Result<(bool, Value)> {
+    exchange_with_results(command, request, live, offset, engine, None)
+}
+
+fn read_frames(output: impl Read, journal: &Journal<'_>, offset: usize) -> io::Result<Vec<u8>> {
+    let mut reader = BufReader::with_capacity(65536, output);
+    let mut bytes = Vec::new();
+    // A record separator cannot start an ordinary JSON response.
+    while reader.fill_buf()?.first() == Some(&0x1e) {
+        reader.consume(1);
+        reader.read_until(b'\n', &mut bytes)?;
+        let event = serde_json::from_slice(&bytes)?;
+        journal.receive(offset, event)?;
+        bytes.clear();
+    }
+    reader.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn exchange_with_results(
+    command: &mut Command,
+    request: &Value,
+    live: Option<&Live>,
+    offset: usize,
+    engine: bool,
+    journal: Option<&Journal<'_>>,
+) -> Result<(bool, Value)> {
+    if journal.is_some() {
+        command.env("ANVIL_RESULT_EVENTS", "1");
+    }
     let input = serde_json::to_vec(request)?;
     command.env("ANVIL_LOG_EVENTS", "1").stderr(Stdio::piped());
     let mut child = command
@@ -45,7 +75,22 @@ pub(super) fn exchange(
         }
         let mut stdin = child.stdin.take().expect("piped stdin");
         let writer = scope.spawn(move || stdin.write_all(&input));
-        let output = child.wait_with_output()?;
+        let response = if let Some(journal) = journal {
+            match read_frames(child.stdout.take().expect("piped stdout"), journal, offset) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let mut output = child.wait_with_output()?;
+        if let Some(bytes) = response {
+            output.stdout = bytes;
+        }
         let written = writer.join().expect("input writer");
         if output.status.success() {
             written?;
@@ -186,6 +231,7 @@ fn adapter(
 }
 
 fn run_config(
+    journal: &Journal<'_>,
     engine: &Path,
     config: &Value,
     programs: &Programs,
@@ -228,7 +274,7 @@ fn run_config(
         if live.is_some() {
             command.arg("--progress");
         }
-        exchange(&mut command, config, live, offset, true)
+        exchange_with_results(&mut command, config, live, offset, true, Some(journal))
     };
     if programs.tasks.keys().all(|provider| provider == "aws") {
         return run_aws(config, 0);
@@ -280,7 +326,14 @@ fn run_config(
                 "max_workers":target["max_workers"].as_u64().unwrap_or(10),
                 "max_parallel_regions":target["max_parallel_regions"].as_u64().unwrap_or(1)
             });
-            let result = exchange(command.arg("run-extensions"), &plan, live, index, true)?;
+            let result = exchange_with_results(
+                command.arg("run-extensions"),
+                &plan,
+                live,
+                index,
+                true,
+                Some(journal),
+            )?;
             if let Some(live) = live {
                 live.phase(
                     index,
@@ -563,9 +616,11 @@ pub fn run_all(
             }
             continue;
         }
+        let journal = Journal::create(&path, &programs)?;
         let mut live = Live::start(&config, args);
         let started = Instant::now();
-        let (success, payload) = run_config(&engine, &config, &programs, args, live.as_ref())?;
+        let (success, payload) =
+            run_config(&journal, &engine, &config, &programs, args, live.as_ref())?;
         let elapsed = (args["benchmark"] == true).then(|| {
             (
                 started.elapsed().as_secs_f64(),
@@ -579,7 +634,7 @@ pub fn run_all(
                 Phase::Failed
             });
         }
-        let (directory, mut summary) = write_run(&path, payload, &programs, success, elapsed)?;
+        let (directory, mut summary) = write_run(journal, payload, &programs, success, elapsed)?;
         ok &= success;
         if args["rerun"] != true
             && config["targets"]

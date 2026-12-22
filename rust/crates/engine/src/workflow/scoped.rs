@@ -227,6 +227,7 @@ impl Execution<'_> {
         &self,
         plan: &AwsPlan,
         progress: &Progress,
+        events: Option<&super::events::Events>,
     ) -> ProtocolResult<(bool, Vec<Value>, Vec<TimedTask>)> {
         let coordinate = |account: &Account, kind: &str| ScopedTarget {
             id: account.id.clone(),
@@ -278,6 +279,7 @@ impl Execution<'_> {
             .run(
                 &targets,
                 configured.as_ref(),
+                events,
                 |_| progress.complete_account(),
                 |target, region, target_finished| {
                     if target_finished {
@@ -327,6 +329,7 @@ impl ScopedExecution<'_> {
         &self,
         ordinary: &[ScopedTarget],
         configured: Option<&ScopedTarget>,
+        events: Option<&super::events::Events>,
         mut on_target_complete: impl FnMut(usize),
         mut on_coordinate_complete: impl FnMut(usize, usize, bool),
         dispatch: impl AsyncFn(
@@ -399,6 +402,7 @@ impl ScopedExecution<'_> {
         };
         let worker_limit = self.max_workers.saturating_mul(self.max_parallel_regions);
 
+        let mut started = HashSet::new();
         let mut settled = 0;
         while settled < results.len() {
             let mut deferred = Vec::new();
@@ -425,6 +429,12 @@ impl ScopedExecution<'_> {
                 if needs_admission {
                     admitted[instance.account].set(true);
                     active_entities.set(active_entities.get() + 1);
+                }
+                if let Some(events) = events
+                    && instance.account < ordinary.len()
+                    && started.insert(instance.account)
+                {
+                    events.start(&account.id)?;
                 }
                 let task = &self.tasks[instance.task];
                 let mut invocation = Invocation {
@@ -566,7 +576,7 @@ impl ScopedExecution<'_> {
                 entities[instance.account].push((order, task));
             }
         }
-        let entities = ordinary
+        let mut entities:Vec<Value> = ordinary
             .iter()
             .zip(entities)
             .filter_map(|(account, mut rows)| {
@@ -601,6 +611,23 @@ impl ScopedExecution<'_> {
                 }))
             })
             .collect();
+        if let Some(events) = events {
+            entities
+                .sort_by(|left, right| left["ended_at"].as_str().cmp(&right["ended_at"].as_str()));
+            for entity in &mut entities {
+                events.complete(entity)?;
+            }
+            let positions: HashMap<_, _> = ordinary
+                .iter()
+                .enumerate()
+                .map(|(index, account)| (account.id.as_str(), index))
+                .collect();
+            entities.sort_by_key(|entity| {
+                positions
+                    .get(entity["id"].as_str().unwrap_or_default())
+                    .copied()
+            });
+        }
         Ok((succeeded, entities, configured))
     }
 

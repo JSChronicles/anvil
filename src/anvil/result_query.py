@@ -77,7 +77,13 @@ def build_jsonl_records_for_target(
     target_result: TargetResult, *, config_file: Path | None = None
 ) -> list[dict[str, object]]:
     """Build flattened entity and task records for a target result."""
-    records: list[dict[str, object]] = []
+    return list(iter_target_records(target_result, config_file=config_file))
+
+
+def iter_target_records(
+    target_result: TargetResult, *, config_file: Path | None = None
+) -> Iterator[dict[str, object]]:
+    """Yield one JSONL row at a time without duplicating the target collection."""
 
     for entity_result in target_result.entities:
         entity_record = _base_entity_record(
@@ -85,7 +91,7 @@ def build_jsonl_records_for_target(
             entity_result=entity_result,
             config_file=config_file,
         )
-        records.append(
+        yield (
             {
                 **entity_record,
                 "record_type": "entity",
@@ -95,7 +101,7 @@ def build_jsonl_records_for_target(
         )
 
         for task_result in entity_result.tasks:
-            records.append(
+            yield (
                 {
                     **entity_record,
                     "record_type": "task",
@@ -115,7 +121,7 @@ def build_jsonl_records_for_target(
         target_result=target_result, config_file=config_file
     )
     for task_result in target_result.tasks:
-        records.append(
+        yield (
             {
                 **configured_record,
                 "record_type": "task",
@@ -130,8 +136,6 @@ def build_jsonl_records_for_target(
                 "actions": list(task_result.actions),
             }
         )
-
-    return records
 
 
 def write_jsonl_records(
@@ -151,9 +155,7 @@ def write_jsonl_records(
                 if target_engines is not None
                 else engine
             )
-            for record in build_jsonl_records_for_target(
-                target_result, config_file=config_file
-            ):
+            for record in iter_target_records(target_result, config_file=config_file):
                 if target_engine is not None:
                     record["engine"] = target_engine
                 handle.write(json.dumps(record, separators=(",", ":")))
