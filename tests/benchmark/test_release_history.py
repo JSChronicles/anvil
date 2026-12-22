@@ -56,7 +56,10 @@ def test_release_files_are_append_only_and_sorted(tmp_path, monkeypatch):
         ["history", "--record", str(source), "--tag", "v0.10.0", "--sha", "a" * 40],
     )
     history.main()
-    assert [r["version"] for r in history.releases(data)] == ["v0.9.0", "v0.10.0"]
+    assert [release["version"] for release in history.releases(data)] == [
+        "v0.9.0",
+        "v0.10.0",
+    ]
     with pytest.raises(FileExistsError):
         history.main()
 
@@ -104,7 +107,8 @@ def test_mixed_requires_python_tasks_in_every_region():
 def test_medians_exclude_warmup_and_rotate_modes(monkeypatch):
     calls = []
 
-    def measure(account, task, mode):
+    def measure(account, task, mode, *, workstation):
+        assert not workstation
         calls.append(mode)
         return {"result": "private"}, dict.fromkeys(
             METRICS, (100, 1, 2, 3, 4, 5)[(len(calls) - 1) // 3]
@@ -119,7 +123,9 @@ def test_medians_exclude_warmup_and_rotate_modes(monkeypatch):
 
 
 def test_inconsistent_results_abort_measurement(monkeypatch):
-    monkeypatch.setattr(run, "measure", lambda account, task, mode: ({"mode": mode}, 1))
+    monkeypatch.setattr(
+        run, "measure", lambda account, task, mode, *, workstation: ({"mode": mode}, 1)
+    )
     with pytest.raises(ValueError, match="Results changed"):
         run.benchmark("account")
 
@@ -162,3 +168,22 @@ def test_compare_resource_regressions(tmp_path, monkeypatch, capsys):
     assert all(
         "cpu_percent" not in line for line in lines if line.startswith("::warning::")
     )
+
+
+def test_workstation_snapshot_is_separate_from_release_history(tmp_path, monkeypatch):
+    output = tmp_path / "workstation.json"
+    monkeypatch.setenv("BENCHMARK_ACCOUNT_ID", "123456789012")
+    monkeypatch.setattr(sys, "argv", ["run", "--workstation", "--output", str(output)])
+
+    def measure_snapshot(account, *, workstation):
+        assert workstation
+        return {metric: report()["seconds"] for metric in METRICS}
+
+    monkeypatch.setattr(run, "benchmark", measure_snapshot)
+    run.main()
+    snapshot = json.loads(output.read_bytes())
+    assert snapshot["version"] == "Development"
+    assert snapshot["source"] == "local-aws"
+    assert "123456789012" not in output.read_text()
+    with pytest.raises(ValueError):
+        history.read_report(output)

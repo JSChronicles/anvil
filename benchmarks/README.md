@@ -105,3 +105,36 @@ Run `uv run pytest -o addopts= tests/benchmark/test_release_history.py` for
 offline checks. The older Windows and scheduler experiments in
 [`rust/benchmarks`](../rust/benchmarks/) measure different workloads and
 are excluded from release history.
+
+## Local diagnostics
+
+Use `--benchmark` with the native AWS runner to record target preparation,
+task resolution, authentication, discovery and entity execution times.
+Preparation includes authentication and resolution. Do not add these
+overlapping phase durations. Worker utilization divides total entity seconds
+by the elapsed entity window and the worker limit. Peak active coordinates
+counts concurrent account and region operations. The role refresh counter
+excludes initial credential loads and failed requests. See [the parity audit](parity.md).
+
+For the local three-mode AWS comparison, set the account and role variables
+as described above and select a suitable AWS profile. Run the following from
+the repository root after building the release binaries. These local commands
+leave the GitHub release workflow and the public history unchanged.
+
+```sh
+uv run --locked --extra aws --with ./benchmarks/plugin --with psutil==7.2.2 python -m benchmarks.run --workstation --output workstation.json
+```
+
+This uses a progress bar and diagnostics for all modes. The workstation
+record is deliberately rejected by the release history validator.
+
+To measure process-tree memory without AWS access, set `ANVIL_SCALE_OUTPUT`
+to a new JSON file and run the opt-in fixture below. It uses local STS
+responses, explicit accounts, 17 regions, 10 account workers and one or
+four concurrent regions per account. It checks each task and engine before
+reporting five samples and their median. One warm-up per mode is discarded.
+It does not measure organization discovery or real AWS latency.
+
+```sh
+uv run --locked --extra aws --with ./benchmarks/plugin --with psutil==7.2.2 python -m pytest -o addopts= rust/tests/test_memory_scaling.py
+```

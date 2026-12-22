@@ -85,15 +85,25 @@ def checked_results(target: dict, account: str, task: str, mode: str) -> dict:
     return results
 
 
-def measure(account: str, task: str, mode: str) -> tuple[dict, dict]:
+def measure(
+    account: str, task: str, mode: str, *, workstation: bool = False
+) -> tuple[dict, dict]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "bench.yaml").write_text(
             json.dumps(config(account, task, mode)), encoding="utf-8"
         )
-        common = ["run", "--config-file", "bench.yaml", "--progress", "off"]
+        common = [
+            "run",
+            "--config-file",
+            "bench.yaml",
+            "--progress",
+            "bar" if workstation else "off",
+        ]
         env = os.environ.copy()
         args = [str(CLI), *common, "--engine", "python" if mode == "python" else "rust"]
+        if workstation:
+            args.append("--benchmark")
         env["ANVIL_PYTHON"] = sys.executable
         metrics = profile(args, root, env)
         (path,) = (root / "results/bench").glob("*/targets/benchmark.json")
@@ -102,7 +112,7 @@ def measure(account: str, task: str, mode: str) -> tuple[dict, dict]:
         ), metrics
 
 
-def benchmark(account: str, repeats: int = 5) -> dict:
+def benchmark(account: str, repeats: int = 5, *, workstation: bool = False) -> dict:
     timings = {}
     for task in TASKS:
         samples: dict[str, list[dict]] = {mode: [] for mode in MODES}
@@ -110,7 +120,7 @@ def benchmark(account: str, repeats: int = 5) -> dict:
         for iteration in range(repeats + 1):
             offset = iteration % len(MODES)
             for mode in MODES[offset:] + MODES[:offset]:
-                results, metrics = measure(account, task, mode)
+                results, metrics = measure(account, task, mode, workstation=workstation)
                 if baseline is None:
                     baseline = results
                 elif results != baseline:
@@ -126,23 +136,31 @@ def benchmark(account: str, repeats: int = 5) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--version")
+    source.add_argument(
+        "--workstation",
+        action="store_true",
+        help="Measure an unreleased local build with progress and diagnostic timings enabled",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     account = os.environ.get("BENCHMARK_ACCOUNT_ID", "")
-    if not re.fullmatch("[0-9]{12}", account) or not re.fullmatch(
-        VERSION, args.version
+    if not re.fullmatch("[0-9]{12}", account) or (
+        not args.workstation and not re.fullmatch(VERSION, args.version)
     ):
         parser.error("Expected BENCHMARK_ACCOUNT_ID and vMAJOR.MINOR.PATCH")
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     report = {
-        "version": args.version,
+        "version": args.version or "Development",
         "sha": sha,
         "date": datetime.now(UTC).date().isoformat(),
         "repeats": 5,
         "regions": len(REGIONS),
-        **benchmark(account),
+        **benchmark(account, workstation=args.workstation),
     }
+    if args.workstation:
+        report["source"] = "local-aws"
     with args.output.open("x", encoding="utf-8") as out:
         json.dump(report, out, indent=2)
         out.write("\n")
