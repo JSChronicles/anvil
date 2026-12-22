@@ -1,8 +1,6 @@
 //! Public-resource inventories and direct WAFv2 associations.
-use super::{
-    Invocation, Region, RegionalSession, RunResult, TaskResult, cleanup::finish, service_error,
-};
-use aws_sdk_sts::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
+use super::{Invocation, RegionalSession, RunResult, TaskResult, cleanup::finish, service_error};
+use aws_sdk_sts::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_wafv2::{
     Client as Waf,
     types::{ResourceType, Scope},
@@ -16,7 +14,7 @@ macro_rules! collect {
         let mut pages = $request.into_paginator().send();
         while let Some(page) = pages.next().await {
             rows.extend(
-                page.map_err(|e| inventory_error($operation, e))?
+                page.map_err(|error| inventory_error($operation, error))?
                     .$field()
                     .iter()
                     .cloned(),
@@ -66,15 +64,15 @@ fn inventory_error<E: ProvideErrorMetadata + std::error::Error + 'static>(
     if error.as_service_error().is_some() {
         return format!("ClientError: {}", service_error(operation, error));
     }
-    let context = format!("{}", DisplayErrorContext(&error));
+    let context = service_error(operation, error);
     let reason = context.to_ascii_lowercase();
     if reason.contains("dns error")
         || reason.contains("failed to lookup address")
         || reason.contains("no such host is known")
     {
-        return format!("EndpointConnectionError: {operation}: {context}");
+        return format!("EndpointConnectionError: {context}");
     }
-    format!("{operation}: {context}")
+    context
 }
 fn issue(service: &str, error: &str, errors: &mut Vec<Value>, skipped: Option<&mut Vec<Value>>) {
     if unavailable(error)
@@ -110,13 +108,13 @@ async fn acl_list(client: &Waf, scope: Scope) -> RunResult<Vec<Value>> {
             .set_next_marker(marker)
             .send()
             .await
-            .map_err(|e| inventory_error("ListWebACLs", e))?;
+            .map_err(|error| inventory_error("ListWebACLs", error))?;
         for acl in response.web_acls() {
             rows.push(json!({"name":required(acl.name())?,"id":required(acl.id())?,"arn":required(acl.arn())?}));
         }
         marker = response
             .next_marker()
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .map(str::to_owned);
         let Some(next) = &marker else { break };
         if !seen.insert(next.clone()) {
@@ -127,14 +125,8 @@ async fn acl_list(client: &Waf, scope: Scope) -> RunResult<Vec<Value>> {
 }
 
 async fn cloudfront(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let config = session
-        .config
-        .clone()
-        .into_builder()
-        .region(Region::new("us-east-1"))
-        .build();
-    let client = aws_sdk_cloudfront::Client::new(&config);
-    let waf = Waf::new(&config);
+    let client = session.client_in("us-east-1", aws_sdk_cloudfront::Client::new);
+    let waf = session.client_in("us-east-1", Waf::new);
     let mut errors = Vec::new();
     let collect: RunResult<Vec<Value>> = async {
         let mut rows = Vec::new();
@@ -191,7 +183,7 @@ async fn cloudfront(call: &Invocation, session: &RegionalSession) -> RunResult<T
                     .set_marker(marker)
                     .send()
                     .await
-                    .map_err(|e| inventory_error("ListDistributionsByWebACLId", e))?;
+                    .map_err(|error| inventory_error("ListDistributionsByWebACLId", error))?;
                 let Some(list) = response.distribution_list() else {
                     break;
                 };
@@ -243,15 +235,19 @@ async fn cloudfront(call: &Invocation, session: &RegionalSession) -> RunResult<T
 }
 
 async fn alb(session: &RegionalSession) -> RunResult<Vec<Value>> {
-    let client = aws_sdk_elasticloadbalancingv2::Client::new(&session.config);
+    let client = session.client(aws_sdk_elasticloadbalancingv2::Client::new);
     let mut rows = Vec::new();
     for lb in collect!(
         client.describe_load_balancers(),
         "DescribeLoadBalancers",
         load_balancers
     ) {
-        if lb.r#type().is_some_and(|v| v.as_str() == "application")
-            && lb.scheme().is_some_and(|v| v.as_str() == "internet-facing")
+        if lb
+            .r#type()
+            .is_some_and(|kind| kind.as_str() == "application")
+            && lb
+                .scheme()
+                .is_some_and(|scheme| scheme.as_str() == "internet-facing")
         {
             rows.push(resource(
                 "ALB",
@@ -265,7 +261,7 @@ async fn alb(session: &RegionalSession) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 async fn gateway(call: &Invocation, session: &RegionalSession) -> RunResult<Vec<Value>> {
-    let client = aws_sdk_apigateway::Client::new(&session.config);
+    let client = session.client(aws_sdk_apigateway::Client::new);
     let mut mappings: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for domain in collect!(client.get_domain_names(), "GetDomainNames", items) {
         let name = required(domain.domain_name())?;
@@ -287,9 +283,13 @@ async fn gateway(call: &Invocation, session: &RegionalSession) -> RunResult<Vec<
     for api in collect!(client.get_rest_apis(), "GetRestApis", items) {
         let types = api
             .endpoint_configuration()
-            .map(|e| e.types())
+            .map(|endpoint| endpoint.types())
             .unwrap_or_default();
-        if !types.is_empty() && types.iter().all(|t| t.as_str() == "PRIVATE") {
+        if !types.is_empty()
+            && types
+                .iter()
+                .all(|endpoint_type| endpoint_type.as_str() == "PRIVATE")
+        {
             continue;
         }
         let id = required(api.id())?;
@@ -298,7 +298,7 @@ async fn gateway(call: &Invocation, session: &RegionalSession) -> RunResult<Vec<
             .rest_api_id(id)
             .send()
             .await
-            .map_err(|e| inventory_error("GetStages", e))?;
+            .map_err(|error| inventory_error("GetStages", error))?;
         for stage in reply.item() {
             let name = required(stage.stage_name())?;
             let mut hosts = vec![format!("{id}.execute-api.{}.amazonaws.com", call.region)];
@@ -326,7 +326,7 @@ async fn gateway(call: &Invocation, session: &RegionalSession) -> RunResult<Vec<
     Ok(rows)
 }
 async fn appsync(session: &RegionalSession) -> RunResult<Vec<Value>> {
-    let client = aws_sdk_appsync::Client::new(&session.config);
+    let client = session.client(aws_sdk_appsync::Client::new);
     let mut domains: HashMap<String, Vec<String>> = HashMap::new();
     for item in collect!(
         client.list_domain_names(),
@@ -336,7 +336,7 @@ async fn appsync(session: &RegionalSession) -> RunResult<Vec<Value>> {
         let name = required(item.domain_name())?;
         match client.get_api_association().domain_name(name).send().await {
             Ok(reply) => {
-                if let Some(id) = reply.api_association().and_then(|a| a.api_id()) {
+                if let Some(id) = reply.api_association().and_then(|api| api.api_id()) {
                     domains
                         .entry(id.to_owned())
                         .or_default()
@@ -344,14 +344,19 @@ async fn appsync(session: &RegionalSession) -> RunResult<Vec<Value>> {
                 }
             }
             Err(error)
-                if error.as_service_error().and_then(|e| e.code()) == Some("NotFoundException") => {
-            }
+                if error
+                    .as_service_error()
+                    .and_then(|service_error| service_error.code())
+                    == Some("NotFoundException") => {}
             Err(error) => return Err(inventory_error("GetApiAssociation", error).into()),
         }
     }
     let mut rows = Vec::new();
     for api in collect!(client.list_graphql_apis(), "ListGraphqlApis", graphql_apis) {
-        if api.visibility().is_some_and(|v| v.as_str() != "GLOBAL") {
+        if api
+            .visibility()
+            .is_some_and(|scope| scope.as_str() != "GLOBAL")
+        {
             continue;
         }
         let id = required(api.api_id())?;
@@ -373,7 +378,7 @@ async fn appsync(session: &RegionalSession) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 async fn cognito(call: &Invocation, session: &RegionalSession) -> RunResult<Vec<Value>> {
-    let client = aws_sdk_cognitoidentityprovider::Client::new(&session.config);
+    let client = session.client(aws_sdk_cognitoidentityprovider::Client::new);
     let mut rows = Vec::new();
     for summary in collect!(
         client.list_user_pools().max_results(60),
@@ -386,7 +391,7 @@ async fn cognito(call: &Invocation, session: &RegionalSession) -> RunResult<Vec<
             .user_pool_id(id)
             .send()
             .await
-            .map_err(|e| inventory_error("DescribeUserPool", e))?;
+            .map_err(|error| inventory_error("DescribeUserPool", error))?;
         let pool = reply.user_pool().ok_or("missing Cognito pool")?;
         let mut hosts = vec![pool.custom_domain().unwrap_or_default().to_owned()];
         if let Some(domain) = pool.domain() {
@@ -403,7 +408,7 @@ async fn cognito(call: &Invocation, session: &RegionalSession) -> RunResult<Vec<
     Ok(rows)
 }
 async fn runner(session: &RegionalSession) -> RunResult<Vec<Value>> {
-    let client = aws_sdk_apprunner::Client::new(&session.config);
+    let client = session.client(aws_sdk_apprunner::Client::new);
     let mut rows = Vec::new();
     for summary in collect!(client.list_services(), "ListServices", service_summary_list) {
         let reply = client
@@ -411,7 +416,7 @@ async fn runner(session: &RegionalSession) -> RunResult<Vec<Value>> {
             .service_arn(required(summary.service_arn())?)
             .send()
             .await
-            .map_err(|e| inventory_error("DescribeService", e))?;
+            .map_err(|error| inventory_error("DescribeService", error))?;
         let service = reply.service().ok_or("missing App Runner service")?;
         if service
             .network_configuration()
@@ -443,7 +448,7 @@ async fn runner(session: &RegionalSession) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 async fn agentcore(session: &RegionalSession) -> RunResult<Vec<Value>> {
-    let client = aws_sdk_bedrockagentcorecontrol::Client::new(&session.config);
+    let client = session.client(aws_sdk_bedrockagentcorecontrol::Client::new);
     let mut rows = Vec::new();
     for summary in collect!(client.list_gateways(), "ListGateways", items) {
         let gateway = client
@@ -451,7 +456,7 @@ async fn agentcore(session: &RegionalSession) -> RunResult<Vec<Value>> {
             .gateway_identifier(summary.gateway_id())
             .send()
             .await
-            .map_err(|e| inventory_error("GetGateway", e))?;
+            .map_err(|error| inventory_error("GetGateway", error))?;
         let mut hosts = vec![host(gateway.gateway_url().unwrap_or_default())];
         if let Some(domain) = gateway.domain_override() {
             hosts.push(domain.default_domain().to_owned());
@@ -468,7 +473,7 @@ async fn agentcore(session: &RegionalSession) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 async fn verified(call: &Invocation, session: &RegionalSession) -> RunResult<Vec<Value>> {
-    let client = aws_sdk_ec2::Client::new(&session.config);
+    let client = session.client(aws_sdk_ec2::Client::new);
     let mut hosts: HashMap<String, Vec<String>> = HashMap::new();
     for endpoint in collect!(
         client.describe_verified_access_endpoints(),
@@ -506,7 +511,7 @@ async fn verified(call: &Invocation, session: &RegionalSession) -> RunResult<Vec
     Ok(rows)
 }
 async fn amplify(session: &RegionalSession) -> RunResult<Vec<Value>> {
-    let client = aws_sdk_amplify::Client::new(&session.config);
+    let client = session.client(aws_sdk_amplify::Client::new);
     let mut rows = Vec::new();
     for app in collect!(client.list_apps(), "ListApps", apps) {
         let mut hosts = vec![app.default_domain().to_owned()];
@@ -525,7 +530,7 @@ async fn amplify(session: &RegionalSession) -> RunResult<Vec<Value>> {
             for subdomain in association.sub_domains() {
                 let prefix = subdomain
                     .sub_domain_setting()
-                    .map(|s| s.prefix())
+                    .map(|subnet| subnet.prefix())
                     .unwrap_or_default();
                 hosts.push(if prefix.is_empty() {
                     association.domain_name().to_owned()
@@ -607,7 +612,7 @@ async fn regional(call: &Invocation, session: &RegionalSession) -> RunResult<Tas
         &mut errors,
         &mut skipped,
     );
-    let waf = Waf::new(&session.config);
+    let waf = session.client(Waf::new);
     let acls = match acl_list(&waf, Scope::Regional).await {
         Ok(rows) => rows,
         Err(error) => {
@@ -668,7 +673,9 @@ async fn regional(call: &Invocation, session: &RegionalSession) -> RunResult<Tas
                         json!(response.web_acl().map(|acl| acl.arn()).unwrap_or_default())
                 }
                 Err(error)
-                    if error.as_service_error().and_then(|e| e.code())
+                    if error
+                        .as_service_error()
+                        .and_then(|service_error| service_error.code())
                         == Some("WAFNonexistentItemException") => {}
                 Err(error) => {
                     row["errors"] = json!([format!(

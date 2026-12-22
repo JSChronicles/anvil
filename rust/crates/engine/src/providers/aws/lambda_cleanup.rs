@@ -9,11 +9,11 @@ use serde_json::json;
 
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let prefixes = selectors(call, "function_name_prefixes")?;
-    let client = Client::new(&session.config);
+    let client = session.client(Client::new);
     let mut names = Vec::new();
     let mut pages = client.list_functions().into_paginator().send();
     while let Some(page) = pages.next().await {
-        let page = page.map_err(|e| service_error("ListFunctions", e))?;
+        let page = page.map_err(|error| service_error("ListFunctions", error))?;
         names.extend(
             page.functions()
                 .iter()
@@ -35,7 +35,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
             .send();
         while let Some(page) = pages.next().await {
             aliases.extend(
-                page.map_err(|e| service_error("ListAliases", e))?
+                page.map_err(|error| service_error("ListAliases", error))?
                     .aliases()
                     .iter()
                     .cloned(),
@@ -70,7 +70,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
                         "update_alias {name}:{alias_name}: {}",
                         error
                             .as_service_error()
-                            .and_then(|e| e.code())
+                            .and_then(|service_error| service_error.code())
                             .unwrap_or("Unknown")
                     ));
                     continue;
@@ -87,7 +87,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
                 .into_paginator()
                 .send();
             while let Some(page) = pages.next().await {
-                let page = page.map_err(|e| service_error("ListVersionsByFunction", e))?;
+                let page = page.map_err(|error| service_error("ListVersionsByFunction", error))?;
                 versions.extend(
                     page.versions()
                         .iter()
@@ -98,7 +98,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
             }
             for version in versions {
                 // Only published numeric versions may be removed.
-                if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) {
+                if version.is_empty() || !version.bytes().all(|byte| byte.is_ascii_digit()) {
                     errors.push(format!("invalid published version {name}:{version}"));
                     continue;
                 }
@@ -114,7 +114,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
                         "delete_function {name}:{version}: {}",
                         error
                             .as_service_error()
-                            .and_then(|e| e.code())
+                            .and_then(|service_error| service_error.code())
                             .unwrap_or("Unknown")
                     ));
                     continue;

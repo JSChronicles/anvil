@@ -1,4 +1,4 @@
-use super::{Invocation, Region, RegionalSession, RunResult, TaskResult};
+use super::{Invocation, RegionalSession, RunResult, TaskResult};
 use aws_smithy_runtime_api::client::{
     interceptors::{Intercept, context::BeforeTransmitInterceptorContextRef},
     runtime_components::RuntimeComponents,
@@ -35,11 +35,11 @@ fn seconds(start: Instant) -> f64 {
     (start.elapsed().as_secs_f64() * 1000.).round() / 1000.
 }
 
-pub(super) async fn subnets(call: &Invocation, s: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn subnets(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let start = Instant::now();
     let attempts = Attempts::default();
     let client = aws_sdk_ec2::Client::from_conf(
-        aws_sdk_ec2::config::Builder::from(&s.config)
+        aws_sdk_ec2::config::Builder::from(&session.config)
             .interceptor(attempts.clone())
             .build(),
     );
@@ -88,35 +88,35 @@ pub(super) async fn subnets(call: &Invocation, s: &RegionalSession) -> RunResult
     Ok(result)
 }
 
-pub(super) async fn compare(call: &Invocation, s: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn compare(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let clusters = call
         .metadata
         .get("clusters")
-        .filter(|v| !v.is_null())
+        .filter(|value| !value.is_null())
         .ok_or("metadata.clusters is required")?
         .as_array()
         .ok_or("metadata.clusters must be a list[str]")?;
     if clusters.is_empty() {
         return Err("metadata.clusters must not be empty".into());
     }
-    if clusters.iter().any(|x| !x.is_string()) {
+    if clusters.iter().any(|cluster| !cluster.is_string()) {
         return Err("metadata.clusters must contain only strings".into());
     }
-    let region = match call.metadata.get("ecs_region").filter(|v| !v.is_null()) {
-        Some(v) => v.as_str().ok_or("metadata.ecs_region must be a string")?,
+    let region = match call
+        .metadata
+        .get("ecs_region")
+        .filter(|value| !value.is_null())
+    {
+        Some(region_value) => region_value
+            .as_str()
+            .ok_or("metadata.ecs_region must be a string")?,
         None => &call.region,
     };
-    let config = s
-        .config
-        .clone()
-        .into_builder()
-        .region(Region::new(region.to_owned()))
-        .build();
-    let scaling = aws_sdk_autoscaling::Client::new(&config);
-    let ecs = aws_sdk_ecs::Client::new(&config);
+    let scaling = session.client_in(region, aws_sdk_autoscaling::Client::new);
+    let ecs = session.client_in(region, aws_sdk_ecs::Client::new);
     let mut rows = Vec::new();
     let (mut missing, mut idle) = (0, 0);
-    for cluster in clusters.iter().filter_map(|v| v.as_str()) {
+    for cluster in clusters.iter().filter_map(|cluster| cluster.as_str()) {
         let group = format!("{cluster}-asg");
         let reply = scaling
             .describe_auto_scaling_groups()
@@ -127,7 +127,7 @@ pub(super) async fn compare(call: &Invocation, s: &RegionalSession) -> RunResult
         for instance in reply
             .auto_scaling_groups()
             .iter()
-            .flat_map(|g| g.instances())
+            .flat_map(|group| group.instances())
         {
             asg.insert(
                 instance

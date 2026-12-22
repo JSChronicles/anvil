@@ -50,6 +50,7 @@ class AwsResponses(BaseHTTPRequestHandler):
     calls: ClassVar[list[tuple[str, str]]] = []
     fail_region: ClassVar[str | None] = None
     member_accounts: ClassVar[bool] = False
+    organization_ids: ClassVar[list[str]] = []
     extra_account: ClassVar[bool] = False
     denied_account: ClassVar[str | None] = None
     deny_base_identity: ClassVar[bool] = False
@@ -71,8 +72,11 @@ class AwsResponses(BaseHTTPRequestHandler):
         target = self.headers.get("X-Amz-Target", "").split(".")[-1]
         if target == "DescribeOrganization":
             self.calls.append((target, ""))
+            organization_id = (
+                self.organization_ids.pop() if self.organization_ids else "o-fixture"
+            )
             self.respond_json(
-                {"Organization": {"Id": "o-fixture", "MasterAccountId": ACCOUNT}}
+                {"Organization": {"Id": organization_id, "MasterAccountId": ACCOUNT}}
             )
             return
         if target == "ListRoots":
@@ -175,7 +179,14 @@ class AwsResponses(BaseHTTPRequestHandler):
             role = query["RoleArn"][0]
             account = role.split(":")[4]
             if account == self.denied_account:
-                self.send_error(403, "Fixture role denial")
+                self.respond(
+                    '<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+                    "<Error><Type>Sender</Type><Code>RegionDisabledException</Code>"
+                    "<Message>STS is not activated in this region.</Message></Error>"
+                    "<RequestId>fixture-private-request-id</RequestId></ErrorResponse>",
+                    "text/xml",
+                    status=403,
+                )
                 return
             expiration = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
             self.respond(
@@ -301,6 +312,7 @@ class AwsResponses(BaseHTTPRequestHandler):
 def aws_environment(tmp_path: Path) -> Iterator[dict[str, str]]:
     """Isolate the SDK from the real AWS profile and use a loopback endpoint."""
     AwsResponses.calls.clear()
+    AwsResponses.organization_ids.clear()
     AwsResponses.fail_region = None
     AwsResponses.member_accounts = False
     AwsResponses.extra_account = False
@@ -1296,6 +1308,70 @@ def run_anvil_cli(
         encoding="utf-8",
         timeout=30,
         check=False,
+    )
+
+
+@pytest.mark.parametrize("engine", ["python", "rust"])
+@pytest.mark.parametrize("organizations", [1, 2])
+def test_organization_cache_shares_discovery_but_not_filters(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    engine: str,
+    organizations: int,
+) -> None:
+    """Discover once per organization and apply account and region filters per target."""
+    AwsResponses.member_accounts = True
+    if organizations == 2:
+        AwsResponses.organization_ids.extend(["o-first", "o-second"])
+    configure_aws(workflow_config, tasks=[{"name": "noop"}])
+    payload = yaml.safe_load(workflow_config.read_text(encoding="utf-8"))
+    (base,) = payload["targets"]
+    selections = [("payer", ACCOUNT, "us-east-2"), ("member", MEMBER, "us-west-2")]
+    payload["max_parallel_targets"] = 2
+    payload["targets"] = [
+        {**base, "name": name, "include": [account], "regions": [region]}
+        for name, account, region in selections
+    ]
+    workflow_config.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    run = run_anvil_cli(workflow_config, aws_environment, engine=engine)
+    assert run.returncode == 0, run.stderr
+    assert AwsResponses.calls.count(("ListAccounts", "")) == organizations
+    assert AwsResponses.calls.count(("ListRegions", "")) == organizations
+    (results,) = (workflow_config.parent / "results/mixed").glob("*/results.jsonl")
+    rows = [json.loads(line) for line in results.read_bytes().splitlines()]
+    assert [
+        (row["target"], row["entity_id"], row["region"])
+        for row in rows
+        if row["record_type"] == "task"
+    ] == selections
+
+
+@pytest.mark.parametrize("engine", ["python", "rust"])
+def test_assume_role_failure_is_concise_in_saved_results(
+    workflow_config: Path, aws_environment: dict[str, str], engine: str
+) -> None:
+    """Preserve the AWS operation, code and message without serializing the SDK response."""
+    AwsResponses.member_accounts = True
+    AwsResponses.denied_account = MEMBER
+    configure_aws(
+        workflow_config,
+        include=[MEMBER],
+        regions=["us-east-2"],
+        tasks=[{"name": "noop"}],
+    )
+    run = run_anvil_cli(workflow_config, aws_environment, engine=engine)
+    assert run.returncode == 1, run.stderr
+    (directory,) = (workflow_config.parent / "results/mixed").iterdir()
+    (record,) = (directory / "results.jsonl").read_bytes().splitlines()
+    (target,) = (directory / "targets").glob("*.json")
+    (entity,) = json.loads(target.read_bytes())["entities"]
+    message = entity["error"]
+    assert message == json.loads(record)["error"]
+    if engine == "python":
+        message = message.replace(" (reached max retries: 0)", "")
+    assert message == (
+        "An error occurred (RegionDisabledException) when calling the AssumeRole operation: "
+        "STS is not activated in this region."
     )
 
 

@@ -1,5 +1,6 @@
 mod billing_inventory;
 mod cleanup;
+mod clients;
 mod iam_cleanup;
 mod iam_inventory;
 mod identity_assignments;
@@ -18,7 +19,7 @@ mod vpc_cleanup;
 mod waf_inventory;
 
 use super::regions::{is_region_selector, select_regions};
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
@@ -27,7 +28,8 @@ use aws_config::{
     BehaviorVersion, Region, SdkConfig, identity::IdentityCache, sts::AssumeRoleProvider,
 };
 use aws_credential_types::provider::SharedCredentialsProvider;
-use aws_sdk_sts::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
+use aws_sdk_sts::error::{ProvideErrorMetadata, SdkError};
+use aws_sdk_sts::operation::assume_role::AssumeRoleError;
 use aws_smithy_runtime::client::defaults::default_http_client_plugin_v2;
 use aws_smithy_runtime_api::client::{
     runtime_components::RuntimeComponentsBuilder, runtime_plugin::RuntimePlugin,
@@ -93,7 +95,7 @@ impl AwsOptions {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_+=,.@-".contains(&byte))
         }) {
-            return Err("AWS role_session_name must contain 2–64 valid STS characters".into());
+            return Err("AWS role_session_name must contain 2â€“64 valid STS characters".into());
         }
         if self.external_id.as_deref().is_some_and(|value| {
             !(2..=1224).contains(&value.len())
@@ -101,7 +103,7 @@ impl AwsOptions {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_+=,.@:/-".contains(&byte))
         }) {
-            return Err("AWS external_id must contain 2–1224 valid STS characters".into());
+            return Err("AWS external_id must contain 2â€“1224 valid STS characters".into());
         }
         Ok(())
     }
@@ -177,7 +179,7 @@ pub struct AwsRuntime {
 pub struct RegionalSession {
     trail_snapshot: trail_cleanup::Snapshot,
     config: SdkConfig,
-    ec2: OnceCell<aws_sdk_ec2::Client>,
+    clients: clients::Clients,
 }
 
 impl AwsIdentity {
@@ -245,12 +247,7 @@ impl AwsIdentity {
                     .describe_organization()
                     .send()
                     .await
-                    .map_err(|error| {
-                        format!(
-                            "Organizations DescribeOrganization: {}",
-                            DisplayErrorContext(error)
-                        )
-                    })?;
+                    .map_err(|error| service_error("DescribeOrganization", error))?;
                 let organization = description
                     .organization()
                     .ok_or("AWS did not return an organization")?;
@@ -395,7 +392,7 @@ impl AwsRuntime {
             .build();
         RegionalSession {
             config,
-            ec2: OnceCell::new(),
+            clients: Default::default(),
             trail_snapshot: self.trail_snapshot.clone(),
         }
     }
@@ -410,7 +407,7 @@ pub(crate) struct CallerIdentityError {
 
 impl std::fmt::Display for CallerIdentityError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "STS GetCallerIdentity: {}", self.detail)
+        formatter.write_str(&self.detail)
     }
 }
 
@@ -424,11 +421,11 @@ async fn caller_identity(
         .send()
         .await
         .map_err(|error| {
-            let service = error.as_service_error();
+            let (operation, service) = service_details("GetCallerIdentity", &error);
             CallerIdentityError {
                 code: service.and_then(|error| error.code()).map(str::to_owned),
                 service_message: service.and_then(|error| error.message()).map(str::to_owned),
-                detail: DisplayErrorContext(error).to_string(),
+                detail: error_message(operation, service, &error),
             }
             .into()
         })
@@ -439,8 +436,7 @@ async fn discover_regions(config: &SdkConfig) -> RunResult<BTreeMap<String, bool
     let mut pages = client.list_regions().into_paginator().send();
     let mut regions = BTreeMap::new();
     while let Some(page) = pages.next().await {
-        let page =
-            page.map_err(|error| format!("Account ListRegions: {}", DisplayErrorContext(error)))?;
+        let page = page.map_err(|error| service_error("ListRegions", error))?;
         for region in page.regions() {
             if let (Some(name), Some(status)) = (region.region_name(), region.region_opt_status()) {
                 regions.insert(
@@ -466,9 +462,7 @@ async fn discover_accounts(
     let mut pages = client.list_accounts().into_paginator().send();
     let mut discovered = BTreeMap::new();
     while let Some(page) = pages.next().await {
-        let page = page.map_err(|error| {
-            format!("Organizations ListAccounts: {}", DisplayErrorContext(error))
-        })?;
+        let page = page.map_err(|error| service_error("ListAccounts", error))?;
         for account in page.accounts().iter().filter(|account| active(account)) {
             if let Some(id) = account.id().filter(|id| is_account_id(id)) {
                 discovered.insert(id.to_owned(), account.name().unwrap_or(id).to_owned());
@@ -544,15 +538,50 @@ fn active(account: &aws_sdk_organizations::types::Account) -> bool {
         .is_some_and(|status| status.as_str() == "ACTIVE")
 }
 
-fn service_error<E: ProvideErrorMetadata>(operation: &str, error: SdkError<E>) -> String {
+// Credential resolution can fail before the requested operation reaches AWS.
+// Preserve the actual STS cause without serializing the SDK's debug response.
+fn service_details<'a, 'b, E: ProvideErrorMetadata + std::error::Error + 'static>(
+    operation: &'a str,
+    error: &'b SdkError<E>,
+) -> (&'a str, Option<&'b dyn ProvideErrorMetadata>) {
     if let Some(service) = error.as_service_error() {
+        return (operation, Some(service));
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(service) = cause.downcast_ref::<AssumeRoleError>() {
+            return ("AssumeRole", Some(service));
+        }
+        source = cause.source();
+    }
+    (operation, None)
+}
+
+fn error_message(
+    operation: &str,
+    service: Option<&dyn ProvideErrorMetadata>,
+    error: &dyn std::error::Error,
+) -> String {
+    if let Some(service) = service {
         return format!(
             "An error occurred ({}) when calling the {operation} operation: {}",
             service.code().unwrap_or("Unknown"),
             service.message().unwrap_or("Unknown")
         );
     }
-    format!("IAM {operation}: {error}")
+    let mut cause = error;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    format!("{operation}: {cause}")
+}
+
+fn service_error<E: ProvideErrorMetadata + std::error::Error + 'static>(
+    operation: &str,
+    error: SdkError<E>,
+) -> String {
+    let (operation, service) = service_details(operation, &error);
+    error_message(operation, service, &error)
 }
 
 pub async fn run_native_task(
@@ -605,19 +634,11 @@ pub async fn run_native_task(
 }
 
 async fn count_vpc(invocation: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let client = session
-        .ec2
-        .get_or_init(|| aws_sdk_ec2::Client::new(&session.config));
+    let client = session.client(aws_sdk_ec2::Client::new);
     let mut pages = client.describe_vpcs().into_paginator().send();
     let mut vpc_ids = Vec::new();
     while let Some(page) = pages.next().await {
-        let page = page.map_err(|error| {
-            format!(
-                "EC2 DescribeVpcs in {}: {}",
-                invocation.region,
-                DisplayErrorContext(error)
-            )
-        })?;
+        let page = page.map_err(|error| service_error("DescribeVpcs", error))?;
         vpc_ids.extend(
             page.vpcs()
                 .iter()

@@ -1,8 +1,7 @@
 //! Only remove non-organization trails in their home region. Collect the
 //! account inventory before any linked cleanup so other regions see the same blockers.
 use super::{
-    Invocation, Region, RegionalSession, RunResult, SdkConfig, TaskResult, cleanup::finish,
-    discover_regions,
+    Invocation, RegionalSession, RunResult, TaskResult, cleanup::finish, discover_regions,
 };
 use aws_sdk_cloudtrail::{Client, error::ProvideErrorMetadata, types::Trail};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -21,7 +20,7 @@ fn resource<'a>(trail: &'a Trail, kind: &str) -> Option<&'a str> {
         "kms_key" => trail.kms_key_id(),
         _ => None,
     }
-    .filter(|s| !s.is_empty())
+    .filter(|text| !text.is_empty())
 }
 
 struct Options {
@@ -33,20 +32,26 @@ struct Options {
 impl Options {
     fn parse(call: &Invocation) -> RunResult<Self> {
         let flag = |key: &str, default: bool| {
-            call.metadata.get(key).map_or(Ok(default), |v| {
-                v.as_bool().ok_or_else(|| {
+            call.metadata.get(key).map_or(Ok(default), |value| {
+                value.as_bool().ok_or_else(|| {
                     format!("remove_non_org_cloudtrail metadata.{key} must be a boolean")
                 })
             })
         };
         let all = flag("all_non_org_trails", false)?;
-        let names = if let Some(value) = call.metadata.get("trails").filter(|v| !v.is_null()) {
+        let names = if let Some(value) =
+            call.metadata.get("trails").filter(|value| !value.is_null())
+        {
             let err = "remove_non_org_cloudtrail metadata.trails must be a non-empty list of non-empty trail names";
             let mut names = BTreeSet::new();
-            for raw in value.as_array().filter(|v| !v.is_empty()).ok_or(err)? {
+            for raw in value
+                .as_array()
+                .filter(|items| !items.is_empty())
+                .ok_or(err)?
+            {
                 names.insert(
                     raw.as_str()
-                        .filter(|v| !v.is_empty())
+                        .filter(|name| !name.is_empty())
                         .ok_or(err)?
                         .to_owned(),
                 );
@@ -72,7 +77,7 @@ impl Options {
             .metadata
             .get("kms_deletion_window_days")
             .map_or(Some(7), Value::as_i64)
-            .filter(|d| (7..=30).contains(d))
+            .filter(|days| (7..=30).contains(days))
             .ok_or(invalid_window)? as i32;
         Ok(Self {
             names,
@@ -80,28 +85,20 @@ impl Options {
             window,
         })
     }
-    fn selected(&self, t: &Trail, region: &str) -> bool {
-        !t.is_organization_trail().unwrap_or(false)
-            && t.home_region().unwrap_or(region) == region
+    fn selected(&self, trail: &Trail, region: &str) -> bool {
+        !trail.is_organization_trail().unwrap_or(false)
+            && trail.home_region().unwrap_or(region) == region
             && self
                 .names
                 .as_ref()
-                .is_none_or(|set| t.name().is_some_and(|name| set.contains(name)))
+                .is_none_or(|set| trail.name().is_some_and(|name| set.contains(name)))
     }
 }
 
-fn regional(config: &SdkConfig, region: &str) -> SdkConfig {
-    config
-        .clone()
-        .into_builder()
-        .region(Region::new(region.to_owned()))
-        .build()
-}
-
-async fn snapshot(s: &RegionalSession) -> Result<Vec<Trail>, String> {
-    let regions = discover_regions(&s.config)
+async fn snapshot(session: &RegionalSession) -> Result<Vec<Trail>, String> {
+    let regions = discover_regions(&session.config)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| error.to_string())?;
     let enabled = regions
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
@@ -111,7 +108,7 @@ async fn snapshot(s: &RegionalSession) -> Result<Vec<Trail>, String> {
     }
     let pages: Vec<_> = stream::iter(enabled)
         .map(|region| async move {
-            let client = Client::new(&regional(&s.config, &region));
+            let client = session.client_in(&region, Client::new);
             match client
                 .describe_trails()
                 .include_shadow_trails(true)
@@ -119,10 +116,11 @@ async fn snapshot(s: &RegionalSession) -> Result<Vec<Trail>, String> {
                 .await
             {
                 Ok(response) => Ok(response.trail_list.unwrap_or_default()),
-                Err(e) => Err(format!(
+                Err(error) => Err(format!(
                     "cannot list trails in {region}: {}",
-                    e.as_service_error()
-                        .and_then(|e| e.code())
+                    error
+                        .as_service_error()
+                        .and_then(|service_error| service_error.code())
                         .unwrap_or("request failed")
                 )),
             }
@@ -131,9 +129,12 @@ async fn snapshot(s: &RegionalSession) -> Result<Vec<Trail>, String> {
         .try_collect()
         .await?;
     let mut trails = BTreeMap::new();
-    for t in pages.into_iter().flatten() {
-        let key = t.trail_arn().or(t.name()).ok_or("missing trail identity")?;
-        trails.entry(key.to_owned()).or_insert(t);
+    for trail in pages.into_iter().flatten() {
+        let key = trail
+            .trail_arn()
+            .or(trail.name())
+            .ok_or("missing trail identity")?;
+        trails.entry(key.to_owned()).or_insert(trail);
     }
     Ok(trails.into_values().collect())
 }
@@ -152,8 +153,8 @@ fn done(name: &str, dry: bool) -> Value {
 
 fn note(policy: &str, account: &str) -> Option<String> {
     let others: BTreeSet<_> = policy
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|d| d.len() == 12 && *d != account)
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|digits| digits.len() == 12 && *digits != account)
         .collect();
     if !others.is_empty() {
         return Some(format!(
@@ -166,17 +167,25 @@ fn note(policy: &str, account: &str) -> Option<String> {
         .then(|| "shared bucket: policy references an organization trail".to_owned())
 }
 
-async fn bucket(config: &SdkConfig, name: &str, account: &str, dry: bool) -> RunResult<Value> {
+async fn bucket(
+    session: &RegionalSession,
+    name: &str,
+    account: &str,
+    dry: bool,
+) -> RunResult<Value> {
     use aws_sdk_s3::types::{Delete, ObjectIdentifier};
-    let client = aws_sdk_s3::Client::new(config);
-    if let Err(e) = client
+    let client = session.client(aws_sdk_s3::Client::new);
+    if let Err(error) = client
         .head_bucket()
         .bucket(name)
         .expected_bucket_owner(account)
         .send()
         .await
     {
-        match e.raw_response().map(|r| r.status().as_u16()) {
+        match error
+            .raw_response()
+            .map(|response| response.status().as_u16())
+        {
             Some(404) => return Ok(outcome("already_gone", name, None)),
             Some(403 | 301 | 400) => {
                 return Ok(skip(
@@ -184,7 +193,7 @@ async fn bucket(config: &SdkConfig, name: &str, account: &str, dry: bool) -> Run
                     "bucket is not owned by this account or is not accessible",
                 ));
             }
-            _ => return Err(e.into()),
+            _ => return Err(error.into()),
         }
     }
     let warning = client
@@ -194,7 +203,7 @@ async fn bucket(config: &SdkConfig, name: &str, account: &str, dry: bool) -> Run
         .send()
         .await
         .ok()
-        .and_then(|p| p.policy().and_then(|raw| note(raw, account)));
+        .and_then(|reply| reply.policy().and_then(|raw| note(raw, account)));
     if dry {
         return Ok(outcome("planned", name, warning.as_deref()));
     }
@@ -213,11 +222,11 @@ async fn bucket(config: &SdkConfig, name: &str, account: &str, dry: bool) -> Run
         for (key, version) in page
             .versions()
             .iter()
-            .map(|v| (v.key(), v.version_id()))
+            .map(|version| (version.key(), version.version_id()))
             .chain(
                 page.delete_markers()
                     .iter()
-                    .map(|v| (v.key(), v.version_id())),
+                    .map(|marker| (marker.key(), marker.version_id())),
             )
         {
             objects.push(
@@ -273,27 +282,34 @@ fn only_cloudtrail(doc: &Value) -> bool {
         _ => return false,
     };
     !statements.is_empty()
-        && statements.iter().all(|s| {
-            let principal = &s["Principal"];
+        && statements.iter().all(|statement| {
+            let principal = &statement["Principal"];
             let service = &principal["Service"];
-            s["Effect"] == "Allow"
-                && principal.as_object().is_some_and(|o| o.len() == 1)
+            statement["Effect"] == "Allow"
+                && principal
+                    .as_object()
+                    .is_some_and(|object| object.len() == 1)
                 && (service == "cloudtrail.amazonaws.com"
                     || *service == json!(["cloudtrail.amazonaws.com"]))
         })
 }
 
-async fn role(config: &SdkConfig, name: &str, dry: bool) -> RunResult<Value> {
-    let client = aws_sdk_iam::Client::new(config);
+async fn role(session: &RegionalSession, name: &str, dry: bool) -> RunResult<Value> {
+    let client = session.client(aws_sdk_iam::Client::new);
     let response = match client.get_role().role_name(name).send().await {
-        Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("NoSuchEntity") => {
+        Err(error)
+            if error
+                .as_service_error()
+                .and_then(|service_error| service_error.code())
+                == Some("NoSuchEntity") =>
+        {
             return Ok(outcome("already_gone", name, None));
         }
         other => other?,
     };
     let raw = response
         .role()
-        .and_then(|r| r.assume_role_policy_document())
+        .and_then(|role| role.assume_role_policy_document())
         .unwrap_or_default();
     let doc = serde_json::from_str(raw)
         .or_else(|_| {
@@ -340,7 +356,7 @@ async fn role(config: &SdkConfig, name: &str, dry: bool) -> RunResult<Value> {
 }
 
 async fn linked(
-    config: &SdkConfig,
+    session: &RegionalSession,
     call: &Invocation,
     kind: &str,
     value: &str,
@@ -349,7 +365,7 @@ async fn linked(
     let account = &call.execution_target_id;
     let dry = call.dry_run;
     if kind == "s3_bucket" {
-        return bucket(config, value, account, dry).await;
+        return bucket(session, value, account, dry).await;
     }
     let parts: Vec<_> = value.split(':').collect();
     let owned = parts.len() >= 6 && parts[0] == "arn" && parts[4] == account;
@@ -358,14 +374,20 @@ async fn linked(
             if !owned || parts[2] != "iam" || !parts[5].starts_with("role/") {
                 return Ok(skip(value, "role is not owned by this account"));
             }
-            role(config, parts[5].rsplit('/').next().unwrap_or_default(), dry).await
+            role(
+                session,
+                parts[5].rsplit('/').next().unwrap_or_default(),
+                dry,
+            )
+            .await
         }
         "sns_topic" => {
             if !owned || parts[2] != "sns" {
                 return Ok(skip(value, "topic is not owned by this account"));
             }
             if !dry {
-                aws_sdk_sns::Client::new(&regional(config, parts[3]))
+                session
+                    .client_in(parts[3], aws_sdk_sns::Client::new)
                     .delete_topic()
                     .topic_arn(value)
                     .send()
@@ -379,17 +401,21 @@ async fn linked(
             }
             let name = parts[6];
             if !dry
-                && let Err(e) = aws_sdk_cloudwatchlogs::Client::new(&regional(config, parts[3]))
+                && let Err(error) = session
+                    .client_in(parts[3], aws_sdk_cloudwatchlogs::Client::new)
                     .delete_log_group()
                     .log_group_name(name)
                     .send()
                     .await
             {
-                if e.as_service_error().and_then(|e| e.code()) == Some("ResourceNotFoundException")
+                if error
+                    .as_service_error()
+                    .and_then(|service_error| service_error.code())
+                    == Some("ResourceNotFoundException")
                 {
                     return Ok(outcome("already_gone", name, None));
                 }
-                return Err(e.into());
+                return Err(error.into());
             }
             Ok(done(name, dry))
         }
@@ -400,23 +426,28 @@ async fn linked(
                     "key is not a KMS key ARN owned by this account",
                 ));
             }
-            let client = aws_sdk_kms::Client::new(&regional(config, parts[3]));
+            let client = session.client_in(parts[3], aws_sdk_kms::Client::new);
             let response = match client.describe_key().key_id(value).send().await {
-                Err(e)
-                    if e.as_service_error().and_then(|e| e.code()) == Some("NotFoundException") =>
+                Err(error)
+                    if error
+                        .as_service_error()
+                        .and_then(|service_error| service_error.code())
+                        == Some("NotFoundException") =>
                 {
                     return Ok(outcome("already_gone", value, None));
                 }
                 other => other?,
             };
             let key = response.key_metadata().ok_or("missing key metadata")?;
-            if !key.key_manager().is_some_and(|m| m.as_str() == "CUSTOMER") {
+            if !key
+                .key_manager()
+                .is_some_and(|manager| manager.as_str() == "CUSTOMER")
+            {
                 return Ok(skip(value, "AWS-managed key cannot be deleted"));
             }
-            if key
-                .key_state()
-                .is_some_and(|s| matches!(s.as_str(), "PendingDeletion" | "PendingReplicaDeletion"))
-            {
+            if key.key_state().is_some_and(|state| {
+                matches!(state.as_str(), "PendingDeletion" | "PendingReplicaDeletion")
+            }) {
                 return Ok(outcome(
                     "already_gone",
                     value,
@@ -446,10 +477,10 @@ async fn linked(
     }
 }
 
-pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let options = Options::parse(call)?;
     let region = &call.region;
-    let client = Client::new(&s.config);
+    let client = session.client(Client::new);
     let response = client
         .describe_trails()
         .include_shadow_trails(false)
@@ -466,10 +497,14 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
     let mut linked_count = 0;
     let mut unmatched = options.names.clone().unwrap_or_default();
     let snapshot = if !options.enabled.is_empty() && !candidates.is_empty() {
-        match s.trail_snapshot.get_or_init(|| snapshot(s)).await {
+        match session
+            .trail_snapshot
+            .get_or_init(|| snapshot(session))
+            .await
+        {
             Ok(trails) => Some(trails),
-            Err(e) => {
-                errors.push(format!("linked-resource cleanup skipped: {e}"));
+            Err(error) => {
+                errors.push(format!("linked-resource cleanup skipped: {error}"));
                 None
             }
         }
@@ -518,11 +553,11 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
                         &format!("still used by trail(s): {}", blockers.join(", ")),
                     )
                 } else {
-                    match linked(&s.config, call, kind, value, options.window).await {
+                    match linked(session, call, kind, value, options.window).await {
                         Ok(row) => row,
-                        Err(e) => {
-                            errors.push(format!("{kind} {value} (trail {name}): {e}"));
-                            outcome("failed", value, Some(&e.to_string()))
+                        Err(error) => {
+                            errors.push(format!("{kind} {value} (trail {name}): {error}"));
+                            outcome("failed", value, Some(&error.to_string()))
                         }
                     }
                 };
@@ -539,7 +574,7 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
             }
         }
         if !call.dry_run
-            && let Err(e) = client
+            && let Err(error) = client
                 .delete_trail()
                 .name(trail.trail_arn().unwrap_or(name))
                 .send()
@@ -547,8 +582,9 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
         {
             errors.push(format!(
                 "delete_trail {name}: {}",
-                e.as_service_error()
-                    .and_then(|e| e.code())
+                error
+                    .as_service_error()
+                    .and_then(|service_error| service_error.code())
                     .unwrap_or("request failed")
             ));
             continue;

@@ -1,5 +1,5 @@
 use super::{
-    Invocation, Region, RegionalSession, RunResult, TaskResult,
+    Invocation, RegionalSession, RunResult, TaskResult,
     cleanup::{finish, selectors},
     service_error,
     sso_policies::permission_sets,
@@ -28,7 +28,7 @@ fn user_filters(call: &Invocation) -> RunResult<(Option<Vec<String>>, Option<Str
     let names = call
         .metadata
         .get("users")
-        .filter(|v| !v.is_null())
+        .filter(|value| !value.is_null())
         .map(|_| selectors(call, "users"))
         .transpose()?;
     let invalid_status =
@@ -39,8 +39,8 @@ fn user_filters(call: &Invocation) -> RunResult<(Option<Vec<String>>, Option<Str
         Some(value) => Some(
             value
                 .as_str()
-                .map(|s| s.trim().to_ascii_uppercase())
-                .filter(|s| matches!(s.as_str(), "ENABLED" | "DISABLED"))
+                .map(|text| text.trim().to_ascii_uppercase())
+                .filter(|status| matches!(status.as_str(), "ENABLED" | "DISABLED"))
                 .ok_or(invalid_status)?,
         ),
     };
@@ -52,14 +52,14 @@ fn user_filters(call: &Invocation) -> RunResult<(Option<Vec<String>>, Option<Str
 
 async fn users(
     call: &Invocation,
-    c: &Center<'_>,
+    center: &Center<'_>,
     names: Option<Vec<String>>,
     status: Option<String>,
 ) -> RunResult<TaskResult> {
-    let mut pages = c
+    let mut pages = center
         .store
         .list_users()
-        .identity_store_id(c.id)
+        .identity_store_id(center.id)
         .into_paginator()
         .send();
     let mut seen = BTreeSet::new();
@@ -71,7 +71,7 @@ async fn users(
             let emails: Vec<_> = user
                 .emails()
                 .iter()
-                .filter_map(|e| e.value().filter(|s| !s.is_empty()))
+                .filter_map(|email| email.value().filter(|address| !address.is_empty()))
                 .collect();
             let values: BTreeSet<_> = emails
                 .iter()
@@ -81,11 +81,14 @@ async fn users(
                 .map(str::to_lowercase)
                 .collect();
             seen.extend(values.iter().cloned());
-            let state = user.user_status().map(|s| s.as_str());
-            if names
+            let state = user.user_status().map(|status| status.as_str());
+            if names.as_ref().is_some_and(|list| {
+                !list
+                    .iter()
+                    .any(|candidate| values.contains(&candidate.to_lowercase()))
+            }) || status
                 .as_ref()
-                .is_some_and(|list| !list.iter().any(|v| values.contains(&v.to_lowercase())))
-                || status.as_ref().is_some_and(|s| Some(s.as_str()) != state)
+                .is_some_and(|requested_status| Some(requested_status.as_str()) != state)
             {
                 continue;
             }
@@ -101,7 +104,7 @@ async fn users(
     let unmatched: Vec<_> = names
         .unwrap_or_default()
         .into_iter()
-        .filter(|s| !seen.contains(&s.to_lowercase()))
+        .filter(|username| !seen.contains(&username.to_lowercase()))
         .collect();
     let mut failed = vec![];
     let mut actions = vec![];
@@ -109,16 +112,16 @@ async fn users(
         .map(|user| async move {
             let id = user["UserId"].as_str().unwrap();
             if !call.dry_run
-                && let Err(e) = c
+                && let Err(error) = center
                     .store
                     .delete_user()
-                    .identity_store_id(c.id)
+                    .identity_store_id(center.id)
                     .user_id(id)
                     .send()
                     .await
             {
                 let mut row = user.clone();
-                row["error"] = json!(service_error("DeleteUser", e));
+                row["error"] = json!(service_error("DeleteUser", error));
                 return Err(row);
             }
             let verb = if call.dry_run {
@@ -145,7 +148,7 @@ async fn users(
     });
     Ok(finish(
         call,
-        json!({"identity_center_region":c.region,"status":status,"user_count":count,"targeted_count":targets.len(),
+        json!({"identity_center_region":center.region,"status":status,"user_count":count,"targeted_count":targets.len(),
  "planned_count":if call.dry_run{targets.len()}else{0},"removed_count":if call.dry_run{0}else{actions.len()},
  "failed_count":failed.len(),"unmatched_users":unmatched,"failed_users":failed,"targeted_users":targets}),
         actions,
@@ -154,39 +157,39 @@ async fn users(
 }
 
 async fn assignments(
-    c: &Center<'_>,
+    center: &Center<'_>,
     accounts: &BTreeMap<String, String>,
     arn: String,
 ) -> RunResult<Vec<Value>> {
-    let details = c
+    let details = center
         .admin
         .describe_permission_set()
-        .instance_arn(c.instance)
+        .instance_arn(center.instance)
         .permission_set_arn(&arn)
         .send()
         .await;
     let name = match &details {
         Ok(reply) => reply
             .permission_set()
-            .and_then(|p| p.name())
+            .and_then(|permission_set| permission_set.name())
             .unwrap_or(&arn),
-        Err(e) if e.as_service_error().is_some() => &arn,
-        Err(e) => return Err(e.to_string().into()),
+        Err(error) if error.as_service_error().is_some() => &arn,
+        Err(error) => return Err(error.to_string().into()),
     };
     let mut rows = Vec::new();
-    let mut pages = c
+    let mut pages = center
         .admin
         .list_accounts_for_provisioned_permission_set()
-        .instance_arn(c.instance)
+        .instance_arn(center.instance)
         .permission_set_arn(&arn)
         .into_paginator()
         .send();
     while let Some(page) = pages.next().await {
         for account in page?.account_ids() {
-            let mut links = c
+            let mut links = center
                 .admin
                 .list_account_assignments()
-                .instance_arn(c.instance)
+                .instance_arn(center.instance)
                 .permission_set_arn(&arn)
                 .account_id(account)
                 .into_paginator()
@@ -210,11 +213,11 @@ async fn assignments(
     Ok(rows)
 }
 
-async fn delete_assignment(c: &Center<'_>, row: &Value) -> RunResult<()> {
-    let reply = c
+async fn delete_assignment(center: &Center<'_>, row: &Value) -> RunResult<()> {
+    let reply = center
         .admin
         .delete_account_assignment()
-        .instance_arn(c.instance)
+        .instance_arn(center.instance)
         .target_type(TargetType::AwsAccount)
         .target_id(row["AccountId"].as_str().ok_or("Missing account ID")?)
         .principal_type(PrincipalType::Group)
@@ -226,7 +229,7 @@ async fn delete_assignment(c: &Center<'_>, row: &Value) -> RunResult<()> {
         )
         .send()
         .await
-        .map_err(|e| service_error("DeleteAccountAssignment", e))?;
+        .map_err(|error| service_error("DeleteAccountAssignment", error))?;
     let mut current = reply.account_assignment_deletion_status;
     let mut request = None;
     for _ in 0..60 {
@@ -234,7 +237,7 @@ async fn delete_assignment(c: &Center<'_>, row: &Value) -> RunResult<()> {
             .as_ref()
             .ok_or("AWS returned an invalid account-assignment deletion status")?;
         request = status.request_id().map(str::to_owned).or(request);
-        match status.status().map(|s| s.as_str()) {
+        match status.status().map(|status| status.as_str()) {
             Some("SUCCEEDED") => return Ok(()),
             Some("FAILED") => {
                 let reason = status.failure_reason().unwrap_or("unknown failure");
@@ -246,22 +249,27 @@ async fn delete_assignment(c: &Center<'_>, row: &Value) -> RunResult<()> {
             ),
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
-        current = c
+        current = center
             .admin
             .describe_account_assignment_deletion_status()
-            .instance_arn(c.instance)
+            .instance_arn(center.instance)
             .set_account_assignment_deletion_request_id(request.clone())
             .send()
             .await
-            .map_err(|e| service_error("DescribeAccountAssignmentDeletionStatus", e))?
+            .map_err(|error| service_error("DescribeAccountAssignmentDeletionStatus", error))?
             .account_assignment_deletion_status;
     }
     Err("AWS account-assignment deletion did not finish after 60 status checks".into())
 }
 
-async fn groups(call: &Invocation, s: &RegionalSession, c: &Center<'_>) -> RunResult<TaskResult> {
+async fn groups(
+    call: &Invocation,
+    session: &RegionalSession,
+    center: &Center<'_>,
+) -> RunResult<TaskResult> {
     let mut accounts = BTreeMap::new();
-    let mut pages = aws_sdk_organizations::Client::new(&s.config)
+    let mut pages = session
+        .client(aws_sdk_organizations::Client::new)
         .list_accounts()
         .into_paginator()
         .send();
@@ -271,9 +279,9 @@ async fn groups(call: &Invocation, s: &RegionalSession, c: &Center<'_>) -> RunRe
             accounts.insert(id.to_owned(), account.name().unwrap_or(id).to_owned());
         }
     }
-    let sets = permission_sets(&c.admin, c.instance).await?;
+    let sets = permission_sets(&center.admin, center.instance).await?;
     let batches: Vec<_> = stream::iter(sets)
-        .map(|arn| assignments(c, &accounts, arn))
+        .map(|arn| assignments(center, &accounts, arn))
         .buffered(5)
         .try_collect()
         .await?;
@@ -285,26 +293,27 @@ async fn groups(call: &Invocation, s: &RegionalSession, c: &Center<'_>) -> RunRe
         .collect();
     let missing_ids: BTreeSet<_> = stream::iter(ids)
         .map(|id| async move {
-            match c
+            match center
                 .store
                 .describe_group()
-                .identity_store_id(c.id)
+                .identity_store_id(center.id)
                 .group_id(id)
                 .send()
                 .await
             {
                 Ok(_) => Ok(None),
-                Err(e)
-                    if e.as_service_error()
-                        .is_some_and(|e| e.is_resource_not_found_exception()) =>
+                Err(error)
+                    if error.as_service_error().is_some_and(|service_error| {
+                        service_error.is_resource_not_found_exception()
+                    }) =>
                 {
                     Ok(Some(id))
                 }
-                Err(e) => Err(service_error("DescribeGroup", e)),
+                Err(error) => Err(service_error("DescribeGroup", error)),
             }
         })
         .buffer_unordered(5)
-        .try_filter_map(|v| async move { Ok(v) })
+        .try_filter_map(|result| async move { Ok(result) })
         .try_collect()
         .await?;
     let missing: Vec<_> = rows
@@ -318,12 +327,12 @@ async fn groups(call: &Invocation, s: &RegionalSession, c: &Center<'_>) -> RunRe
     let mut failed = vec![];
     if !call.dry_run {
         let mut requests = stream::iter(missing.iter().copied())
-            .map(|row| async move { (row, delete_assignment(c, row).await) })
+            .map(|row| async move { (row, delete_assignment(center, row).await) })
             .buffered(5);
         while let Some((row, result)) = requests.next().await {
-            if let Err(e) = result {
+            if let Err(error) = result {
                 let mut entry = row.clone();
-                entry["Error"] = json!(e.to_string());
+                entry["Error"] = json!(error.to_string());
                 failed.push(entry);
             }
         }
@@ -347,20 +356,20 @@ async fn groups(call: &Invocation, s: &RegionalSession, c: &Center<'_>) -> RunRe
     });
     Ok(finish(
         call,
-        json!({"identity_center_region":c.region,"missing_count":count,"planned_count":if call.dry_run{count}else{0},
+        json!({"identity_center_region":center.region,"missing_count":count,"planned_count":if call.dry_run{count}else{0},
  "removed_count":removed,"failed_count":failed.len(),"missing":missing,"failed":failed}),
         vec![action],
         error,
     ))
 }
 
-pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let region = match call
         .metadata
         .get("identity_center_region")
-        .filter(|v| !v.is_null())
+        .filter(|value| !value.is_null())
     {
-        Some(v) => v
+        Some(region_value) => region_value
             .as_str()
             .ok_or("metadata.identity_center_region must be a string")?,
         None => &call.region,
@@ -368,18 +377,16 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
     let filters = (call.task_name == "remove_idc_user")
         .then(|| user_filters(call))
         .transpose()?;
-    let config = s
-        .config
-        .clone()
-        .into_builder()
-        .region(Region::new(region.to_owned()))
-        .build();
-    let admin = Client::new(&config);
+    let admin = session.client_in(region, Client::new);
     let reply = admin.list_instances().send().await?;
     let instance = reply
         .instances()
         .iter()
-        .find(|i| i.status().is_some_and(|s| s.as_str() == "ACTIVE"))
+        .find(|instance| {
+            instance
+                .status()
+                .is_some_and(|status| status.as_str() == "ACTIVE")
+        })
         .ok_or_else(|| {
             if filters.is_some() {
                 "No active IAM Identity Center (SSO) instance found".to_owned()
@@ -396,7 +403,7 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
     }
     let center = Center {
         admin,
-        store: Store::new(&config),
+        store: session.client_in(region, Store::new),
         region,
         instance: instance.instance_arn().ok_or("Missing instance ARN")?,
         id: instance
@@ -405,6 +412,6 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
     };
     match filters {
         Some((names, status)) => users(call, &center, names, status).await,
-        None => groups(call, s, &center).await,
+        None => groups(call, session, &center).await,
     }
 }

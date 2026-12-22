@@ -39,13 +39,16 @@ fn days(now: DateTime<Utc>, then: DateTime<Utc>) -> i64 {
 fn threshold(call: &Invocation, key: &str, default: i64, minimum: i64) -> RunResult<i64> {
     match call.metadata.get(key) {
         None => Ok(default),
-        Some(value) => value.as_i64().filter(|n| *n >= minimum).ok_or_else(|| {
-            format!(
-                "{} metadata.{key} must be an integer greater than or equal to {minimum}",
-                call.task_name
-            )
-            .into()
-        }),
+        Some(value) => value
+            .as_i64()
+            .filter(|number| *number >= minimum)
+            .ok_or_else(|| {
+                format!(
+                    "{} metadata.{key} must be an integer greater than or equal to {minimum}",
+                    call.task_name
+                )
+                .into()
+            }),
     }
 }
 
@@ -54,7 +57,7 @@ async fn users(client: &Client) -> RunResult<Vec<User>> {
     let mut users = Vec::new();
     while let Some(page) = pages.next().await {
         users.extend(
-            page.map_err(|e| service_error("ListUsers", e))?
+            page.map_err(|error| service_error("ListUsers", error))?
                 .users()
                 .iter()
                 .cloned(),
@@ -71,7 +74,7 @@ async fn keys(client: &Client, user: &str) -> RunResult<Vec<AccessKeyMetadata>> 
     let mut keys = Vec::new();
     while let Some(page) = pages.next().await {
         keys.extend(
-            page.map_err(|e| service_error("ListAccessKeys", e))?
+            page.map_err(|error| service_error("ListAccessKeys", error))?
                 .access_key_metadata()
                 .iter()
                 .cloned(),
@@ -91,12 +94,12 @@ async fn roles(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
     let mut rows = Vec::new();
     let mut pages = client.list_roles().into_paginator().send();
     while let Some(page) = pages.next().await {
-        let page = page.map_err(|e| service_error("ListRoles", e))?;
+        let page = page.map_err(|error| service_error("ListRoles", error))?;
         for listed in page.roles() {
             let name = listed.role_name();
             if selected
                 .as_ref()
-                .is_some_and(|names| !names.iter().any(|n| n == name))
+                .is_some_and(|names| !names.iter().any(|candidate| candidate == name))
             {
                 continue;
             }
@@ -105,12 +108,12 @@ async fn roles(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
                 .role_name(name)
                 .send()
                 .await
-                .map_err(|e| service_error("GetRole", e))?;
+                .map_err(|error| service_error("GetRole", error))?;
             let role = response.role().ok_or("missing IAM role")?;
             let usage = role.role_last_used();
-            let last = optional_date(usage.and_then(|u| u.last_used_date()))?;
+            let last = optional_date(usage.and_then(|usage| usage.last_used_date()))?;
             let age = last.map(|last| days(now, last));
-            rows.push(json!({"role_name":name,"arn":role.arn(),"path":role.path(),"created":iso(date(role.create_date())?),"last_used_at":last.map(iso),"last_used_region":usage.and_then(|u| u.region()),"inactive_days":age,"inactive":age.map(|n| n>=inactive)}));
+            rows.push(json!({"role_name":name,"arn":role.arn(),"path":role.path(),"created":iso(date(role.create_date())?),"last_used_at":last.map(iso),"last_used_region":usage.and_then(|usage| usage.region()),"inactive_days":age,"inactive":age.map(|days| days>=inactive)}));
         }
     }
     Ok(finish(
@@ -138,7 +141,7 @@ async fn user_inventory(call: &Invocation, client: &Client) -> RunResult<TaskRes
         let name = user.user_name();
         if selected
             .as_ref()
-            .is_some_and(|names| !names.iter().any(|n| n == name))
+            .is_some_and(|names| !names.iter().any(|candidate| candidate == name))
         {
             continue;
         }
@@ -150,7 +153,7 @@ async fn user_inventory(call: &Invocation, client: &Client) -> RunResult<TaskRes
             .send();
         while let Some(page) = pages.next().await {
             tags.extend(
-                page.map_err(|e| service_error("ListUserTags", e))?
+                page.map_err(|error| service_error("ListUserTags", error))?
                     .tags()
                     .iter()
                     .map(|tag| json!({"key":tag.key(),"value":tag.value()})),
@@ -166,7 +169,10 @@ async fn user_inventory(call: &Invocation, client: &Client) -> RunResult<TaskRes
                     .create_date(),
             )?),
             Err(error)
-                if error.as_service_error().and_then(|e| e.code()) == Some("NoSuchEntity") =>
+                if error
+                    .as_service_error()
+                    .and_then(|service_error| service_error.code())
+                    == Some("NoSuchEntity") =>
             {
                 None
             }
@@ -192,7 +198,7 @@ async fn user_inventory(call: &Invocation, client: &Client) -> RunResult<TaskRes
                 .access_key_id(id)
                 .send()
                 .await
-                .map_err(|e| service_error("GetAccessKeyLastUsed", e))?;
+                .map_err(|error| service_error("GetAccessKeyLastUsed", error))?;
             let used = optional_date(
                 response
                     .access_key_last_used()
@@ -282,7 +288,7 @@ async fn disable(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
 }
 
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let client = Client::new(&session.config);
+    let client = session.client(Client::new);
     match call.task_name.as_str() {
         "list_iam_role" => roles(call, &client).await,
         "list_iam_user" => user_inventory(call, &client).await,

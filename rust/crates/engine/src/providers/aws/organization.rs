@@ -26,7 +26,9 @@ async fn policies(client: &Client, id: &str) -> RunResult<Vec<Value>> {
                 "Description": policy.description(), "Type": policy.r#type().map(|kind| kind.as_str()),
                 "AwsManaged": policy.aws_managed(),
             });
-            row.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+            row.as_object_mut()
+                .unwrap()
+                .retain(|_, value| !value.is_null());
             rows.push(row);
         }
     }
@@ -43,9 +45,9 @@ async fn controls(client: &ControlTower, arn: &str) -> RunResult<Vec<String>> {
     while let Some(page) = pages.next().await {
         let page = match page {
             Err(error)
-                if error
-                    .as_service_error()
-                    .is_some_and(|e| e.is_resource_not_found_exception()) =>
+                if error.as_service_error().is_some_and(|service_error| {
+                    service_error.is_resource_not_found_exception()
+                }) =>
             {
                 anvil_task_contract::log(
                     "WARNING",
@@ -98,7 +100,7 @@ async fn units(client: &Client, root: &str) -> RunResult<Vec<Unit>> {
             }
         }
     }
-    units.sort_by(|a, b| a.id.cmp(&b.id));
+    units.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(units)
 }
 
@@ -165,7 +167,7 @@ async fn enrich_account(client: &Client, parent: String, account: Account) -> Ru
 }
 
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let client = Client::new(&session.config);
+    let client = session.client(Client::new);
     let description = client.describe_organization().send().await?;
     let org = description
         .organization()
@@ -190,7 +192,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         .buffer_unordered(MAX_WORKERS)
         .try_collect()
         .await?;
-    let tower = ControlTower::new(&session.config);
+    let tower = session.client(ControlTower::new);
     let ous: Vec<_> = stream::iter(discovered)
         .map(|unit| enrich_unit(&client, &tower, unit))
         .buffered(MAX_WORKERS)
@@ -201,7 +203,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         .buffer_unordered(MAX_WORKERS)
         .try_collect()
         .await?;
-    members.sort_by(|a, b| a["Id"].as_str().cmp(&b["Id"].as_str()));
+    members.sort_by(|left, right| left["Id"].as_str().cmp(&right["Id"].as_str()));
     let action = format!("Collected {} OUs and {} accounts", ous.len(), members.len());
     let mut result = TaskResult::success(
         call,

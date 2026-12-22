@@ -14,32 +14,32 @@ async fn tags(client: &aws_sdk_organizations::Client, id: &str) -> RunResult<Val
     }
     Ok(tags)
 }
-fn clean(s: Option<&str>) -> Option<&str> {
-    s.map(str::trim).filter(|v| !v.is_empty())
+fn clean(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|trimmed| !trimmed.is_empty())
 }
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let keys = owner_keys(call)?;
-    let org = aws_sdk_organizations::Client::new(&session.config);
-    let contacts = aws_sdk_account::Client::new(&session.config);
+    let org = session.client(aws_sdk_organizations::Client::new);
+    let contacts = session.client(aws_sdk_account::Client::new);
     let mut pages = org.list_accounts().into_paginator().send();
     let mut accounts = Vec::new();
     while let Some(page) = pages.next().await {
-        for a in page?.accounts() {
-            let id = a
+        for account in page?.accounts() {
+            let id = account
                 .id()
                 .ok_or("AWS Organizations returned an account without an Id")?;
             #[allow(deprecated)]
-            let state = a
+            let state = account
                 .state()
-                .map(|s| s.as_str())
-                .or_else(|| a.status().map(|s| s.as_str()));
-            if state.is_some_and(|s| s != "ACTIVE") {
+                .map(|state| state.as_str())
+                .or_else(|| account.status().map(|status| status.as_str()));
+            if state.is_some_and(|state| state != "ACTIVE") {
                 continue;
             }
             let mut warnings = Vec::new();
-            let tags = tags(&org, id).await.unwrap_or_else(|e| {
+            let tags = tags(&org, id).await.unwrap_or_else(|error| {
                 warnings.push(format!(
-                    "Unable to collect Organizations tags for account {id}: {e}"
+                    "Unable to collect Organizations tags for account {id}: {error}"
                 ));
                 json!({})
             });
@@ -56,26 +56,35 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
                 .set_account_id((id != call.execution_target_id).then(|| id.to_owned()));
             match request.send().await {
                 Ok(reply) => {
-                    if let Some(c) = reply.alternate_contact() {
-                        let fields = [clean(c.name()), clean(c.title()), clean(c.email_address())];
+                    if let Some(alternate_contact) = reply.alternate_contact() {
+                        let fields = [
+                            clean(alternate_contact.name()),
+                            clean(alternate_contact.title()),
+                            clean(alternate_contact.email_address()),
+                        ];
                         if fields.iter().any(Option::is_some) {
                             contact = json!({"name":fields[0],"title":fields[1],"email":fields[2]});
                         }
                     }
                 }
-                Err(e)
-                    if e.as_service_error()
-                        .is_some_and(|e| e.is_resource_not_found_exception()) => {}
-                Err(e) => warnings.push(format!(
+                Err(error)
+                    if error.as_service_error().is_some_and(|service_error| {
+                        service_error.is_resource_not_found_exception()
+                    }) => {}
+                Err(error) => warnings.push(format!(
                     "Unable to collect Operations contact for account {id}: {}",
-                    DisplayErrorContext(e)
+                    service_error("GetAlternateContact", error)
                 )),
             }
-            accounts.push(json!({"account_id":id,"account_name":a.name().unwrap_or(id),"email":a.email(),"state":state,
+            accounts.push(json!({"account_id":id,"account_name":account.name().unwrap_or(id),"email":account.email(),"state":state,
             "tags":tags,"ownership_tags":owners,"operations_contact":contact,"warnings":warnings}));
         }
     }
-    accounts.sort_by(|a, b| a["account_id"].as_str().cmp(&b["account_id"].as_str()));
+    accounts.sort_by(|left, right| {
+        left["account_id"]
+            .as_str()
+            .cmp(&right["account_id"].as_str())
+    });
     done(
         call,
         json!({"accounts":accounts}),

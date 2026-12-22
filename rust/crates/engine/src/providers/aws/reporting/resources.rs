@@ -29,7 +29,7 @@ fn kind(arn: &str) -> String {
 }
 
 async fn ownership(session: &RegionalSession, keys: &[&str]) -> RunResult<Value> {
-    let client = aws_sdk_resourcegroupstagging::Client::new(&session.config);
+    let client = session.client(aws_sdk_resourcegroupstagging::Client::new);
     let mut query = client.get_resources();
     for filter in [
         "ec2:instance",
@@ -58,7 +58,7 @@ async fn ownership(session: &RegionalSession, keys: &[&str]) -> RunResult<Value>
                 if let Some(tag) = entry
                     .tags()
                     .iter()
-                    .find(|t| t.key() == key && !t.value().trim().is_empty())
+                    .find(|tag| tag.key() == key && !tag.value().trim().is_empty())
                 {
                     if tags.as_object().unwrap().is_empty() {
                         *counts.entry(tag.value().to_owned()).or_default() += 1;
@@ -73,7 +73,11 @@ async fn ownership(session: &RegionalSession, keys: &[&str]) -> RunResult<Value>
             }
         }
     }
-    owned.sort_by(|a, b| a["resource_arn"].as_str().cmp(&b["resource_arn"].as_str()));
+    owned.sort_by(|left, right| {
+        left["resource_arn"]
+            .as_str()
+            .cmp(&right["resource_arn"].as_str())
+    });
     Ok(
         json!({"owner_counts":counts,"tagged_resource_count":tagged,"recognized_owner_resource_count":owned.len(),"owned_resources":owned}),
     )
@@ -92,9 +96,8 @@ macro_rules! count_pages {
 }
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let keys = owner_keys(call)?;
-    let cfg = &session.config;
-    let ec2 = session.ec2.get_or_init(|| aws_sdk_ec2::Client::new(cfg));
-    let ecs = aws_sdk_ecs::Client::new(cfg);
+    let ec2 = session.client(aws_sdk_ec2::Client::new);
+    let ecs = session.client(aws_sdk_ecs::Client::new);
     let mut warnings = Vec::new();
     let mut counts = BTreeMap::new();
     macro_rules! record {
@@ -102,8 +105,8 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
             let result: RunResult<usize> = async { Ok($value) }.await;
             counts.insert(
                 $key,
-                result.unwrap_or_else(|e| {
-                    warnings.push(format!("Unable to count {}: {e}", $label));
+                result.unwrap_or_else(|error| {
+                    warnings.push(format!("Unable to count {}: {error}", $label));
                     0
                 }),
             );
@@ -139,14 +142,19 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         "rds_instances",
         "RDS instances",
         count_pages!(
-            aws_sdk_rds::Client::new(cfg).describe_db_instances(),
+            session
+                .client(aws_sdk_rds::Client::new)
+                .describe_db_instances(),
             db_instances
         )
     );
     record!(
         "lambda_functions",
         "Lambda functions",
-        count_pages!(aws_sdk_lambda::Client::new(cfg).list_functions(), functions)
+        count_pages!(
+            session.client(aws_sdk_lambda::Client::new).list_functions(),
+            functions
+        )
     );
     record!(
         "ecs_clusters",
@@ -166,20 +174,25 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
     record!(
         "eks_clusters",
         "EKS clusters",
-        count_pages!(aws_sdk_eks::Client::new(cfg).list_clusters(), clusters)
+        count_pages!(
+            session.client(aws_sdk_eks::Client::new).list_clusters(),
+            clusters
+        )
     );
     record!(
         "load_balancers",
         "load balancers",
         count_pages!(
-            aws_sdk_elasticloadbalancingv2::Client::new(cfg).describe_load_balancers(),
+            session
+                .client(aws_sdk_elasticloadbalancingv2::Client::new)
+                .describe_load_balancers(),
             load_balancers
         )
     );
     let total = counts.values().sum::<usize>();
     let complete = warnings.is_empty();
-    let mut owners=ownership(session,&keys).await.unwrap_or_else(|e|{
-        warnings.push(format!("Unable to collect resource ownership tags: {e}"));
+    let mut owners=ownership(session,&keys).await.unwrap_or_else(|error|{
+        warnings.push(format!("Unable to collect resource ownership tags: {error}"));
         json!({"owner_counts":{},"tagged_resource_count":0,"recognized_owner_resource_count":0,"owned_resources":[]})
     });
     owners["resources_without_recognized_owner_count"] = json!(

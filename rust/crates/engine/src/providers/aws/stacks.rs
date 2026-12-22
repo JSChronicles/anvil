@@ -8,16 +8,19 @@ async fn describe(client: &Client, id: &str) -> RunResult<Option<Stack>> {
         Ok(response) => Ok(response
             .stacks()
             .first()
-            .filter(|stack| stack.stack_status().map(|v| v.as_str()) != Some("DELETE_COMPLETE"))
+            .filter(|stack| {
+                stack.stack_status().map(|status| status.as_str()) != Some("DELETE_COMPLETE")
+            })
             .cloned()),
-        Err(e)
-            if e.as_service_error()
-                .and_then(|e| e.message())
-                .is_some_and(|m| m.contains("does not exist")) =>
+        Err(error)
+            if error
+                .as_service_error()
+                .and_then(|service_error| service_error.message())
+                .is_some_and(|message| message.contains("does not exist")) =>
         {
             Ok(None)
         }
-        Err(e) => Err(service_error("DescribeStacks", e).into()),
+        Err(error) => Err(service_error("DescribeStacks", error).into()),
     }
 }
 
@@ -31,7 +34,7 @@ async fn wait(client: &Client, id: &str) -> RunResult<()> {
         };
         if stack
             .stack_status()
-            .is_some_and(|s| s.as_str() == "DELETE_FAILED")
+            .is_some_and(|status| status.as_str() == "DELETE_FAILED")
         {
             return Err("DELETE_FAILED".into());
         }
@@ -47,7 +50,7 @@ async fn delete(client: &Client, id: &str, stack: &Stack, retain: bool) -> RunRe
         .stack_name(id)
         .send()
         .await
-        .map_err(|e| service_error("DeleteStack", e))?;
+        .map_err(|error| service_error("DeleteStack", error))?;
     let mut retained = Vec::new();
     if let Err(error) = wait(client, id).await {
         if !retain {
@@ -60,11 +63,11 @@ async fn delete(client: &Client, id: &str, stack: &Stack, retain: bool) -> RunRe
             .stack_name(id)
             .send()
             .await
-            .map_err(|e| service_error("DescribeStackResources", e))?;
+            .map_err(|error| service_error("DescribeStackResources", error))?;
         for resource in response.stack_resources() {
             if resource
                 .resource_status()
-                .is_some_and(|s| s.as_str() == "DELETE_FAILED")
+                .is_some_and(|status| status.as_str() == "DELETE_FAILED")
             {
                 retained.push(
                     resource
@@ -83,9 +86,9 @@ async fn delete(client: &Client, id: &str, stack: &Stack, retain: bool) -> RunRe
             .set_retain_resources(Some(retained.clone()))
             .send()
             .await
-            .map_err(|e| service_error("DeleteStack", e))?;
-        wait(client, id).await.map_err(|e| {
-            format!("'{name}' still failed to delete after retaining {retained:?}: {e}")
+            .map_err(|error| service_error("DeleteStack", error))?;
+        wait(client, id).await.map_err(|error| {
+            format!("'{name}' still failed to delete after retaining {retained:?}: {error}")
         })?;
     }
     Ok(json!({
@@ -96,14 +99,14 @@ async fn delete(client: &Client, id: &str, stack: &Stack, retain: bool) -> RunRe
     }))
 }
 
-pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let account = &call.execution_target_id;
     let invalid_mapping = "remove_cloudformation_stack requires metadata.stack_ids_by_account to be a non-empty mapping of account ID to an array of stack IDs";
     let mapping = call
         .metadata
         .get("stack_ids_by_account")
         .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())
+        .filter(|metadata| !metadata.is_empty())
         .ok_or(invalid_mapping)?;
     let message = format!(
         "remove_cloudformation_stack requires metadata.stack_ids_by_account['{account}'] to be an array of non-empty strings"
@@ -115,15 +118,15 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
                 value
                     .as_str()
                     .map(str::trim)
-                    .filter(|v| !v.is_empty())
+                    .filter(|value| !value.is_empty())
                     .ok_or_else(|| message.clone())?,
             );
         }
     }
     let retain = call.metadata.get("force_retain_stuck_resources")
-        .map(|v| v.as_bool().ok_or("remove_cloudformation_stack metadata.force_retain_stuck_resources must be a boolean"))
+        .map(|value| value.as_bool().ok_or("remove_cloudformation_stack metadata.force_retain_stuck_resources must be a boolean"))
         .transpose()?.unwrap_or(false);
-    let client = Client::new(&s.config);
+    let client = session.client(Client::new);
     let (mut planned, mut removed, mut skipped, mut failed) = (0, vec![], vec![], vec![]);
     for &id in &ids {
         let outcome = match describe(&client, id).await {
@@ -136,11 +139,11 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
                 continue;
             }
             Ok(Some(stack)) => delete(&client, id, &stack, retain).await,
-            Err(e) => Err(e),
+            Err(error) => Err(error),
         };
         match outcome {
             Ok(row) => removed.push(row),
-            Err(e) => failed.push(json!({"stack_id": id, "error": e.to_string()})),
+            Err(error) => failed.push(json!({"stack_id": id, "error": error.to_string()})),
         }
     }
     let action = if call.dry_run {

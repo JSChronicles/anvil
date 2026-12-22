@@ -18,7 +18,7 @@ macro_rules! collect {
         let mut pages = $request.into_paginator().send();
         while let Some(page) = pages.next().await {
             rows.extend(
-                page.map_err(|e| service_error($operation, e))?
+                page.map_err(|error| service_error($operation, error))?
                     .$field()
                     .iter()
                     .cloned(),
@@ -78,7 +78,7 @@ async fn inspect(client: &Client, id: &str) -> RunResult<Value> {
                 vpc_endpoints
             ),
             item,
-            item.state().map(|s| s.as_str()) != Some("deleted"),
+            item.state().map(|state| state.as_str()) != Some("deleted"),
             vpc_endpoint_id
         ),
     );
@@ -93,7 +93,7 @@ async fn inspect(client: &Client, id: &str) -> RunResult<Value> {
                 transit_gateway_vpc_attachments
             ),
             item,
-            item.state().map(|s| s.as_str()) != Some("deleted"),
+            item.state().map(|state| state.as_str()) != Some("deleted"),
             transit_gateway_attachment_id
         ),
     );
@@ -122,7 +122,7 @@ async fn inspect(client: &Client, id: &str) -> RunResult<Value> {
                 nat_gateways
             ),
             item,
-            item.state().map(|s| s.as_str()) != Some("deleted"),
+            item.state().map(|state| state.as_str()) != Some("deleted"),
             nat_gateway_id
         ),
     );
@@ -135,9 +135,10 @@ async fn inspect(client: &Client, id: &str) -> RunResult<Value> {
                 egress_only_internet_gateways
             ),
             item,
-            item.attachments().iter().any(
-                |a| a.vpc_id() == Some(id) && a.state().map(|s| s.as_str()) != Some("detached")
-            ),
+            item.attachments()
+                .iter()
+                .any(|attachment| attachment.vpc_id() == Some(id)
+                    && attachment.state().map(|state| state.as_str()) != Some("detached")),
             egress_only_internet_gateway_id
         ),
     );
@@ -178,7 +179,10 @@ async fn inspect(client: &Client, id: &str) -> RunResult<Value> {
                 route_tables
             ),
             item,
-            !item.associations().iter().any(|a| a.main() == Some(true)),
+            !item
+                .associations()
+                .iter()
+                .any(|association| association.main() == Some(true)),
             route_table_id
         ),
     );
@@ -187,15 +191,16 @@ async fn inspect(client: &Client, id: &str) -> RunResult<Value> {
         .filters(filter("attachment.vpc-id", id))
         .send()
         .await
-        .map_err(|e| service_error("DescribeVpnGateways", e))?;
+        .map_err(|error| service_error("DescribeVpnGateways", error))?;
     add(
         "vpn_gateways",
         ids!(
             vpn.vpn_gateways(),
             item,
-            item.vpc_attachments().iter().any(
-                |a| a.vpc_id() == Some(id) && a.state().map(|s| s.as_str()) != Some("detached")
-            ),
+            item.vpc_attachments()
+                .iter()
+                .any(|attachment| attachment.vpc_id() == Some(id)
+                    && attachment.state().map(|state| state.as_str()) != Some("detached")),
             vpn_gateway_id
         ),
     );
@@ -211,7 +216,9 @@ async fn inspect(client: &Client, id: &str) -> RunResult<Value> {
             ),
             item,
             !matches!(
-                item.status().and_then(|s| s.code()).map(|s| s.as_str()),
+                item.status()
+                    .and_then(|state| state.code())
+                    .map(|state| state.as_str()),
                 Some("deleted" | "failed" | "expired" | "rejected")
             ),
             vpc_peering_connection_id
@@ -251,7 +258,7 @@ async fn delete(
             .subnet_id(subnet)
             .send()
             .await
-            .map_err(|e| service_error("DeleteSubnet", e))?;
+            .map_err(|error| service_error("DeleteSubnet", error))?;
         steps.push(format!("Deleted subnet {subnet}"));
     }
     for gateway in finding["internet_gateways"]
@@ -265,14 +272,14 @@ async fn delete(
             .vpc_id(id)
             .send()
             .await
-            .map_err(|e| service_error("DetachInternetGateway", e))?;
+            .map_err(|error| service_error("DetachInternetGateway", error))?;
         steps.push(format!("Detached internet gateway {gateway}"));
         client
             .delete_internet_gateway()
             .internet_gateway_id(gateway)
             .send()
             .await
-            .map_err(|e| service_error("DeleteInternetGateway", e))?;
+            .map_err(|error| service_error("DeleteInternetGateway", error))?;
         steps.push(format!("Deleted internet gateway {gateway}"));
     }
     client
@@ -280,7 +287,7 @@ async fn delete(
         .vpc_id(id)
         .send()
         .await
-        .map_err(|e| service_error("DeleteVpc", e))?;
+        .map_err(|error| service_error("DeleteVpc", error))?;
     steps.push(format!("Deleted VPC {id}"));
     Ok(())
 }
@@ -300,7 +307,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
     if !call.dry_run && selected.is_none() && !all {
         return Err("remove_default_vpc metadata.all_default_vpcs is false. Remove it or supply metadata.vpcs.".into());
     }
-    let client = session.ec2.get_or_init(|| Client::new(&session.config));
+    let client = session.client(Client::new);
     let mut matches = BTreeMap::new();
     let mut unmatched: BTreeSet<_> = selected.iter().flatten().cloned().collect();
     for vpc in collect!(
@@ -334,7 +341,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
     let mut actions = Vec::new();
     let mut failure = None;
     for (id, name) in matches {
-        let mut finding = match inspect(client, &id).await {
+        let mut finding = match inspect(&client, &id).await {
             Ok(finding) => finding,
             Err(error) => {
                 failure = Some(format!(
@@ -355,7 +362,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
             actions.push(format!("(dry-run) Would delete default VPC {id}"));
         } else {
             let mut steps = Vec::new();
-            let deleted = delete(client, &id, &finding, &mut steps).await;
+            let deleted = delete(&client, &id, &finding, &mut steps).await;
             finding["completed_steps"] = json!(steps);
             match deleted {
                 Ok(()) => {

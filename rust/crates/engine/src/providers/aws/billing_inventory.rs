@@ -1,7 +1,5 @@
 //! Account domain billing and configured-target Storage Lens exports.
-use super::{
-    Invocation, Region, RegionalSession, RunResult, TaskResult, cleanup::finish, service_error,
-};
+use super::{Invocation, RegionalSession, RunResult, TaskResult, cleanup::finish, service_error};
 use aws_credential_types::{Credentials, provider::SharedCredentialsProvider};
 use aws_sdk_s3::Client as S3;
 use aws_smithy_types::DateTime;
@@ -28,18 +26,12 @@ fn round(value: f64) -> f64 {
     (value * 100.0).round_ties_even() / 100.0
 }
 pub(super) async fn domains(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let config = session
-        .config
-        .clone()
-        .into_builder()
-        .region(Region::new("us-east-1"))
-        .build();
-    let client = aws_sdk_route53domains::Client::new(&config);
+    let client = session.client_in("us-east-1", aws_sdk_route53domains::Client::new);
     let mut domains = Vec::new();
     let mut pages = client.list_domains().into_paginator().send();
     while let Some(page) = pages.next().await {
         domains.extend(
-            page.map_err(|e| service_error("ListDomains", e))?
+            page.map_err(|error| service_error("ListDomains", error))?
                 .domains()
                 .iter()
                 .cloned(),
@@ -50,7 +42,7 @@ pub(super) async fn domains(call: &Invocation, session: &RegionalSession) -> Run
         let mut pages = client.view_billing().into_paginator().send();
         while let Some(page) = pages.next().await {
             for record in page
-                .map_err(|e| service_error("ViewBilling", e))?
+                .map_err(|error| service_error("ViewBilling", error))?
                 .billing_records()
             {
                 if let (Some(name), Some(date)) = (record.domain_name(), record.bill_date()) {
@@ -93,12 +85,12 @@ async fn s3_for_bucket(
     role: &str,
 ) -> RunResult<S3> {
     if account == call.execution_target_id {
-        return Ok(S3::new(&session.config));
+        return Ok(session.client(S3::new));
     }
     let partition = call
         .aws_session
         .as_ref()
-        .and_then(|s| s.partition.as_deref())
+        .and_then(|aws_session| aws_session.partition.as_deref())
         .unwrap_or(if call.region.starts_with("cn-") {
             "aws-cn"
         } else if call.region.starts_with("us-gov-") {
@@ -106,13 +98,14 @@ async fn s3_for_bucket(
         } else {
             "aws"
         });
-    let reply = aws_sdk_sts::Client::new(&session.config)
+    let reply = session
+        .client(aws_sdk_sts::Client::new)
         .assume_role()
         .role_arn(format!("arn:{partition}:iam::{account}:role/{role}"))
         .role_session_name("AnvilStorageLens")
         .send()
         .await
-        .map_err(|e| service_error("AssumeRole", e))?;
+        .map_err(|error| service_error("AssumeRole", error))?;
     let creds = reply
         .credentials()
         .ok_or("STS did not return credentials")?;
@@ -138,7 +131,7 @@ async fn object(client: &S3, bucket: &str, key: &str) -> RunResult<Vec<u8>> {
         .key(key)
         .send()
         .await
-        .map_err(|e| service_error("GetObject", e))?;
+        .map_err(|error| service_error("GetObject", error))?;
     Ok(result.body.collect().await?.into_bytes().to_vec())
 }
 async fn latest(
@@ -155,7 +148,7 @@ async fn latest(
         .send();
     while let Some(page) = pages.next().await {
         for item in page
-            .map_err(|e| service_error("ListObjectsV2", e))?
+            .map_err(|error| service_error("ListObjectsV2", error))?
             .contents()
         {
             let Some(key) = item
@@ -273,7 +266,7 @@ fn collect_csv(
         }
         let amount = row
             .get(value)
-            .filter(|v| !v.is_empty())
+            .filter(|value| !value.is_empty())
             .unwrap_or("0")
             .replace(',', "")
             .trim()
@@ -364,7 +357,7 @@ pub(super) async fn storage(call: &Invocation, session: &RegionalSession) -> Run
         call.metadata
             .get(key)
             .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
+            .filter(|value| !value.is_empty())
             .ok_or_else(|| format!("list_storage_lens_usage requires metadata.{key} (str)"))
     };
     let bucket = field("bucket")?;
@@ -373,7 +366,7 @@ pub(super) async fn storage(call: &Invocation, session: &RegionalSession) -> Run
         None => "OrganizationAccountAccessRole",
         Some(value) => value
             .as_str()
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .ok_or("metadata.role_name must be a string")?,
     };
     let orgs = call

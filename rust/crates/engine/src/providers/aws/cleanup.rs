@@ -7,18 +7,18 @@ pub(super) fn selectors(call: &Invocation, key: &str) -> RunResult<Vec<String>> 
     let raw = call
         .metadata
         .get(key)
-        .filter(|v| !v.is_null())
+        .filter(|value| !value.is_null())
         .ok_or_else(|| format!("{task} requires metadata.{key} to be a non-empty array"))?;
     let values = raw
         .as_array()
-        .filter(|a| !a.is_empty())
+        .filter(|items| !items.is_empty())
         .ok_or_else(|| format!("{task} expects metadata.{key} to be a non-empty array"))?;
     let mut names = Vec::new();
     for value in values {
         let name = value
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .ok_or_else(|| {
                 format!("{task} expects metadata.{key} to contain only non-empty strings")
             })?

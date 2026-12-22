@@ -2,8 +2,8 @@ use super::*;
 
 fn merge(counts: &mut BTreeMap<String, usize>, value: &Value) {
     for (key, value) in value.as_object().into_iter().flatten() {
-        if let Some(n) = value.as_u64() {
-            *counts.entry(key.clone()).or_default() += n as usize;
+        if let Some(number) = value.as_u64() {
+            *counts.entry(key.clone()).or_default() += number as usize;
         }
     }
 }
@@ -16,7 +16,7 @@ fn aggregate(id: &str, regional: &[Value]) -> Value {
     let (mut recognized, mut missing) = (0, 0);
     let mut complete = true;
     let mut found = false;
-    for row in regional.iter().filter(|r| r["account_id"] == id) {
+    for row in regional.iter().filter(|record| record["account_id"] == id) {
         found = true;
         complete &= row["resource_count_complete"] == true;
         if let Some(region) = row["region"].as_str() {
@@ -36,7 +36,7 @@ fn aggregate(id: &str, regional: &[Value]) -> Value {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|r| r.is_object()),
+                .filter(|record| record.is_object()),
         );
         warnings.extend(row["warnings"].as_array().into_iter().flatten().cloned());
     }
@@ -47,7 +47,11 @@ fn aggregate(id: &str, regional: &[Value]) -> Value {
         )));
     }
     regions.sort();
-    owned.sort_by(|a, b| a["resource_arn"].as_str().cmp(&b["resource_arn"].as_str()));
+    owned.sort_by(|left, right| {
+        left["resource_arn"]
+            .as_str()
+            .cmp(&right["resource_arn"].as_str())
+    });
     let total = counts.values().sum::<usize>();
     json!({"regions_scanned":regions,"resource_count":total,"resource_counts":counts,
         "resource_score":resources::score(total,complete),"resource_count_complete":complete,
@@ -125,10 +129,10 @@ fn assess(
     let mut recommendation = message.to_owned();
     if status != "ACTIVE" {
         let mut parts = Vec::new();
-        if let Some(name) = contact["name"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(name) = contact["name"].as_str().filter(|text| !text.is_empty()) {
             parts.push(name.to_owned());
         }
-        if let Some(email) = contact["email"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(email) = contact["email"].as_str().filter(|text| !text.is_empty()) {
             parts.push(format!("<{email}>"));
         }
         if !parts.is_empty() {
@@ -154,7 +158,7 @@ pub(super) fn run(call: &Invocation) -> RunResult<TaskResult> {
     let data = &call.dependency_data;
     let costs = data
         .get("costs")
-        .filter(|v| v.is_object())
+        .filter(|value| value.is_object())
         .ok_or("inactive_account_report requires dependency_data.costs")?;
     let empty = json!({});
     let activity = data.get("activity").unwrap_or(&empty);

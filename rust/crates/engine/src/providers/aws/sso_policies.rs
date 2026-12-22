@@ -1,5 +1,5 @@
 //! Identity Center policies belong to the configured target, not each member account.
-use super::{Invocation, Region, RegionalSession, RunResult, TaskResult, service_error};
+use super::{Invocation, RegionalSession, RunResult, TaskResult, service_error};
 use anvil_task_contract::TaskStatus;
 use aws_sdk_ssoadmin::Client;
 use futures_util::{StreamExt, stream};
@@ -16,7 +16,7 @@ pub(super) async fn permission_sets(
         .send();
     let mut sets = Vec::new();
     while let Some(page) = pages.next().await {
-        let page = page.map_err(|e| service_error("ListPermissionSets", e))?;
+        let page = page.map_err(|error| service_error("ListPermissionSets", error))?;
         sets.extend_from_slice(page.permission_sets());
     }
     Ok(sets)
@@ -29,7 +29,7 @@ async fn collect(client: &Client, instance: &str, arn: &str) -> Result<Option<Va
         .permission_set_arn(arn)
         .send()
         .await
-        .map_err(|e| service_error("DescribePermissionSet", e))?;
+        .map_err(|error| service_error("DescribePermissionSet", error))?;
     let name = description
         .permission_set()
         .and_then(|set| set.name())
@@ -40,7 +40,7 @@ async fn collect(client: &Client, instance: &str, arn: &str) -> Result<Option<Va
         .permission_set_arn(arn)
         .send()
         .await
-        .map_err(|e| service_error("GetInlinePolicyForPermissionSet", e))?;
+        .map_err(|error| service_error("GetInlinePolicyForPermissionSet", error))?;
     let Some(raw) = response.inline_policy().filter(|raw| !raw.is_empty()) else {
         return Ok(None);
     };
@@ -60,15 +60,12 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         Some(value) => value.as_str().map(str::trim).filter(|name| !name.is_empty())
             .ok_or("get_aws_sso_inline_policies expects metadata.identity_center_region to be a non-empty string")?,
     };
-    let config = aws_sdk_ssoadmin::config::Builder::from(&session.config)
-        .region(Region::new(region.to_owned()))
-        .build();
-    let client = Client::from_conf(config);
+    let client = session.client_in(region, Client::new);
     let mut pages = client.list_instances().into_paginator().send();
     let mut work = Vec::new();
     let mut errors = Vec::new();
     while let Some(page) = pages.next().await {
-        let page = page.map_err(|e| service_error("ListInstances", e))?;
+        let page = page.map_err(|error| service_error("ListInstances", error))?;
         for instance in page
             .instances()
             .iter()
@@ -92,19 +89,19 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
             Err(error) => errors.push(json!({"permission_set_arn": arn, "error": error})),
         }
     }
-    policies.sort_by(|a, b| {
-        a["PermissionSetArn"]
+    policies.sort_by(|left, right| {
+        left["PermissionSetArn"]
             .as_str()
-            .cmp(&b["PermissionSetArn"].as_str())
+            .cmp(&right["PermissionSetArn"].as_str())
     });
-    errors.sort_by(|a, b| {
-        a["instance_arn"]
+    errors.sort_by(|left, right| {
+        left["instance_arn"]
             .as_str()
-            .cmp(&b["instance_arn"].as_str())
+            .cmp(&right["instance_arn"].as_str())
             .then_with(|| {
-                a["permission_set_arn"]
+                left["permission_set_arn"]
                     .as_str()
-                    .cmp(&b["permission_set_arn"].as_str())
+                    .cmp(&right["permission_set_arn"].as_str())
             })
     });
     let count = policies.len();

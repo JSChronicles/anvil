@@ -1,6 +1,6 @@
 //! Identity Center assignment inventory and unused permission set deprovisioning.
 use super::{
-    Invocation, Region, RegionalSession, RunResult, TaskResult,
+    Invocation, RegionalSession, RunResult, TaskResult,
     cleanup::{finish, selectors},
     service_error,
     sso_policies::permission_sets,
@@ -18,12 +18,12 @@ use std::{
 };
 
 fn option<'a>(call: &'a Invocation, key: &str) -> RunResult<Option<&'a str>> {
-    match call.metadata.get(key).filter(|v| !v.is_null()) {
+    match call.metadata.get(key).filter(|value| !value.is_null()) {
         None => Ok(None),
         Some(value) => value
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .map(Some)
             .ok_or_else(|| {
                 format!(
@@ -39,10 +39,14 @@ async fn active(client: &Client) -> RunResult<Option<InstanceMetadata>> {
     let mut pages = client.list_instances().into_paginator().send();
     while let Some(page) = pages.next().await {
         if let Some(instance) = page
-            .map_err(|e| service_error("ListInstances", e))?
+            .map_err(|error| service_error("ListInstances", error))?
             .instances()
             .iter()
-            .find(|i| i.status().is_some_and(|s| s.as_str() == "ACTIVE"))
+            .find(|instance| {
+                instance
+                    .status()
+                    .is_some_and(|status| status.as_str() == "ACTIVE")
+            })
         {
             return Ok(Some(instance.clone()));
         }
@@ -60,7 +64,7 @@ async fn provisioned(client: &Client, instance: &str, account: &str) -> RunResul
         .send();
     while let Some(page) = pages.next().await {
         sets.extend_from_slice(
-            page.map_err(|e| service_error("ListPermissionSetsProvisionedToAccount", e))?
+            page.map_err(|error| service_error("ListPermissionSetsProvisionedToAccount", error))?
                 .permission_sets(),
         );
     }
@@ -82,7 +86,7 @@ async fn has_assignments(
         .send();
     while let Some(page) = pages.next().await {
         if !page
-            .map_err(|e| service_error("ListAccountAssignments", e))?
+            .map_err(|error| service_error("ListAccountAssignments", error))?
             .account_assignments()
             .is_empty()
         {
@@ -108,7 +112,9 @@ async fn principal_name(
         {
             Ok(response) => Ok(response.display_name().map(str::to_owned)),
             Err(error)
-                if error.as_service_error().and_then(|e| e.code())
+                if error
+                    .as_service_error()
+                    .and_then(|service_error| service_error.code())
                     == Some("ResourceNotFoundException") =>
             {
                 Ok(None)
@@ -133,7 +139,9 @@ async fn principal_name(
                 .to_owned(),
             )),
             Err(error)
-                if error.as_service_error().and_then(|e| e.code())
+                if error
+                    .as_service_error()
+                    .and_then(|service_error| service_error.code())
                     == Some("ResourceNotFoundException") =>
             {
                 Ok(None)
@@ -167,13 +175,13 @@ async fn inventory(
     let owner = instance
         .owner_account_id()
         .unwrap_or(&call.execution_target_id);
-    let store = Store::new(&session.config);
-    let organizations = aws_sdk_organizations::Client::new(&session.config);
+    let store = session.client(Store::new);
+    let organizations = session.client(aws_sdk_organizations::Client::new);
     let mut accounts = Vec::new();
     let mut pages = organizations.list_accounts().into_paginator().send();
     while let Some(page) = pages.next().await {
         for account in page
-            .map_err(|e| service_error("ListAccounts", e))?
+            .map_err(|error| service_error("ListAccounts", error))?
             .accounts()
         {
             #[allow(deprecated)]
@@ -201,10 +209,10 @@ async fn inventory(
             .permission_set_arn(&arn)
             .send()
             .await
-            .map_err(|e| service_error("DescribePermissionSet", e))?;
+            .map_err(|error| service_error("DescribePermissionSet", error))?;
         let name = response
             .permission_set()
-            .and_then(|s| s.name())
+            .and_then(|permission_set| permission_set.name())
             .unwrap_or(&arn)
             .to_owned();
         set_names.insert(arn, name);
@@ -263,10 +271,10 @@ async fn inventory(
                     "assigned_to_groups":groups, "assigned_to_users":users
                 }));
             }
-            sets.sort_by(|a, b| {
-                a["permission_set"]
+            sets.sort_by(|left, right| {
+                left["permission_set"]
                     .as_str()
-                    .cmp(&b["permission_set"].as_str())
+                    .cmp(&right["permission_set"].as_str())
             });
             Ok(sets)
         }
@@ -276,8 +284,8 @@ async fn inventory(
             Err(error) => errors.push(json!({"account_name":name,"service":format!("account {account}"),"error":format!("ClientError: {error}")})),
         }
     }
-    result_accounts.sort_by_key(|a| {
-        a["account_name"]
+    result_accounts.sort_by_key(|account| {
+        account["account_name"]
             .as_str()
             .unwrap_or_default()
             .to_lowercase()
@@ -309,12 +317,12 @@ async fn wait_assignment(
                 .account_assignment_creation_request_id(request)
                 .send()
                 .await
-                .map_err(|e| service_error("DescribeAccountAssignmentCreationStatus", e))?;
+                .map_err(|error| service_error("DescribeAccountAssignmentCreationStatus", error))?;
             let status = response
                 .account_assignment_creation_status()
                 .ok_or("missing creation status")?;
             (
-                status.status().map(|s| s.as_str().to_owned()),
+                status.status().map(|status| status.as_str().to_owned()),
                 status.failure_reason().map(str::to_owned),
             )
         } else {
@@ -324,12 +332,12 @@ async fn wait_assignment(
                 .account_assignment_deletion_request_id(request)
                 .send()
                 .await
-                .map_err(|e| service_error("DescribeAccountAssignmentDeletionStatus", e))?;
+                .map_err(|error| service_error("DescribeAccountAssignmentDeletionStatus", error))?;
             let status = response
                 .account_assignment_deletion_status()
                 .ok_or("missing deletion status")?;
             (
-                status.status().map(|s| s.as_str().to_owned()),
+                status.status().map(|status| status.as_str().to_owned()),
                 status.failure_reason().map(str::to_owned),
             )
         };
@@ -369,7 +377,7 @@ async fn remove(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
     if !call.dry_run && principal_id.is_none() {
         return Err("temporary_principal_id is required for live runs".into());
     }
-    let instance=active(client).await?.filter(|i|i.owner_account_id()==Some(call.execution_target_id.as_str())).ok_or("remove_unused_assigned_permission_set requires the active Identity Center instance owner")?;
+    let instance=active(client).await?.filter(|instance|instance.owner_account_id()==Some(call.execution_target_id.as_str())).ok_or("remove_unused_assigned_permission_set requires the active Identity Center instance owner")?;
     let instance = instance.instance_arn().ok_or("missing instance ARN")?;
     let mut candidates = Vec::new();
     for account in accounts {
@@ -415,10 +423,10 @@ async fn remove(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
                 .principal_type(kind.clone())
                 .send()
                 .await
-                .map_err(|e| service_error("CreateAccountAssignment", e))?;
+                .map_err(|error| service_error("CreateAccountAssignment", error))?;
             let id = creation
                 .account_assignment_creation_status()
-                .and_then(|s| s.request_id())
+                .and_then(|assignment| assignment.request_id())
                 .ok_or("missing creation request ID")?;
             assignment["creation_request_id"] = json!(id);
             wait_assignment(client, instance, id, true).await?;
@@ -433,10 +441,10 @@ async fn remove(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
                 .principal_type(kind)
                 .send()
                 .await
-                .map_err(|e| service_error("DeleteAccountAssignment", e))?;
+                .map_err(|error| service_error("DeleteAccountAssignment", error))?;
             let id = deletion
                 .account_assignment_deletion_status()
-                .and_then(|s| s.request_id())
+                .and_then(|assignment| assignment.request_id())
                 .ok_or("missing deletion request ID")?;
             assignment["deletion_request_id"] = json!(id);
             wait_assignment(client, instance, id, false).await?;
@@ -467,15 +475,9 @@ async fn remove(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
 
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     if call.task_name == "list_sso_permission_assignment" {
-        inventory(call, session, &Client::new(&session.config)).await
+        inventory(call, session, &session.client(Client::new)).await
     } else {
         let region = option(call, "identity_center_region")?.unwrap_or(&call.region);
-        let config = session
-            .config
-            .clone()
-            .into_builder()
-            .region(Region::new(region.to_owned()))
-            .build();
-        remove(call, &Client::new(&config)).await
+        remove(call, &session.client_in(region, Client::new)).await
     }
 }

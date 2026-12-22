@@ -1,5 +1,5 @@
 //! Read-only AWS reporting tasks. Regional clients use the scheduler's scoped credentials.
-use super::{DisplayErrorContext, Invocation, Region, RegionalSession, RunResult, TaskResult};
+use super::{Invocation, RegionalSession, RunResult, TaskResult, service_error};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod activity;
@@ -14,7 +14,10 @@ fn accounts(call: &Invocation) -> RunResult<&[Value]> {
         .get("accounts")
         .and_then(Value::as_array)
         .ok_or_else(|| format!("{} requires dependency_data.accounts", call.task_name))?;
-    if accounts.iter().any(|a| !a["account_id"].is_string()) {
+    if accounts
+        .iter()
+        .any(|account| !account["account_id"].is_string())
+    {
         return Err(format!(
             "{} dependency_data.accounts must contain account mappings with account_id",
             call.task_name
@@ -24,7 +27,11 @@ fn accounts(call: &Invocation) -> RunResult<&[Value]> {
     Ok(accounts)
 }
 fn owner_keys(call: &Invocation) -> RunResult<Vec<&str>> {
-    let Some(value) = call.metadata.get("owner_tag_keys").filter(|v| !v.is_null()) else {
+    let Some(value) = call
+        .metadata
+        .get("owner_tag_keys")
+        .filter(|value| !value.is_null())
+    else {
         return Ok(vec![
             "Owner",
             "TechnicalOwner",
@@ -42,7 +49,7 @@ fn owner_keys(call: &Invocation) -> RunResult<Vec<&str>> {
         let key = key
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .ok_or(err)?;
         if !keys.contains(&key) {
             keys.push(key);

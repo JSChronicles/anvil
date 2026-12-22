@@ -22,7 +22,7 @@ fn patterns(
     defaults: &[&str],
 ) -> RunResult<Vec<(String, GlobMatcher)>> {
     let mut patterns = defaults.to_vec();
-    if let Some(value) = call.metadata.get(key).filter(|v| !v.is_null()) {
+    if let Some(value) = call.metadata.get(key).filter(|value| !value.is_null()) {
         let err = format!("metadata.{key} must be a list[str]");
         for pattern in value.as_array().ok_or(&*err)? {
             let pattern = pattern.as_str().ok_or(&*err)?.trim();
@@ -33,13 +33,13 @@ fn patterns(
     }
     patterns
         .into_iter()
-        .map(|p| {
-            let matcher = GlobBuilder::new(&format!("*{}*", p.to_lowercase()))
+        .map(|pattern| {
+            let matcher = GlobBuilder::new(&format!("*{}*", pattern.to_lowercase()))
                 .backslash_escape(false)
                 .allow_unclosed_class(true)
                 .build()?
                 .compile_matcher();
-            Ok((p.to_owned(), matcher))
+            Ok((pattern.to_owned(), matcher))
         })
         .collect()
 }
@@ -47,13 +47,13 @@ fn options(call: &Invocation) -> RunResult<Options<'_>> {
     let raw = call
         .metadata
         .get("athena")
-        .filter(|v| v.is_object())
+        .filter(|value| value.is_object())
         .ok_or("inactive_account_cloudtrail_signal requires metadata.athena")?;
     let required = |key: &str| {
         raw[key]
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|text| !text.is_empty())
             .ok_or_else(|| {
                 format!("inactive_account_cloudtrail_signal requires metadata.athena.{key}")
             })
@@ -62,7 +62,7 @@ fn options(call: &Invocation) -> RunResult<Options<'_>> {
         .get("workgroup")
         .map_or(Some("primary"), Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|text| !text.is_empty())
         .ok_or("metadata.athena.workgroup must be a non-empty string")?;
     let table = required("table")?;
     if table.split('.').any(str::is_empty) {
@@ -70,7 +70,7 @@ fn options(call: &Invocation) -> RunResult<Options<'_>> {
     }
     let table = table
         .split('.')
-        .map(|s| format!(r#""{}""#, s.replace('"', "\"\"")))
+        .map(|identifier| format!(r#""{}""#, identifier.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(".");
     Ok(Options {
@@ -126,9 +126,9 @@ async fn query(client: &Client, options: &Options<'_>, sql: String) -> RunResult
             .await?;
         let status = page
             .query_execution()
-            .and_then(|q| q.status())
+            .and_then(|query| query.status())
             .ok_or("missing Athena status")?;
-        match status.state().map(|s| s.as_str()) {
+        match status.state().map(|state| state.as_str()) {
             Some("SUCCEEDED") => break,
             Some(state @ ("FAILED" | "CANCELLED")) => {
                 return Err(format!(
@@ -152,27 +152,36 @@ async fn query(client: &Client, options: &Options<'_>, sql: String) -> RunResult
     let mut rows = Vec::new();
     while let Some(page) = pages.next().await {
         for row in page?.result_set().into_iter().flat_map(|set| set.rows()) {
-            let values = row.data().iter().map(|d| d.var_char_value());
+            let values = row.data().iter().map(|datum| datum.var_char_value());
             if let Some(keys) = &headers {
-                rows.push(keys.iter().cloned().zip(values.map(|v| json!(v))).collect());
+                rows.push(
+                    keys.iter()
+                        .cloned()
+                        .zip(values.map(|value| json!(value)))
+                        .collect(),
+                );
             } else {
-                headers = Some(values.map(|v| v.unwrap_or_default().to_owned()).collect());
+                headers = Some(
+                    values
+                        .map(|value| value.unwrap_or_default().to_owned())
+                        .collect(),
+                );
             }
         }
     }
     Ok(rows)
 }
 fn parse(value: &str) -> Option<DateTime<Utc>> {
-    let s = value.trim().replace(' ', "T");
-    DateTime::parse_from_rfc3339(&s)
-        .or_else(|_| DateTime::parse_from_rfc3339(&format!("{s}Z")))
+    let normalized = value.trim().replace(' ', "T");
+    DateTime::parse_from_rfc3339(&normalized)
+        .or_else(|_| DateTime::parse_from_rfc3339(&format!("{normalized}Z")))
         .ok()
-        .map(|t| t.to_utc())
+        .map(|timestamp| timestamp.to_utc())
 }
 fn timestamp(value: &Value) -> Option<String> {
-    value.as_str().map(|v| {
-        parse(v).map_or_else(
-            || v.to_owned(),
+    value.as_str().map(|text| {
+        parse(text).map_or_else(
+            || text.to_owned(),
             |dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true),
         )
     })
@@ -195,7 +204,7 @@ fn recency(value: Option<&str>) -> u32 {
 fn count(value: &Value) -> u64 {
     value
         .as_str()
-        .and_then(|s| s.parse().ok())
+        .and_then(|text| text.parse().ok())
         .unwrap_or_default()
 }
 fn signal(id: &str, rows: &[Vec<Value>; 3], options: &Options<'_>) -> Value {
@@ -212,26 +221,32 @@ fn signal(id: &str, rows: &[Vec<Value>; 3], options: &Options<'_>) -> Value {
     let mut counted = None;
     let (mut total, mut ignored) = (0, 0);
     let mut reasons = BTreeSet::new();
-    for row in rows[2].iter().filter(|r| r["recipientaccountid"] == id) {
-        let n = count(&row["event_count"]);
+    for row in rows[2]
+        .iter()
+        .filter(|record| record["recipientaccountid"] == id)
+    {
+        let event_count = count(&row["event_count"]);
         let time = timestamp(&row["last_event_time"]);
-        total += n;
+        total += event_count;
         any = any.max(time.clone());
         let mut skip = false;
         for (key, patterns) in [
             ("role_arn", &options.roles),
             ("user_agent", &options.agents),
         ] {
-            if let Some(s) = row[key].as_str().filter(|s| !s.is_empty()) {
-                let lower = s.to_lowercase();
-                if let Some((p, _)) = patterns.iter().find(|(_, m)| m.is_match(&lower)) {
+            if let Some(field_value) = row[key].as_str().filter(|text| !text.is_empty()) {
+                let lower = field_value.to_lowercase();
+                if let Some((pattern, _)) = patterns
+                    .iter()
+                    .find(|(_, matcher)| matcher.is_match(&lower))
+                {
                     skip = true;
-                    reasons.insert(p);
+                    reasons.insert(pattern);
                 }
             }
         }
         if skip {
-            ignored += n;
+            ignored += event_count;
         } else {
             counted = counted.max(time);
         }
@@ -247,7 +262,7 @@ fn signal(id: &str, rows: &[Vec<Value>; 3], options: &Options<'_>) -> Value {
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let ids: Vec<_> = accounts(call)?
         .iter()
-        .filter_map(|a| a["account_id"].as_str())
+        .filter_map(|account| account["account_id"].as_str())
         .collect();
     if ids.is_empty() {
         return Ok(TaskResult::success(call, json!({"signals_by_account":{}})));
@@ -255,7 +270,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
     let options = options(call)?;
     if ids
         .iter()
-        .any(|id| id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()))
+        .any(|id| id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()))
     {
         return Err("AWS account IDs must contain only digits".into());
     }
@@ -264,7 +279,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         .map(|id| format!("'{id}'"))
         .collect::<Vec<_>>()
         .join(", ");
-    let client = Client::new(&session.config);
+    let client = session.client(Client::new);
     let queries: RunResult<_> = async {
         let mut rows: [Vec<Value>; 3] = Default::default();
         for (slot, sql) in rows.iter_mut().zip([
@@ -287,12 +302,13 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
     for id in &ids {
         signals[*id] = match &queries {
             Ok(rows) => signal(id, rows, &options),
-            Err(e) => {
+            Err(error) => {
                 let mut row = signal(id, &Default::default(), &options);
                 row["activity_score"] = json!(50);
                 row["iam_usage_score"] = json!(50);
-                row["warnings"] =
-                    json!([format!("Centralized CloudTrail activity unavailable: {e}")]);
+                row["warnings"] = json!([format!(
+                    "Centralized CloudTrail activity unavailable: {error}"
+                )]);
                 row
             }
         };

@@ -52,7 +52,7 @@ fn rules(call: &Invocation, key: &str, required: bool) -> RunResult<Vec<(String,
     if raw.is_null() && !required {
         return Ok(Vec::new());
     }
-    let values = raw.as_array().filter(|v| !v.is_empty()).ok_or_else(|| {
+    let values = raw.as_array().filter(|value| !value.is_empty()).ok_or_else(|| {
         if required {
             format!("{task} requires metadata.runtimes to be a non-empty list of deprecated AWS runtime rules (e.g. ['python3.8', '<python3.9', 'nodejs14.x'])")
         } else {
@@ -68,7 +68,7 @@ fn rules(call: &Invocation, key: &str, required: bool) -> RunResult<Vec<(String,
 fn compile(task: &str, key: &str, value: &Value) -> RunResult<(String, Matcher)> {
     let raw = value
         .as_str()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| {
             format!("{task} requires every entry in metadata.{key} to be a non-empty string")
         })?;
@@ -120,11 +120,12 @@ fn finding(call: &Invocation, name: &str, arn: &str, runtime: &str, rule: &str) 
     })
 }
 
-pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let detect = call.task_name.starts_with("detect_");
     let include = rules(call, "runtimes", detect)?;
     let exclude = rules(call, "exclude_runtimes", false)?;
-    let mut pages = aws_sdk_lambda::Client::new(&s.config)
+    let mut pages = session
+        .client(aws_sdk_lambda::Client::new)
         .list_functions()
         .into_paginator()
         .send();
@@ -132,33 +133,34 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
     let mut groups = Map::new();
     let (mut scanned, mut excluded) = (0, 0);
     while let Some(page) = pages.next().await {
-        for f in page?.functions() {
+        for function in page?.functions() {
             scanned += 1;
-            let Some(runtime) = f.runtime().map(|r| r.as_str()) else {
+            let Some(runtime) = function.runtime().map(|runtime_kind| runtime_kind.as_str()) else {
                 continue;
             };
-            let rule = match include.iter().find(|(_, m)| m.matches(runtime)) {
+            let rule = match include.iter().find(|(_, matcher)| matcher.matches(runtime)) {
                 Some((text, _)) => text.as_str(),
                 None if include.is_empty() => "*",
                 None => continue,
             };
-            if exclude.iter().any(|(_, m)| m.matches(runtime)) {
+            if exclude.iter().any(|(_, matcher)| matcher.matches(runtime)) {
                 excluded += 1;
                 continue;
             }
             if detect {
-                if let (Some(name), Some(arn)) = (f.function_name(), f.function_arn()) {
+                if let (Some(name), Some(arn)) = (function.function_name(), function.function_arn())
+                {
                     rows.push(finding(call, name, arn, runtime, rule));
                 }
             } else {
                 let row = json!({
-                    "function_name": f.function_name().unwrap_or_default(),
-                    "function_arn": f.function_arn().unwrap_or_default(),
+                    "function_name": function.function_name().unwrap_or_default(),
+                    "function_arn": function.function_arn().unwrap_or_default(),
                     "runtime": runtime,
                     "matched_rule": rule,
-                    "description": f.description().unwrap_or_default(),
-                    "last_modified": f.last_modified().unwrap_or_default(),
-                    "code_size": f.code_size()
+                    "description": function.description().unwrap_or_default(),
+                    "last_modified": function.last_modified().unwrap_or_default(),
+                    "code_size": function.code_size()
                 });
                 groups
                     .entry(runtime)
@@ -182,15 +184,17 @@ pub(super) async fn run(call: &Invocation, s: &RegionalSession) -> RunResult<Tas
     } else {
         let counts: Map<_, _> = groups
             .iter()
-            .map(|(k, v)| (k.clone(), json!(v.as_array().unwrap().len())))
+            .map(|(runtime, functions)| {
+                (runtime.clone(), json!(functions.as_array().unwrap().len()))
+            })
             .collect();
         let display = counts
             .iter()
-            .map(|(k, v)| format!("'{k}': {v}"))
+            .map(|(runtime, count)| format!("'{runtime}': {count}"))
             .collect::<Vec<_>>()
             .join(", ");
         let sorted = |rules: Vec<(String, Matcher)>| {
-            let mut names: Vec<_> = rules.into_iter().map(|(k, _)| k).collect();
+            let mut names: Vec<_> = rules.into_iter().map(|(runtime, _)| runtime).collect();
             names.sort();
             names
         };

@@ -14,11 +14,16 @@ macro_rules! resources {
         let mut keys = Vec::<String>::new();
         while let Some(page) = pages.next().await {
             match page {
-                Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("NoSuchEntity") => {
+                Err(error)
+                    if error
+                        .as_service_error()
+                        .and_then(|service_error| service_error.code())
+                        == Some("NoSuchEntity") =>
+                {
                     keys.clear();
                     break;
                 }
-                Err(e) => return Err(service_error($operation, e).into()),
+                Err(error) => return Err(service_error($operation, error).into()),
                 Ok(page) => {
                     for $item in page.$field() {
                         keys.push(($key).to_owned());
@@ -32,11 +37,16 @@ macro_rules! resources {
 
 async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>> {
     match client.get_role().role_name(name).send().await {
-        Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("NoSuchEntity") => {
+        Err(error)
+            if error
+                .as_service_error()
+                .and_then(|service_error| service_error.code())
+                == Some("NoSuchEntity") =>
+        {
             return Ok(None);
         }
         other => {
-            other.map_err(|e| service_error("GetRole", e))?;
+            other.map_err(|error| service_error("GetRole", error))?;
         }
     }
     let mut count = 0;
@@ -44,7 +54,7 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
         "ListInstanceProfilesForRole",
         client.list_instance_profiles_for_role().role_name(name),
         instance_profiles,
-        p => p.instance_profile_name()
+        profile => profile.instance_profile_name()
     ) {
         count += 1;
         if !dry {
@@ -54,14 +64,14 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .instance_profile_name(profile)
                 .send()
                 .await
-                .map_err(|e| service_error("RemoveRoleFromInstanceProfile", e))?;
+                .map_err(|error| service_error("RemoveRoleFromInstanceProfile", error))?;
         }
     }
     for arn in resources!(
         "ListAttachedRolePolicies",
         client.list_attached_role_policies().role_name(name),
         attached_policies,
-        p => p.policy_arn().ok_or("Missing policy ARN")?
+        policy => policy.policy_arn().ok_or("Missing policy ARN")?
     ) {
         count += 1;
         if !dry {
@@ -71,14 +81,14 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .policy_arn(arn)
                 .send()
                 .await
-                .map_err(|e| service_error("DetachRolePolicy", e))?;
+                .map_err(|error| service_error("DetachRolePolicy", error))?;
         }
     }
     for policy in resources!(
         "ListRolePolicies",
         client.list_role_policies().role_name(name),
         policy_names,
-        p => p
+        policy_name => policy_name
     ) {
         count += 1;
         if !dry {
@@ -88,14 +98,14 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .policy_name(policy)
                 .send()
                 .await
-                .map_err(|e| service_error("DeleteRolePolicy", e))?;
+                .map_err(|error| service_error("DeleteRolePolicy", error))?;
         }
     }
     let tags = resources!(
         "ListRoleTags",
         client.list_role_tags().role_name(name),
         tags,
-        t => t.key()
+        tag => tag.key()
     );
     count += tags.len();
     if !dry && !tags.is_empty() {
@@ -105,15 +115,19 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             .set_tag_keys(Some(tags))
             .send()
             .await
-            .map_err(|e| service_error("UntagRole", e))?;
+            .map_err(|error| service_error("UntagRole", error))?;
     }
     match client.get_role().role_name(name).send().await {
-        Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("NoSuchEntity") => (),
+        Err(error)
+            if error
+                .as_service_error()
+                .and_then(|service_error| service_error.code())
+                == Some("NoSuchEntity") => {}
         other => {
             if other
-                .map_err(|e| service_error("GetRole", e))?
+                .map_err(|error| service_error("GetRole", error))?
                 .role()
-                .and_then(|r| r.permissions_boundary())
+                .and_then(|role| role.permissions_boundary())
                 .is_some()
             {
                 count += 1;
@@ -123,7 +137,7 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                         .role_name(name)
                         .send()
                         .await
-                        .map_err(|e| service_error("DeleteRolePermissionsBoundary", e))?;
+                        .map_err(|error| service_error("DeleteRolePermissionsBoundary", error))?;
                 }
             }
         }
@@ -134,18 +148,23 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             .role_name(name)
             .send()
             .await
-            .map_err(|e| service_error("DeleteRole", e))?;
+            .map_err(|error| service_error("DeleteRole", error))?;
     }
     Ok(Some(count))
 }
 
 async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>> {
     match client.get_user().user_name(name).send().await {
-        Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("NoSuchEntity") => {
+        Err(error)
+            if error
+                .as_service_error()
+                .and_then(|service_error| service_error.code())
+                == Some("NoSuchEntity") =>
+        {
             return Ok(None);
         }
         other => {
-            other.map_err(|e| service_error("GetUser", e))?;
+            other.map_err(|error| service_error("GetUser", error))?;
         }
     }
     let mut count = 0;
@@ -163,7 +182,7 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .group_name(&id)
                 .send()
                 .await
-                .map_err(|e| service_error("RemoveUserFromGroup", e))?;
+                .map_err(|error| service_error("RemoveUserFromGroup", error))?;
         }
     }
     for id in resources!(
@@ -180,7 +199,7 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .access_key_id(&id)
                 .send()
                 .await
-                .map_err(|e| service_error("DeleteAccessKey", e))?;
+                .map_err(|error| service_error("DeleteAccessKey", error))?;
         }
     }
     for id in resources!(
@@ -197,14 +216,14 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .serial_number(&id)
                 .send()
                 .await
-                .map_err(|e| service_error("DeactivateMFADevice", e))?;
+                .map_err(|error| service_error("DeactivateMFADevice", error))?;
             if id.starts_with("arn:aws:iam") {
                 client
                     .delete_virtual_mfa_device()
                     .serial_number(id)
                     .send()
                     .await
-                    .map_err(|e| service_error("DeleteVirtualMFADevice", e))?;
+                    .map_err(|error| service_error("DeleteVirtualMFADevice", error))?;
             }
         }
     }
@@ -222,7 +241,7 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .ssh_public_key_id(&id)
                 .send()
                 .await
-                .map_err(|e| service_error("DeleteSSHPublicKey", e))?;
+                .map_err(|error| service_error("DeleteSSHPublicKey", error))?;
         }
     }
     let credentials = match client
@@ -232,8 +251,15 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
         .await
     {
         Ok(reply) => reply.service_specific_credentials.unwrap_or_default(),
-        Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("NoSuchEntity") => Vec::new(),
-        Err(e) => return Err(service_error("ListServiceSpecificCredentials", e).into()),
+        Err(error)
+            if error
+                .as_service_error()
+                .and_then(|service_error| service_error.code())
+                == Some("NoSuchEntity") =>
+        {
+            Vec::new()
+        }
+        Err(error) => return Err(service_error("ListServiceSpecificCredentials", error).into()),
     };
     for id in credentials
         .iter()
@@ -247,7 +273,7 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .service_specific_credential_id(id)
                 .send()
                 .await
-                .map_err(|e| service_error("DeleteServiceSpecificCredential", e))?;
+                .map_err(|error| service_error("DeleteServiceSpecificCredential", error))?;
         }
     }
     for id in resources!(
@@ -264,7 +290,7 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .certificate_id(&id)
                 .send()
                 .await
-                .map_err(|e| service_error("DeleteSigningCertificate", e))?;
+                .map_err(|error| service_error("DeleteSigningCertificate", error))?;
         }
     }
     for id in resources!(
@@ -281,7 +307,7 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .policy_arn(&id)
                 .send()
                 .await
-                .map_err(|e| service_error("DetachUserPolicy", e))?;
+                .map_err(|error| service_error("DetachUserPolicy", error))?;
         }
     }
     for id in resources!(
@@ -298,14 +324,14 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .policy_name(&id)
                 .send()
                 .await
-                .map_err(|e| service_error("DeleteUserPolicy", e))?;
+                .map_err(|error| service_error("DeleteUserPolicy", error))?;
         }
     }
     let tags = resources!(
         "ListUserTags",
         client.list_user_tags().user_name(name),
         tags,
-        t => t.key()
+        tag => tag.key()
     );
     count += tags.len();
     if !dry && !tags.is_empty() {
@@ -315,18 +341,25 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             .set_tag_keys(Some(tags))
             .send()
             .await
-            .map_err(|e| service_error("UntagUser", e))?;
+            .map_err(|error| service_error("UntagUser", error))?;
     }
     match client.get_login_profile().user_name(name).send().await {
-        Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("NoSuchEntity") => (),
-        Err(e) => return Err(service_error("GetLoginProfile", e).into()),
+        Err(error)
+            if error
+                .as_service_error()
+                .and_then(|service_error| service_error.code())
+                == Some("NoSuchEntity") => {}
+        Err(error) => return Err(service_error("GetLoginProfile", error).into()),
         Ok(_) => {
             count += 1;
             if !dry
-                && let Err(e) = client.delete_login_profile().user_name(name).send().await
-                && e.as_service_error().and_then(|e| e.code()) != Some("NoSuchEntity")
+                && let Err(error) = client.delete_login_profile().user_name(name).send().await
+                && error
+                    .as_service_error()
+                    .and_then(|service_error| service_error.code())
+                    != Some("NoSuchEntity")
             {
-                return Err(service_error("DeleteLoginProfile", e).into());
+                return Err(service_error("DeleteLoginProfile", error).into());
             }
         }
     }
@@ -336,17 +369,17 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             .user_name(name)
             .send()
             .await
-            .map_err(|e| service_error("DeleteUser", e))?;
+            .map_err(|error| service_error("DeleteUser", error))?;
     }
     Ok(Some(count))
 }
 
-pub(super) async fn remove(call: &Invocation, s: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn remove(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let roles = call.task_name == "remove_iam_role";
     let kind = if roles { "role" } else { "user" };
     let names = selectors(call, &format!("{kind}s"))?;
     let key = format!("{kind}_name");
-    let client = Client::new(&s.config);
+    let client = session.client(Client::new);
     let (mut planned, mut removed, mut skipped, mut failed) = (vec![], vec![], vec![], vec![]);
     for name in &names {
         let result = if roles {
@@ -355,7 +388,7 @@ pub(super) async fn remove(call: &Invocation, s: &RegionalSession) -> RunResult<
             user(&client, name, call.dry_run).await
         };
         match result {
-            Err(e) => failed.push(json!({(key.clone()):name, "error": e.to_string()})),
+            Err(error) => failed.push(json!({(key.clone()):name, "error": error.to_string()})),
             Ok(None) => skipped.push(json!({(key.clone()):name, "reason": "not_found"})),
             Ok(Some(count)) => {
                 let row = json!({(key.clone()):name, "attached_resource_count": count});
@@ -391,8 +424,8 @@ pub(super) async fn remove(call: &Invocation, s: &RegionalSession) -> RunResult<
 
 fn normalize(name: &str) -> String {
     name.to_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-")
 }
@@ -409,15 +442,20 @@ async fn create(client: &Client, alias: &str) -> RunResult<bool> {
         .await
     {
         Ok(_) => Ok(true),
-        Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("EntityAlreadyExists") => {
+        Err(error)
+            if error
+                .as_service_error()
+                .and_then(|service_error| service_error.code())
+                == Some("EntityAlreadyExists") =>
+        {
             Ok(false)
         }
-        Err(e) => Err(service_error("CreateAccountAlias", e).into()),
+        Err(error) => Err(service_error("CreateAccountAlias", error).into()),
     }
 }
 
-pub(super) async fn alias(call: &Invocation, s: &RegionalSession) -> RunResult<TaskResult> {
-    let client = Client::new(&s.config);
+pub(super) async fn alias(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+    let client = session.client(Client::new);
     let id = &call.execution_target_id;
     let mut pages = client.list_account_aliases().into_paginator().send();
     while let Some(page) = pages.next().await {
@@ -432,21 +470,23 @@ pub(super) async fn alias(call: &Invocation, s: &RegionalSession) -> RunResult<T
     }
     let name = &call.execution_target_name;
     let mut alias = normalize(name);
-    let prefix =
-        call.metadata
-            .get("prefix")
-            .filter(|v| !v.is_null())
-            .map(|v| {
-                v.as_str().map(normalize).filter(|v| !v.is_empty()).ok_or(
-                    "set_iam_account_alias requires metadata.prefix to be a non-empty string",
-                )
-            })
-            .transpose()?;
+    let prefix = call
+        .metadata
+        .get("prefix")
+        .filter(|prefix_value| !prefix_value.is_null())
+        .map(|prefix_value| {
+            prefix_value
+                .as_str()
+                .map(normalize)
+                .filter(|normalized| !normalized.is_empty())
+                .ok_or("set_iam_account_alias requires metadata.prefix to be a non-empty string")
+        })
+        .transpose()?;
     let mut special = matches!(alias.as_str(), "audit" | "log-archive" | "sandbox");
     if let Some(value) = call
         .metadata
         .get("prefixed_account_names")
-        .filter(|v| !v.is_null())
+        .filter(|aliases| !aliases.is_null())
     {
         let err = "set_iam_account_alias requires metadata.prefixed_account_names to be a list of strings";
         for item in value.as_array().ok_or(err)? {
@@ -455,10 +495,10 @@ pub(super) async fn alias(call: &Invocation, s: &RegionalSession) -> RunResult<T
         }
     }
     if special {
-        let p = prefix.as_deref().ok_or_else(|| {
+        let required_prefix = prefix.as_deref().ok_or_else(|| {
             format!("set_iam_account_alias requires metadata.prefix for account name '{name}'")
         })?;
-        alias = format!("{p}-{alias}");
+        alias = format!("{required_prefix}-{alias}");
     }
     alias = limit(&alias);
     if alias.len() < 3 {
@@ -480,8 +520,8 @@ pub(super) async fn alias(call: &Invocation, s: &RegionalSession) -> RunResult<T
     let mut retried = false;
     if !create(&client, &alias).await? {
         let fallback = prefix
-            .filter(|p| !alias.starts_with(&format!("{p}-")))
-            .map(|p| limit(&format!("{p}-{alias}")));
+            .filter(|candidate_prefix| !alias.starts_with(&format!("{candidate_prefix}-")))
+            .map(|candidate_prefix| limit(&format!("{candidate_prefix}-{alias}")));
         match fallback {
             Some(other) if other != alias => {
                 if !create(&client, &other).await? {

@@ -22,13 +22,7 @@ async fn collect(
     dates: &(String, String),
     region: Option<&str>,
 ) -> RunResult<Monthly> {
-    let config = session
-        .config
-        .clone()
-        .into_builder()
-        .region(Region::new("us-east-1"))
-        .build();
-    let client = aws_sdk_costexplorer::Client::new(&config);
+    let client = session.client_in("us-east-1", aws_sdk_costexplorer::Client::new);
     let key = if region.is_some() {
         "USAGE_TYPE"
     } else {
@@ -64,9 +58,12 @@ async fn collect(
             .clone()
             .send()
             .await
-            .map_err(|e| DisplayErrorContext(e).to_string())?;
+            .map_err(|error| service_error("GetCostAndUsage", error))?;
         for period in page.results_by_time() {
-            let Some(month) = period.time_period().and_then(|p| p.start().get(..7)) else {
+            let Some(month) = period
+                .time_period()
+                .and_then(|period| period.start().get(..7))
+            else {
                 continue;
             };
             let costs = monthly.entry(month.into()).or_default();
@@ -76,25 +73,25 @@ async fn collect(
                 };
                 let amount = group
                     .metrics()
-                    .and_then(|m| m.get("UnblendedCost"))
-                    .and_then(|m| m.amount())
-                    .and_then(|a| a.parse().ok())
+                    .and_then(|metrics| metrics.get("UnblendedCost"))
+                    .and_then(|metric| metric.amount())
+                    .and_then(|amount| amount.parse().ok())
                     .unwrap_or(Decimal::ZERO);
                 *costs.entry(key.clone()).or_default() += amount;
             }
         }
-        let Some(token) = page.next_page_token().filter(|t| !t.is_empty()) else {
+        let Some(token) = page.next_page_token().filter(|text| !text.is_empty()) else {
             break;
         };
         query = query.next_page_token(token);
     }
     Ok(monthly)
 }
-fn currency(n: Decimal) -> f64 {
-    n.round_dp(2).to_f64().unwrap_or_default()
+fn currency(amount: Decimal) -> f64 {
+    amount.round_dp(2).to_f64().unwrap_or_default()
 }
-fn cents(n: f64) -> f64 {
-    format!("{n:.2}").parse().expect("formatted float")
+fn cents(amount: f64) -> f64 {
+    format!("{amount:.2}").parse().expect("formatted float")
 }
 
 pub(super) async fn trails(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
@@ -104,15 +101,16 @@ pub(super) async fn trails(call: &Invocation, session: &RegionalSession) -> RunR
         .unwrap_or(&Value::Bool(true))
         .as_bool()
         .ok_or("list_non_org_cloudtrail metadata.include_cost must be a boolean")?;
-    let page = aws_sdk_cloudtrail::Client::new(&session.config)
+    let page = session
+        .client(aws_sdk_cloudtrail::Client::new)
         .describe_trails()
         .include_shadow_trails(false)
         .send()
         .await
-        .map_err(|e| DisplayErrorContext(e).to_string())?;
+        .map_err(|error| service_error("DescribeTrails", error))?;
     let region = &call.region;
-    let mut trails:Vec<_>=page.trail_list().iter().filter(|t|t.is_organization_trail()!=Some(true) && t.home_region().is_none_or(|r|r==region)).map(|t|json!({
-        "trail_name":t.name(),"trail_arn":t.trail_arn(),"home_region":region,"is_multi_region":t.is_multi_region_trail().unwrap_or(false),"estimated_monthly_cost_usd":null
+    let mut trails:Vec<_>=page.trail_list().iter().filter(|trail|trail.is_organization_trail()!=Some(true) && trail.home_region().is_none_or(|home_region|home_region==region)).map(|trail|json!({
+        "trail_name":trail.name(),"trail_arn":trail.trail_arn(),"home_region":region,"is_multi_region":trail.is_multi_region_trail().unwrap_or(false),"estimated_monthly_cost_usd":null
     })).collect();
     let mut data = json!({"cost_month":null,"region_monthly_cost_usd":null,"region_cost_by_usage_type":null,"cost_error":null,"trail_count":trails.len()});
     let mut action = format!(
@@ -125,8 +123,8 @@ pub(super) async fn trails(call: &Invocation, session: &RegionalSession) -> RunR
         let month = &dates.0[..7];
         data["cost_month"] = json!(month);
         match collect(session, &dates, Some(region)).await {
-            Err(e) => {
-                data["cost_error"] = json!(format!("Cost Explorer unavailable: {e}"));
+            Err(error) => {
+                data["cost_error"] = json!(format!("Cost Explorer unavailable: {error}"));
                 eprintln!("WARNING {}", data["cost_error"]);
             }
             Ok(monthly) => {
@@ -171,7 +169,7 @@ fn score(values: &[Decimal], avg: Decimal) -> (i32, i32, &'static str) {
         ]
         .into_iter()
         .find(|(lim, _)| avg < Decimal::from(*lim))
-        .map_or(0, |(_, v)| v)
+        .map_or(0, |(_, score)| score)
     };
     let (adjustment, trend) = if last >= avg {
         (
@@ -182,7 +180,7 @@ fn score(values: &[Decimal], avg: Decimal) -> (i32, i32, &'static str) {
                 "above_average"
             },
         )
-    } else if values.len() > 1 && values.windows(2).all(|v| v[1] < v[0]) {
+    } else if values.len() > 1 && values.windows(2).all(|pair| pair[1] < pair[0]) {
         (25, "decreasing")
     } else if last.is_zero() {
         (20, "below_average")
@@ -202,24 +200,24 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
     for account in accounts {
         let id = account["account_id"].as_str().unwrap();
         signals[id] = match &monthly {
-            Err(e) => {
-                json!({"avg_monthly_cost_3m":null,"total_cost_3m":null,"monthly_costs":[],"cost_score":50,"cost_score_adjustment":0,"cost_trend":"unknown","warnings":[format!("Cost Explorer unavailable: {e}")]})
+            Err(error) => {
+                json!({"avg_monthly_cost_3m":null,"total_cost_3m":null,"monthly_costs":[],"cost_score":50,"cost_score_adjustment":0,"cost_trend":"unknown","warnings":[format!("Cost Explorer unavailable: {error}")]})
             }
             Ok(months) => {
                 let values: Vec<_> = months
                     .values()
-                    .map(|m| m.get(id).copied().unwrap_or_default())
+                    .map(|monthly_costs| monthly_costs.get(id).copied().unwrap_or_default())
                     .collect();
-                let n = values.len();
+                let period_count = values.len();
                 let total = values.iter().sum::<Decimal>();
-                let avg = total / Decimal::from(n.max(1));
+                let avg = total / Decimal::from(period_count.max(1));
                 let (score, adjustment, trend) = score(&values, avg);
                 let costs: Vec<_> = months
                     .keys()
                     .zip(values)
-                    .map(|(m, c)| json!({"month":m,"cost":currency(c)}))
+                    .map(|(month, cost)| json!({"month":month,"cost":currency(cost)}))
                     .collect();
-                let warnings:Vec<_>=(n<3).then(||format!("Cost Explorer returned {n} of 3 expected monthly periods for account {id}")).into_iter().collect();
+                let warnings:Vec<_>=(period_count<3).then(||format!("Cost Explorer returned {period_count} of 3 expected monthly periods for account {id}")).into_iter().collect();
                 json!({"avg_monthly_cost_3m":currency(avg),"total_cost_3m":currency(total),"monthly_costs":costs,"cost_score":score,"cost_score_adjustment":adjustment,"cost_trend":trend,"warnings":warnings})
             }
         };

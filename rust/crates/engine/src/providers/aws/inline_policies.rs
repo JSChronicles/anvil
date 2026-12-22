@@ -35,7 +35,7 @@ fn requested_types(call: &Invocation) -> RunResult<Vec<Kind>> {
     for value in types {
         let name = value
             .as_str()
-            .filter(|s| !s.trim().is_empty())
+            .filter(|text| !text.trim().is_empty())
             .ok_or("get_aws_inline_policies expects metadata.types to contain strings")?;
         let kind = match name.trim().to_ascii_lowercase().as_str() {
             "user" => Kind::User,
@@ -152,7 +152,7 @@ async fn collect_entity(client: &Client, kind: Kind, name: String) -> Collection
 
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let kinds = requested_types(call)?;
-    let client = Client::new(&session.config);
+    let client = session.client(Client::new);
     let mut policies = Map::new();
     let mut errors = Vec::new();
     let mut count = 0;
