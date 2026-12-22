@@ -448,6 +448,33 @@ against a completed results directory. When a run has failures, Anvil prints
 ready-to-use `anvil results` commands that point at the affected run's
 `results.jsonl` file so you can inspect or rerun the failed execution targets.
 
+Anvil appends each completed account or other entity to `results.jsonl`,
+followed by its tasks. The final target reports retain their usual order.
+During a run, `execution.jsonl` tracks planned entities, starts and completed
+blocks. Anvil removes it after all planned entities have results and the
+reports are saved, even when some tasks failed.
+
+If a run stops early, keep both JSONL files together. Inspect the failed
+and unfinished work, then preview a rerun in a new run directory.
+
+```console
+anvil results --status failed --results-file results/inventory/<run-id>/results.jsonl
+anvil results --status failed --results-file results/inventory/<run-id>/results.jsonl --rerun --dry-run
+```
+
+Unfinished entities appear as `interrupted`. Use `--jsonl` to see whether
+`recovery_state` is `not_started` or `unconfirmed`. An unconfirmed operation
+may already have changed resources. Anvil blocks a live retry of that work.
+Verify the actual state before running a separately scoped command. Reruns
+are also blocked while the writer is active or if the interrupted run's
+configuration file changed.
+
+Recovery covers entities recorded after discovery. It cannot infer accounts
+that discovery never returned or recover individual tasks within an unfinished
+account. Standalone configured-target tasks are saved with the target. The
+journal handles process interruptions and does not guarantee recovery from
+power loss or storage failure.
+
 See more at [Common result queries](https://opsfoundry.dev/anvil/cli/#results)
 and [Rerun failures](https://opsfoundry.dev/anvil/cli/#rerun-failures).
 

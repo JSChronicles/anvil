@@ -601,18 +601,20 @@ targets:
 `max_parallel_targets` defaults to 1. Targets for the same AWS organization
 share account and region discovery for the run and execute one at a time.
 `max_workers` limits active accounts per target and defaults to 10.
-`max_parallel_regions` limits active regions within each account, accepts 1–4,
+`max_parallel_regions` limits active regions within each account, accepts 1–8,
 and defaults to 1.
-Tasks within one region obey their dependency order. Results keep account and
-region order even when requests finish out of order. Each region owns its SDK
+Tasks within one region obey their dependency order. Target reports keep account and
+region order. JSONL groups entities and their tasks in completion order. Each region owns its SDK
 session and creates an EC2 client only when needed. Python and executable task
 workers start on demand and are reused. More active regions can increase the
 number of workers, up to the number of concurrently executing region slots
 per executable.
 
-The Rust executable returns target-result JSON with task timing, payloads,
-and actions. The `anvil run` launcher writes that result into the usual run
-directory with a summary and JSONL for `anvil results`. An individual task
+The Rust CLI collects completion events from the engine. It appends each
+entity to `results.jsonl` and records the byte range in `execution.jsonl`
+after flushing the rows. The final target writer reads back one block at
+a time. Direct engine clients continue to receive full target-result JSON.
+See [interrupted run recovery](../README.md#results) for rerun behavior. An individual task
 failure is recorded alongside the other results and sets a nonzero exit code.
 The CLI discovers installed Python tasks and their execution scopes from Anvil's
 task catalog. Rust runs regional tasks per account and region, account-scoped
