@@ -12,7 +12,7 @@ pub(crate) fn write_run(
     payload: Value,
     programs: &crate::extensions::Programs,
     succeeded: bool,
-    elapsed: Option<f64>,
+    elapsed: Option<(f64, u64)>,
 ) -> Result<(PathBuf, Value), Box<dyn Error>> {
     let mut files = Vec::new();
     let resolved = path_text(&config.canonicalize()?);
@@ -88,7 +88,7 @@ pub(crate) fn write_run(
             && programs
                 .providers
                 .get(&provider)
-                .is_some_and(|p| programs.compiled.contains(p))
+                .is_some_and(|component_path| programs.compiled.contains(component_path))
         {
             target["provider_engine"] = json!("rust");
         }
@@ -102,8 +102,10 @@ pub(crate) fn write_run(
                     if item["task_engine"] == "external"
                         && item["task_name"]
                             .as_str()
-                            .and_then(|n| paths.get(n))
-                            .is_some_and(|p| programs.compiled.contains(p))
+                            .and_then(|task_name| paths.get(task_name))
+                            .is_some_and(|component_path| {
+                                programs.compiled.contains(component_path)
+                            })
                     {
                         item["task_engine"] = json!("rust");
                     }
@@ -199,7 +201,7 @@ pub(crate) fn write_run(
             "failed_entities": current[0], "interrupted_entities": current[1],
             "total_tasks": all_tasks.len(), "task_engines": task_engines,
             "failed_tasks": current[2], "interrupted_tasks": current[3], "skipped_tasks": current[4],
-            "has_failures": !target["error"].is_null() || current[0] + current[1] > 0 || all_tasks.iter().any(|t|crate::results::is_unsuccessful(t)),
+            "has_failures": !target["error"].is_null() || current[0] + current[1] > 0 || all_tasks.iter().any(|task|crate::results::is_unsuccessful(task)),
             "error": target["error"],
         }));
         let base = json!({
@@ -238,9 +240,8 @@ pub(crate) fn write_run(
         "total_failed_entities": counts[0], "total_interrupted_entities": counts[1],
         "total_failed_tasks": counts[2], "total_interrupted_tasks": counts[3], "total_skipped_tasks": counts[4],
     });
-    if let Some(seconds) = elapsed {
-        summary["benchmark"] =
-            json!({"rust_subprocess_seconds":seconds,"result_write":{"target_files":files}});
+    if let Some((seconds, max_parallel_targets)) = elapsed {
+        summary["benchmark"] = json!({"rust_subprocess_seconds":seconds,"run_multiple_targets_seconds":seconds,"max_parallel_targets":max_parallel_targets,"target_count":targets.len(),"result_write":{"target_files":files}});
     }
     summary["engine"] = json!("rust");
     dump(&run.join("summary.json"), &summary)?;
@@ -268,7 +269,7 @@ pub(crate) fn print_failure_followups(run: &Path, summary: &Value) {
     let path = format!("./{}", path_text(&run.join("results.jsonl")));
     let path = if path
         .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b))
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
     {
         path
     } else if cfg!(windows) {
@@ -283,7 +284,7 @@ pub(crate) fn print_failure_followups(run: &Path, summary: &Value) {
 // Mirror the Python report's source labels. The SDK handles credential resolution.
 fn auth_source(profile: Option<&str>) -> &'static str {
     let Some(profile) = profile else {
-        let present = |key| std::env::var_os(key).is_some_and(|v| !v.is_empty());
+        let present = |key| std::env::var_os(key).is_some_and(|setting| !setting.is_empty());
         return if present("AWS_WEB_IDENTITY_TOKEN_FILE") && present("AWS_ROLE_ARN") {
             "oidc"
         } else if present("AWS_ACCESS_KEY_ID") {
@@ -386,9 +387,9 @@ fn create_run(parent: &Path, id: &str) -> io::Result<PathBuf> {
 pub(crate) fn safe_name(name: &str) -> String {
     let sanitized: String = name
         .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
             } else {
                 '_'
             }

@@ -398,8 +398,7 @@ impl ScopedExecution<'_> {
             }
         };
         let worker_limit = self.max_workers.saturating_mul(self.max_parallel_regions);
-        let started = Instant::now();
-        let started_at = timestamp();
+
         let mut settled = 0;
         while settled < results.len() {
             let mut deferred = Vec::new();
@@ -500,6 +499,7 @@ impl ScopedExecution<'_> {
                 };
                 let call = &dispatch;
                 active.push(async move {
+                    let _coordinate = crate::benchmark::enter();
                     let (result, engine) = call(
                         instance.task,
                         instance.account,
@@ -585,6 +585,8 @@ impl ScopedExecution<'_> {
                 } else {
                     "success"
                 };
+                let started_at=tasks.iter().map(|task|task.started_at.as_str()).min()?;
+                let ended_at=tasks.iter().map(|task|task.ended_at.as_str()).max()?;
                 Some(json!({
                     "id": account.id,
                     "name": account.name,
@@ -593,8 +595,7 @@ impl ScopedExecution<'_> {
                     "metadata": account.metadata,
                     "status": status,
                     "started_at": started_at,
-                    "ended_at": timestamp(),
-                    "duration_seconds": started.elapsed().as_secs_f64(),
+                    "ended_at": ended_at,"duration_seconds": crate::benchmark::window(started_at,ended_at),
                     "tasks": tasks,
                     "error": null,
                 }))

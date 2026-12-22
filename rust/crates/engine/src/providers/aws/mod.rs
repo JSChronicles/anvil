@@ -27,7 +27,7 @@ use anvil_task_contract::{Invocation, ProtocolResult as RunResult, TaskResult};
 use aws_config::{
     BehaviorVersion, Region, SdkConfig, identity::IdentityCache, sts::AssumeRoleProvider,
 };
-use aws_credential_types::provider::SharedCredentialsProvider;
+
 use aws_sdk_sts::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_sts::operation::assume_role::AssumeRoleError;
 use aws_smithy_runtime::client::defaults::default_http_client_plugin_v2;
@@ -95,7 +95,7 @@ impl AwsOptions {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_+=,.@-".contains(&byte))
         }) {
-            return Err("AWS role_session_name must contain 2â€“64 valid STS characters".into());
+            return Err("AWS role_session_name must contain 2–64 valid STS characters".into());
         }
         if self.external_id.as_deref().is_some_and(|value| {
             !(2..=1224).contains(&value.len())
@@ -103,7 +103,7 @@ impl AwsOptions {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_+=,.@:/-".contains(&byte))
         }) {
-            return Err("AWS external_id must contain 2â€“1224 valid STS characters".into());
+            return Err("AWS external_id must contain 2–1224 valid STS characters".into());
         }
         Ok(())
     }
@@ -363,7 +363,7 @@ impl AwsPlan {
             }
             config = config
                 .into_builder()
-                .credentials_provider(SharedCredentialsProvider::new(builder.build().await))
+                .credentials_provider(crate::benchmark::role(builder.build().await))
                 .identity_cache(IdentityCache::lazy().build())
                 .build();
         }

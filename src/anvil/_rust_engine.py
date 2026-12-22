@@ -151,6 +151,7 @@ def _find_executable() -> str:
 def _target_result(payload: dict) -> TargetResult:
     return TargetResult(
         target_name=payload["target"],
+        benchmark=payload.get("benchmark"),
         provider=payload["provider"],
         provider_engine=payload.get("provider_engine"),
         generated_at=payload["generated_at"],
@@ -225,6 +226,8 @@ def run_rust_workflow(
         "--python",
         sys.executable,
     ]
+    if benchmark:
+        command.append("--benchmark")
     if include:
         command.extend(("--include", *include))
     if exclude:
@@ -302,7 +305,16 @@ def run_rust_workflow(
         generated_at=payload["generated_at"],
         auth_results=auth_results,
         target_results=targets,
-        benchmark={"rust_subprocess_seconds": elapsed} if benchmark else None,
+        benchmark={
+            "rust_subprocess_seconds": elapsed,
+            "run_multiple_targets_seconds": elapsed,
+            "target_count": len(target_payloads),
+            "max_parallel_targets": payload.get("benchmark", {}).get(
+                "max_parallel_targets", 1
+            ),
+        }
+        if benchmark
+        else None,
     )
 
 

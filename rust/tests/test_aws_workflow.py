@@ -1454,6 +1454,18 @@ def test_anvil_cli_writes_rust_run_artifacts(
         (result_dir / "targets/rust-aws-mixed.json").read_text(encoding="utf-8")
     )
     assert target["dry_run"] is True
+    metrics = target["benchmark"]
+    assert metrics["completed_entity_count"] == target["total_entities"]
+    assert metrics["assume_role_refresh_count"] == 0
+    assert metrics["worker_utilization"] > 0
+    assert (
+        metrics["entity_region_limit"]
+        == metrics["max_workers"] * metrics["max_parallel_regions"]
+    )
+    assert 0 < metrics["peak_active_coordinates"] <= metrics["entity_region_limit"]
+    assert metrics["prepare_target_seconds"] >= metrics["resolve_tasks_seconds"] > 0
+    assert metrics["resolve_execution_targets_seconds"] > 0
+    assert metrics["entity_execution_seconds"] > 0
     assert target["total_entities"] == (1 if failed else 2)
     assert len(target["entities"][0]["tasks"]) == 16
     results_file = result_dir / "results.jsonl"
@@ -2145,3 +2157,43 @@ def test_standalone_checks_all_configs_before_aws(
     assert result.returncode == 1
     assert "ANVIL_PYTHON" in result.stderr
     assert not AwsResponses.calls
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_native_phase_metrics_are_opt_in(
+    workflow_config: Path, aws_environment: dict[str, str], enabled: bool
+) -> None:
+    """Record the execution window without requiring progress events or Python."""
+    AwsResponses.member_accounts = True
+    configure_aws(
+        workflow_config,
+        regions=list(REGIONS[:4]),
+        tasks=[{"name": "noop"}],
+        max_workers=1,
+        max_parallel_regions=4,
+    )
+    command = ["run", "--config-file", workflow_config.name, "--dry-run"]
+    if enabled:
+        command.append("--benchmark")
+    run = standalone_cli(workflow_config, aws_environment, *command)
+    assert run.returncode == 0, run.stderr
+    (directory,) = (workflow_config.parent / "results/mixed").iterdir()
+    summary = json.loads((directory / "summary.json").read_bytes())
+    target = json.loads((directory / "targets/rust-aws-mixed.json").read_bytes())
+    if not enabled:
+        assert "benchmark" not in summary and "benchmark" not in target
+        return
+    metrics = target["benchmark"]
+    assert summary["benchmark"]["target_count"] == 1
+    assert metrics["resolved_execution_target_count"] == 2
+    assert metrics["submitted_entity_count"] == metrics["completed_entity_count"] == 2
+    assert metrics["max_workers"] == 1
+    assert metrics["entity_region_limit"] == 4
+    assert metrics["assume_role_refresh_count"] == 0
+    assert metrics["sum_entity_duration_seconds"] == pytest.approx(
+        sum(entity["duration_seconds"] for entity in target["entities"])
+    )
+    assert metrics["worker_utilization"] == pytest.approx(
+        metrics["sum_entity_duration_seconds"]
+        / metrics["entity_execution_window_seconds"]
+    )

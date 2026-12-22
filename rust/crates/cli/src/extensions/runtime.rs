@@ -23,7 +23,7 @@ pub(super) fn exchange(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("could not launch {:?}: {e}", command.get_program()))?;
+        .map_err(|error| format!("could not launch {:?}: {error}", command.get_program()))?;
     // Drain logs and progress concurrently with both pipes, even for large workflows.
     let output = std::thread::scope(|scope| -> std::io::Result<_> {
         if let Some(stderr) = child.stderr.take() {
@@ -109,7 +109,7 @@ fn coordinates(
     for entity in targets.iter_mut() {
         let id = entity["id"]
             .as_str()
-            .filter(|s| !s.trim().is_empty())
+            .filter(|text| !text.trim().is_empty())
             .ok_or("missing provider entity ID")?
             .to_owned();
         if !ids.insert(id.clone()) {
@@ -129,13 +129,13 @@ fn coordinates(
         }
         let regions = entity["regions"]
             .as_array()
-            .filter(|r| !r.is_empty())
+            .filter(|region| !region.is_empty())
             .ok_or("provider requires at least one region")?;
         let mut seen = HashSet::new();
         for region in regions {
             let region = region
                 .as_str()
-                .filter(|r| !r.trim().is_empty())
+                .filter(|region| !region.trim().is_empty())
                 .ok_or("empty region")?;
             if !seen.insert(region) {
                 return Err("duplicate provider region".into());
@@ -167,7 +167,7 @@ fn adapter(
     index: usize,
 ) -> Result<Value> {
     let mut worker = Command::new(programs.python.as_ref().ok_or(BRIDGE)?);
-    if env::var_os("ANVIL_RUST_ENGINE").is_none_or(|v| v.is_empty()) {
+    if env::var_os("ANVIL_RUST_ENGINE").is_none_or(|engine_path| engine_path.is_empty()) {
         worker.env(
             "ANVIL_RUST_ENGINE",
             env::current_exe()?
@@ -221,6 +221,9 @@ fn run_config(
         }
         if args["dry_run"] == true {
             command.arg("--dry-run");
+        }
+        if args["benchmark"] == true {
+            command.arg("--benchmark");
         }
         if live.is_some() {
             command.arg("--progress");
@@ -319,10 +322,12 @@ fn run_config(
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(group) = groups.get(i) else { break };
+                    let target_index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(group) = groups.get(target_index) else {
+                        break;
+                    };
                     for &(index, target) in group {
-                        let result = run_one(index, target).map_err(|e| e.to_string());
+                        let result = run_one(index, target).map_err(|error| error.to_string());
                         if tx.send((index, result)).is_err() {
                             return;
                         }
@@ -333,7 +338,7 @@ fn run_config(
     });
     drop(tx);
     let mut completed: Vec<_> = rx.into_iter().collect();
-    completed.sort_unstable_by_key(|(i, _)| *i);
+    completed.sort_unstable_by_key(|(target_index, _)| *target_index);
     let mut success = true;
     let mut results = Vec::new();
     for (_, result) in completed {
@@ -423,11 +428,13 @@ pub fn run_all(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .flat_map(|t| t["post_run"].as_array().into_iter().flatten())
+                .flat_map(|target| target["post_run"].as_array().into_iter().flatten())
                 .any(|spec| {
-                    spec["processor"].as_str().is_some_and(|n| {
-                        !super::REPORTS.contains(&n)
-                            && !all.iter().any(|c| c.kind == "processor" && c.name == n)
+                    spec["processor"].as_str().is_some_and(|processor_name| {
+                        !super::REPORTS.contains(&processor_name)
+                            && !all.iter().any(|component| {
+                                component.kind == "processor" && component.name == processor_name
+                            })
                     })
                 })
         });
@@ -447,7 +454,7 @@ pub fn run_all(
         let mut programs = Programs::prepare(config, plan.components)?;
         programs.adapters = plan.adapters;
         if plan.missing.is_some() {
-            programs.python = bridge.map(|b| b.get_program().to_owned());
+            programs.python = bridge.map(|command| command.get_program().to_owned());
         }
         if !plan.aws.is_empty() {
             let reply = adapter(
@@ -460,11 +467,12 @@ pub fn run_all(
         }
         prepared.push(programs);
     }
-    let engine = match env::var_os("ANVIL_RUST_ENGINE").filter(|v| !v.is_empty()) {
-        Some(path) => PathBuf::from(path),
-        None => env::current_exe()?
-            .with_file_name(format!("anvil-rust-engine{}", env::consts::EXE_SUFFIX)),
-    };
+    let engine =
+        match env::var_os("ANVIL_RUST_ENGINE").filter(|engine_path| !engine_path.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => env::current_exe()?
+                .with_file_name(format!("anvil-rust-engine{}", env::consts::EXE_SUFFIX)),
+        };
     // Reject invalid dependency graphs and provider options across the whole batch
     // before starting authentication, resolution or any task.
     for ((path, config), programs) in jobs.iter().zip(&prepared) {
@@ -476,7 +484,8 @@ pub fn run_all(
                 index,
             )?;
         }
-        check(&engine, config, args, false).map_err(|e| format!("{}: {e}", path.display()))?;
+        check(&engine, config, args, false)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         let mut validated = HashSet::new();
         if args["rerun"] != true {
             for target in config["targets"].as_array().ok_or("missing targets")? {
@@ -484,7 +493,7 @@ pub fn run_all(
                     let name = spec["processor"].as_str().ok_or("missing processor")?;
                     if spec["output"]
                         .as_str()
-                        .is_some_and(|p| p.split(['/', '\\']).any(|part| part == ".."))
+                        .is_some_and(|path| path.split(['/', '\\']).any(|part| part == ".."))
                     {
                         return Err("report path cannot contain '..'".into());
                     }
@@ -506,13 +515,13 @@ pub fn run_all(
                 let checks = report["auth"]
                     .as_array_mut()
                     .ok_or("invalid auth response")?;
-                for (i, target) in config["targets"]
+                for (target_index, target) in config["targets"]
                     .as_array()
                     .ok_or("missing targets")?
                     .iter()
                     .enumerate()
                 {
-                    if programs.adapters.contains(&i)
+                    if programs.adapters.contains(&target_index)
                         && !matches!(
                             target["provider"]["name"].as_str(),
                             Some("gcp" | "datadog" | "azure" | "cloudflare")
@@ -528,7 +537,7 @@ pub fn run_all(
                             &programs,
                             &adapter_request("auth", target, args),
                             None,
-                            i,
+                            target_index,
                         )?);
                         continue;
                     }
@@ -557,7 +566,12 @@ pub fn run_all(
         let mut live = Live::start(&config, args);
         let started = Instant::now();
         let (success, payload) = run_config(&engine, &config, &programs, args, live.as_ref())?;
-        let elapsed = (args["benchmark"] == true).then(|| started.elapsed().as_secs_f64());
+        let elapsed = (args["benchmark"] == true).then(|| {
+            (
+                started.elapsed().as_secs_f64(),
+                config["max_parallel_targets"].as_u64().unwrap_or(1),
+            )
+        });
         if let Some(display) = &mut live {
             display.finish(if success {
                 Phase::Completed
@@ -570,7 +584,7 @@ pub fn run_all(
         if args["rerun"] != true
             && config["targets"]
                 .as_array()
-                .is_some_and(|targets| targets.iter().any(|t| t["post_run"].is_array()))
+                .is_some_and(|targets| targets.iter().any(|target| target["post_run"].is_array()))
         {
             let summary_path = directory.join("summary.json");
             let result = run_processors(&mut summary, &config, &directory, &programs, bridge);
@@ -592,7 +606,7 @@ fn run_processors(
     for status in summary["targets"].as_array_mut().ok_or("invalid summary")? {
         let target = config["targets"]
             .as_array()
-            .and_then(|ts| ts.iter().find(|t| t["name"] == status["target"]))
+            .and_then(|ts| ts.iter().find(|target| target["name"] == status["target"]))
             .ok_or("unknown processor target")?;
         let Some(specs) = target["post_run"]
             .as_array()
@@ -619,18 +633,21 @@ fn run_processors(
             let name = spec["processor"].as_str().ok_or("missing processor")?;
             let program = programs.processors.get(name);
             if super::REPORTS.contains(&name) || program.is_some() {
-                record["processor_engine"] =
-                    if program.is_some_and(|p| !programs.compiled.contains(p)) {
-                        json!("external")
-                    } else {
-                        json!("rust")
-                    };
+                record["processor_engine"] = if program
+                    .is_some_and(|program_path| !programs.compiled.contains(program_path))
+                {
+                    json!("external")
+                } else {
+                    json!("rust")
+                };
                 process(program.map(PathBuf::as_path), directory, spec, Some(target))?;
             } else {
                 let dir = directory.canonicalize()?;
                 let output = spec["output"]
                     .as_str()
-                    .map(|v| output_path(&dir, v, target["name"].as_str()))
+                    .map(|configured_path| {
+                        output_path(&dir, configured_path, target["name"].as_str())
+                    })
                     .transpose()?;
                 record["processor_engine"] = json!("python");
                 python_processor(
@@ -652,11 +669,11 @@ fn output_path(dir: &Path, output: &str, target: Option<&str>) -> Result<PathBuf
     let mut path = dir.join("reports");
     let mut parts = output
         .split(['/', '\\'])
-        .filter(|p| !p.is_empty() && *p != ".")
+        .filter(|component| !component.is_empty() && *component != ".")
         .peekable();
     if parts
         .peek()
-        .is_some_and(|s| s.eq_ignore_ascii_case("reports"))
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("reports"))
     {
         parts.next();
     }
@@ -681,14 +698,14 @@ fn output_path(dir: &Path, output: &str, target: Option<&str>) -> Result<PathBuf
     let file = Path::new(&name);
     let stem = file
         .file_stem()
-        .and_then(|s| s.to_str())
+        .and_then(|file_name| file_name.to_str())
         .ok_or("invalid output name")?;
     let mut candidate = path.join(&name);
-    for i in 1.. {
+    for suffix in 1.. {
         if !candidate.try_exists()? && !candidate.is_symlink() {
             break;
         }
-        candidate = path.join(format!("{stem}-{i}{}", &name[stem.len()..]));
+        candidate = path.join(format!("{stem}-{suffix}{}", &name[stem.len()..]));
     }
     Ok(candidate)
 }
@@ -696,23 +713,26 @@ fn output_path(dir: &Path, output: &str, target: Option<&str>) -> Result<PathBuf
 fn process(program: Option<&Path>, dir: &Path, spec: &Value, target: Option<&Value>) -> Result<()> {
     let dir = dir.canonicalize()?;
     let summary: Value = serde_json::from_reader(fs::File::open(dir.join("summary.json"))?)?;
-    let name = target.and_then(|t| t["name"].as_str());
+    let name = target.and_then(|target| target["name"].as_str());
     let mut paths = fs::read_dir(dir.join("targets"))?
-        .map(|e| e.map(|e| e.path()))
+        .map(|entry_result| entry_result.map(|entry| entry.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
     paths.sort();
     let mut results = Vec::new();
     for path in paths {
-        if path.extension().is_some_and(|x| x == "json") {
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
             let value: Value = serde_json::from_reader(fs::File::open(path)?)?;
-            if name.is_none_or(|n| value["target"] == n) {
+            if name.is_none_or(|target_name| value["target"] == target_name) {
                 results.push(value);
             }
         }
     }
     let output = spec["output"]
         .as_str()
-        .map(|v| output_path(&dir, v, name))
+        .map(|configured_path| output_path(&dir, configured_path, name))
         .transpose()?;
     let Some(program) = program else {
         let (default, report) = match spec["processor"].as_str() {
@@ -748,15 +768,15 @@ fn process(program: Option<&Path>, dir: &Path, spec: &Value, target: Option<&Val
         program,
         &json!({
             "summary":summary,"run_dir":dir,"target_name":name,"target_results":results,
-            "target_metadata":target.and_then(|t|t["metadata"].as_object()).cloned().unwrap_or_default(),
+            "target_metadata":target.and_then(|target|target["metadata"].as_object()).cloned().unwrap_or_default(),
             "metadata":spec["metadata"].as_object().cloned().unwrap_or_default(),"output":output
         }),
         None,
     )?;
     if let Some(path) = output {
         let mut file = fs::File::create_new(&path)?;
-        if let Some(s) = reply.as_str() {
-            file.write_all(s.as_bytes())?;
+        if let Some(text) = reply.as_str() {
+            file.write_all(text.as_bytes())?;
         } else {
             serde_json::to_writer_pretty(file, &reply)?;
         }

@@ -1,3 +1,4 @@
+mod benchmark;
 mod providers;
 mod task_plugins;
 mod workflow;

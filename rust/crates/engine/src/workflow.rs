@@ -122,6 +122,7 @@ struct Options<'a> {
     components: BTreeMap<&'a str, &'a str>,
     dry_run: bool,
     progress: bool,
+    benchmark: bool,
 }
 
 impl<'a> Options<'a> {
@@ -136,7 +137,13 @@ impl<'a> Options<'a> {
         let mut components = BTreeMap::new();
         let mut dry_run = false;
         let mut progress = false;
+        let mut benchmark = false;
         while let Some((flag, remaining)) = args.split_first() {
+            if flag == "--benchmark" && !benchmark {
+                benchmark = true;
+                args = remaining;
+                continue;
+            }
             if flag == "--progress" && !progress {
                 progress = true;
                 args = remaining;
@@ -223,6 +230,7 @@ impl<'a> Options<'a> {
             executables,
             components,
             dry_run,
+            benchmark,
             progress,
         })
     }
@@ -237,7 +245,9 @@ enum Backend {
 
 fn standard_backend(name: &str) -> Option<Backend> {
     match name {
-        name if anvil_task_contract::aws_tasks().any(|n| n == name) => Some(Backend::Rust),
+        name if anvil_task_contract::aws_tasks().any(|task_name| task_name == name) => {
+            Some(Backend::Rust)
+        }
         "noop" => Some(Backend::Python),
         _ => None,
     }
@@ -634,6 +644,7 @@ impl Execution<'_> {
         region: &str,
         account_stopped: &Cell<bool>,
     ) -> Vec<TimedTask> {
+        let _coordinate = crate::benchmark::enter();
         let mut session = None;
         let mut settled: Vec<Option<SettledTask>> =
             (0..self.target.tasks.len()).map(|_| None).collect();
@@ -740,6 +751,7 @@ fn entity_result(
 }
 
 struct PreparedTarget<'a> {
+    phases: crate::benchmark::Phases,
     execution: Execution<'a>,
     filters: AccountFilters,
     pools: Vec<Arc<WorkerPool>>,
@@ -749,12 +761,15 @@ fn prepare_target<'a>(
     target: &'a Target,
     options: &Options<'_>,
 ) -> ProtocolResult<PreparedTarget<'a>> {
+    let preparation = Instant::now();
     let filters = AccountFilters::resolve(target, options)?;
+    let resolution = Instant::now();
     let backends = target
         .tasks
         .iter()
         .map(|task| task.backend(options))
         .collect::<ProtocolResult<Vec<_>>>()?;
+    let resolve_tasks = resolution.elapsed().as_secs_f64();
     let mut pools = BTreeMap::new();
     let python_tasks: Vec<_> = backends
         .iter()
@@ -836,6 +851,11 @@ fn prepare_target<'a>(
         stopped: Cell::new(false),
     };
     Ok(PreparedTarget {
+        phases: crate::benchmark::Phases {
+            prepare: preparation.elapsed().as_secs_f64(),
+            resolve_tasks,
+            ..Default::default()
+        },
         execution,
         filters,
         pools: pools.into_values().collect(),
@@ -947,6 +967,7 @@ async fn authenticate(target: &Target) -> (ProtocolResult<AwsIdentity>, Value) {
 }
 
 async fn execute(
+    phases: &mut crate::benchmark::Phases,
     prepared: PreparedTarget<'_>,
     organizations: &OrganizationLocks,
     discovery: &OrganizationDiscoveryCache,
@@ -956,10 +977,13 @@ async fn execute(
         execution,
         filters,
         pools,
+        ..
     } = prepared;
     let target = execution.target;
     progress.emit("preparing", None);
+    let authentication = Instant::now();
     let (identity, auth) = authenticate(target).await;
+    phases.auth = authentication.elapsed().as_secs_f64();
     let identity = match identity {
         Ok(identity) => identity,
         Err(error) => {
@@ -978,6 +1002,7 @@ async fn execute(
         }
     };
     progress.emit("resolving", None);
+    let resolution = Instant::now();
     let plan = identity
         .plan(
             target.provider.mode,
@@ -988,6 +1013,7 @@ async fn execute(
             discovery,
         )
         .await;
+    phases.discovery = resolution.elapsed().as_secs_f64();
     let plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
@@ -1017,12 +1043,15 @@ async fn execute(
         .scopes
         .iter()
         .any(|scope| *scope != Scope::ConfiguredTarget);
-    progress.total.set(Some(if has_ordinary_tasks {
+    phases.submitted = if has_ordinary_tasks {
         plan.accounts.len()
     } else {
         0
-    }));
+    };
+    progress.total.set(Some(phases.submitted));
+    phases.resolved = plan.accounts.len();
     progress.emit("executing", None);
+    let execution_started = Instant::now();
     let (succeeded, entities, tasks, execution_error) =
         if execution.scopes.iter().all(|scope| *scope == Scope::Region) {
             let accounts = ordered_parallel(
@@ -1053,6 +1082,7 @@ async fn execute(
                 Err(error) => (false, Vec::new(), Vec::new(), Some(error.to_string())),
             }
         };
+    phases.execution = execution_started.elapsed().as_secs_f64();
     let mut worker_requests = 0;
     let mut shutdown_errors = Vec::new();
     for pool in pools {
@@ -1138,7 +1168,26 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
                 let discovery = &discovery;
                 async move {
                     let started = Instant::now();
-                    let result = execute(target, organizations, discovery, progress).await;
+                    let mut target = target;
+                    let mut phases = std::mem::take(&mut target.phases);
+                    let settings = target.execution.target;
+                    let future = execute(&mut phases, target, organizations, discovery, progress);
+                    let result = if options.benchmark {
+                        let counters = Arc::new(crate::benchmark::Counters::default());
+                        let mut result = crate::benchmark::CURRENT
+                            .scope(counters.clone(), future)
+                            .await;
+                        phases.finish(
+                            &mut result.1,
+                            settings.max_workers,
+                            settings.max_parallel_regions,
+                            result.2,
+                            &counters,
+                        );
+                        result
+                    } else {
+                        future.await
+                    };
                     progress.emit(
                         if result.0 { "completed" } else { "failed" },
                         Some(started.elapsed().as_secs_f64()),
@@ -1150,7 +1199,7 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
     )
     .await;
     let success = runs.iter().all(|(success, _, _)| *success);
-    let output = if measured {
+    let mut output = if measured {
         let mut tasks = Vec::new();
         let mut worker_requests = 0;
         for (_, mut target, requests) in runs {
@@ -1181,6 +1230,9 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
             json!({"generated_at": timestamp(), "targets": targets})
         }
     };
+    if options.benchmark && !measured {
+        output["benchmark"]["max_parallel_targets"] = json!(config.max_parallel_targets);
+    }
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &output)?;
     writeln!(stdout)?;
