@@ -8,6 +8,7 @@ publish.workspace = true
 anvil-task-contract.workspace = true
 aws-config = "1"
 aws-smithy-types = "1"
+aws-smithy-runtime = { version = "1.17.1", features = ["default-https-client"] }
 aws-smithy-runtime-api = "1"
 azure_identity = "1"
 azure_core = "1"

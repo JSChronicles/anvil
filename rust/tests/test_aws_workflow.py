@@ -53,6 +53,7 @@ class AwsResponses(BaseHTTPRequestHandler):
     extra_account: ClassVar[bool] = False
     denied_account: ClassVar[str | None] = None
     deny_base_identity: ClassVar[bool] = False
+    assumed_identity: ClassVar[str | None] = None
     role_requests: ClassVar[list[dict[str, list[str]]]] = []
     ec2_accounts: ClassVar[list[tuple[str, str]]] = []
     subnet_accounts: ClassVar[list[tuple[str, str]]] = []
@@ -148,6 +149,8 @@ class AwsResponses(BaseHTTPRequestHandler):
             else ACCOUNT
         )
         if action == "GetCallerIdentity":
+            if credential.startswith("ASIA") and self.assumed_identity is not None:
+                caller = self.assumed_identity
             self.calls.append((action, ""))
             if self.deny_base_identity:
                 self.respond(
@@ -1023,6 +1026,69 @@ def test_accounts_mode_narrows_and_passes_role_options(
     assert role["RoleSessionName"] == ["test-run"]
     assert role["ExternalId"] == ["fixture-external"]
     assert AwsResponses.ec2_accounts == [(MEMBER, "us-east-2")]
+
+
+def test_temporary_profile_credentials_reused_across_roles(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Load one temporary source identity while keeping member roles separate."""
+    profile = Path(aws_environment["AWS_CONFIG_FILE"])
+    Path(aws_environment["AWS_SHARED_CREDENTIALS_FILE"]).write_text(
+        "", encoding="utf-8"
+    )
+    credentials = {
+        "Version": 1,
+        "AccessKeyId": "fixture",
+        "SecretAccessKey": "fixture-secret",
+        "SessionToken": "fixture-token",
+        "Expiration": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+    }
+    helper = tmp_path / "credentials.py"
+    helper.write_text(
+        "from pathlib import Path\n"
+        "with Path(__file__).with_suffix('.log').open('a') as log:\n"
+        "    log.write('load\\n')\n"
+        f"print({json.dumps(credentials)!r})\n",
+        encoding="utf-8",
+    )
+    profile.write_text(
+        "[profile fixture]\nregion = us-east-1\n"
+        f'credential_process = "{Path(sys.executable).as_posix()}" "{helper.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    AwsResponses.member_accounts = True
+    AwsResponses.extra_account = True
+    configure_aws(workflow_config, regions=["us-east-2"], tasks=[{"name": "count_vpc"}])
+    run = run_workflow(workflow_config, aws_environment, include=None)
+    assert run.returncode == 0, run.stderr
+    assert helper.with_suffix(".log").read_text(encoding="utf-8").splitlines() == [
+        "load"
+    ]
+    assert len(AwsResponses.role_requests) == 2
+    assert sorted(AwsResponses.ec2_accounts) == sorted(
+        (account, "us-east-2") for account in (ACCOUNT, MEMBER, EXTRA)
+    )
+
+
+def test_wrong_assumed_identity_stops_before_tasks(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject credentials that resolve to a different account after AssumeRole."""
+    AwsResponses.member_accounts = True
+    monkeypatch.setattr(AwsResponses, "assumed_identity", ACCOUNT)
+    configure_aws(workflow_config, regions=["us-east-2"], tasks=[{"name": "count_vpc"}])
+    run = run_workflow(
+        workflow_config, aws_environment, "--include", MEMBER, include=None
+    )
+    assert run.returncode != 0
+    (failed,) = json.loads(run.stdout)["entities"]
+    assert failed["id"] == MEMBER and failed["status"] == "error"
+    assert "credentials do not match selected account" in failed["error"]
+    assert failed["tasks"] == []
+    assert len(AwsResponses.role_requests) == 1
+    assert AwsResponses.ec2_accounts == []
 
 
 def test_role_failure_preserves_other_account_results(

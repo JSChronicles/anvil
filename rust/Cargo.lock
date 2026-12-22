@@ -130,6 +130,7 @@ dependencies = [
  "aws-sdk-ssoadmin",
  "aws-sdk-sts",
  "aws-sdk-wafv2",
+ "aws-smithy-runtime",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
  "azure_core",

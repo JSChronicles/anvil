@@ -10,6 +10,7 @@ mod lambda_cleanup;
 mod lambda_inventory;
 mod organization;
 mod reporting;
+mod source_credentials;
 mod sso_policies;
 mod stacks;
 mod trail_cleanup;
@@ -27,6 +28,10 @@ use aws_config::{
 };
 use aws_credential_types::provider::SharedCredentialsProvider;
 use aws_sdk_sts::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
+use aws_smithy_runtime::client::defaults::default_http_client_plugin_v2;
+use aws_smithy_runtime_api::client::{
+    runtime_components::RuntimeComponentsBuilder, runtime_plugin::RuntimePlugin,
+};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::OnceCell as AsyncOnceCell;
@@ -181,15 +186,24 @@ impl AwsIdentity {
             .iter()
             .find(|region| !is_region_selector(region))
             .map_or(DEFAULT_REGION, String::as_str);
-        let mut loader = aws_config::defaults(BehaviorVersion::latest())
-            .region(Region::new(bootstrap.to_owned()));
+        let behavior = BehaviorVersion::latest();
+        let mut loader = aws_config::defaults(behavior).region(Region::new(bootstrap.to_owned()));
+        // Share the SDK's default connection pool across this target's clients,
+        // retaining its TLS, proxy and timeout behavior.
+        if let Some(client) = default_http_client_plugin_v2(behavior).and_then(|plugin| {
+            plugin
+                .runtime_components(&RuntimeComponentsBuilder::new("anvil"))
+                .http_client()
+        }) {
+            loader = loader.http_client(client);
+        }
         if let Some(profile) = &options.profile {
             let credentials = aws_config::profile::ProfileFileCredentialsProvider::builder()
                 .profile_name(profile)
                 .build();
             loader = loader
                 .profile_name(profile)
-                .credentials_provider(credentials);
+                .credentials_provider(source_credentials::SourceCredentials::new(credentials));
         }
         let base = loader.load().await;
         let caller = caller_identity(&base).await?;
