@@ -1,6 +1,7 @@
 //! Native counterpart of anvil.terminal.TerminalProgress. One writer owns stderr
 //! while workers run, including during quiet periods between engine events.
 mod render;
+pub(crate) use render::fit;
 pub(crate) mod terminal;
 
 use serde::Deserialize;

@@ -4,7 +4,7 @@ use super::{Phase, Row};
 
 const DOTS: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-fn fit(text: &str, width: usize, pad: bool) -> String {
+pub(crate) fn fit(text: &str, width: usize, pad: bool) -> String {
     let cells = text.width();
     if cells <= width {
         return if pad {

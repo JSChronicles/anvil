@@ -1,10 +1,11 @@
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal, Write as _};
 
 use indexmap::IndexMap;
 use serde::ser::{Error as _, SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
+use unicode_width::UnicodeWidthStr;
 
 type OwnedRecord<'a> = IndexMap<String, &'a RawValue>;
 
@@ -29,14 +30,14 @@ pub fn render_stdin() -> serde_json::Result<()> {
     let input = io::read_to_string(io::stdin().lock()).map_err(serde_json::Error::io)?;
     io::stdout()
         .lock()
-        .write_all(render(&input)?.as_bytes())
+        .write_all(render(&input, None)?.as_bytes())
         .map_err(serde_json::Error::io)
 }
 
-pub(crate) fn render(input: &str) -> serde_json::Result<String> {
+fn render(input: &str, width: Option<usize>) -> serde_json::Result<String> {
     let request: Request<'_> = serde_json::from_str(input)?;
     Ok(match request.format {
-        Format::Table { columns } => table(&request.records, &columns)?,
+        Format::Table { columns } => table(&request.records, &columns, width)?,
         Format::Json => {
             let records: Vec<_> = request
                 .records
@@ -145,7 +146,11 @@ fn ascii_json(json: &str) -> String {
     escaped
 }
 
-fn table(records: &[OwnedRecord<'_>], columns: &[(String, String)]) -> serde_json::Result<String> {
+fn table(
+    records: &[OwnedRecord<'_>],
+    columns: &[(String, String)],
+    width: Option<usize>,
+) -> serde_json::Result<String> {
     if records.is_empty() {
         return Ok("No matching results.".into());
     }
@@ -159,32 +164,136 @@ fn table(records: &[OwnedRecord<'_>], columns: &[(String, String)]) -> serde_jso
                 .collect::<serde_json::Result<Vec<_>>>()
         })
         .collect::<serde_json::Result<Vec<_>>>()?;
-    let widths: Vec<_> = columns
+    let mut headers: Vec<_> = columns.iter().map(|(_, header)| header.as_str()).collect();
+    let mut rows = rows;
+    let measure = |text: &str| {
+        if width.is_some() {
+            text.width()
+        } else {
+            text.chars().count()
+        }
+    };
+    let mut widths: Vec<_> = headers
         .iter()
         .enumerate()
-        .map(|(index, (_, header))| {
+        .map(|(i, header)| {
             rows.iter()
-                .map(|row| row[index].chars().count())
-                .fold(header.chars().count(), usize::max)
+                .map(|row| measure(&row[i]))
+                .fold(measure(header), usize::max)
         })
         .collect();
-    let header = table_row(columns.iter().map(|(_, header)| header), &widths);
+    let mut compact = false;
+    if let Some(limit) = width {
+        let total =
+            |sizes: &[usize]| sizes.iter().sum::<usize>() + 2 * sizes.len().saturating_sub(1);
+        compact =
+            total(&widths) > limit || rows.iter().flatten().any(|s| s.contains(char::is_control));
+        if compact {
+            for (i, (field, _)) in columns.iter().enumerate().rev() {
+                if matches!(field.as_str(), "entity_metadata" | "entity_type")
+                    || rows.iter().all(|row| row[i].is_empty())
+                {
+                    headers.remove(i);
+                    widths.remove(i);
+                    for row in &mut rows {
+                        row.remove(i);
+                    }
+                    continue;
+                }
+                for row in &mut rows {
+                    let text = if field == "error" {
+                        error_summary(&row[i])
+                    } else {
+                        &row[i]
+                    };
+                    row[i] = text.replace(char::is_control, " ");
+                }
+                widths[i] = rows
+                    .iter()
+                    .map(|row| row[i].width())
+                    .fold(headers[i].width(), usize::max);
+            }
+            // Preserve identifiers on narrow terminals by switching to one field per line.
+            let cap = (12..=limit).rev().find(|&cap| {
+                widths.iter().map(|&size| size.min(cap)).sum::<usize>()
+                    + 2 * widths.len().saturating_sub(1)
+                    <= limit
+            });
+            let Some(cap) = cap else {
+                return Ok(stacked(&headers, &rows, limit));
+            };
+            for size in &mut widths {
+                *size = (*size).min(cap);
+            }
+        }
+    }
+    let line = |values: &[&str]| {
+        values
+            .iter()
+            .zip(&widths)
+            .map(|(&text, &size)| {
+                if width.is_some() {
+                    crate::progress::fit(text, size, true)
+                } else {
+                    format!("{text:<size$}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("  ")
+    };
     let divider = widths
         .iter()
-        .map(|&width| "-".repeat(width))
+        .map(|&size| "-".repeat(size))
         .collect::<Vec<_>>()
         .join("  ");
-    let mut lines = vec![header, divider];
-    lines.extend(rows.iter().map(|row| table_row(row.iter(), &widths)));
+    let mut lines = vec![line(&headers), divider];
+    for row in &rows {
+        lines.push(line(&row.iter().map(String::as_str).collect::<Vec<_>>()));
+    }
+    if compact {
+        lines.push(crate::progress::fit(
+            FULL_RECORDS,
+            width.unwrap_or_default(),
+            false,
+        ));
+    }
     Ok(lines.join("\n"))
 }
 
-fn table_row<'a>(values: impl Iterator<Item = &'a String>, widths: &[usize]) -> String {
-    values
-        .zip(widths.iter().copied())
-        .map(|(value, width)| format!("{value:<width$}"))
-        .collect::<Vec<_>>()
-        .join("  ")
+const FULL_RECORDS: &str = "Use --json for full records.";
+
+fn stacked(headers: &[&str], rows: &[Vec<String>], limit: usize) -> String {
+    use crate::progress::fit;
+    let mut lines = Vec::new();
+    for row in rows {
+        for (header, value) in headers.iter().zip(row) {
+            if !value.is_empty() {
+                lines.push(fit(&format!("{header}: {value}"), limit, false));
+            }
+        }
+        lines.push(String::new());
+    }
+    lines.push(fit(FULL_RECORDS, limit, false));
+    lines.join("\n")
+}
+
+fn error_summary(text: &str) -> &str {
+    // The SDK can repeat the nested STS service error before its debug response.
+    let Some((_, service)) = text
+        .strip_prefix("STS GetCallerIdentity:")
+        .and_then(|message| message.split_once("service error: "))
+    else {
+        return text;
+    };
+    let detail = service
+        .split_once(" (DispatchFailure(")
+        .map_or(service, |(message, _)| message);
+    if let Some((code, _)) = detail.split_once(": ")
+        && let Some((first, _)) = detail.split_once(&format!(": {code}: "))
+    {
+        return first;
+    }
+    detail
 }
 
 fn cell(value: Option<&RawValue>) -> serde_json::Result<String> {
@@ -283,10 +392,50 @@ pub(crate) fn standalone(
         .lines()
         .map(serde_json::from_str)
         .collect::<serde_json::Result<_>>()?;
-    Ok(render(&serde_json::to_string(&Payload {
-        records,
-        fields,
-        format,
-        columns,
-    })?)?)
+    let width = (format == "table" && fields.is_none() && io::stdout().is_terminal())
+        .then(|| crate::progress::terminal::Terminal::open().size().0);
+    Ok(render(
+        &serde_json::to_string(&Payload {
+            records,
+            fields,
+            format,
+            columns,
+        })?,
+        width,
+    )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn terminal_summarizes_nested_sts_errors_without_changing_raw_output() {
+        let reason = "RegionDisabledException: STS is not activated in this region";
+        let error = format!(
+            "STS GetCallerIdentity: dispatch failure: service error: {reason}: {reason} (DispatchFailure(raw response))"
+        );
+        let mut request = json!({
+            "format": "table",
+            "columns": [["entity_name", "entity_name"], ["entity_metadata", "entity_metadata"], ["error", "error"]],
+            "records": [{"entity_name": "東京-test", "entity_metadata": {"id": "fixture"}, "error": error}]
+        });
+        let input = request.to_string();
+        for width in [24, 80, 120] {
+            let output = render(&input, Some(width)).unwrap();
+            assert!(output.lines().all(|line| line.width() <= width));
+            assert!(output.contains("東京-test"));
+            assert!(!output.contains("raw response"));
+        }
+        let output = render(&input, Some(120)).unwrap();
+        assert_eq!(output.matches(reason).count(), 1);
+        assert!(render(&input, None).unwrap().contains(&error));
+        request["format"] = json!("jsonl");
+        assert!(
+            render(&request.to_string(), Some(80))
+                .unwrap()
+                .contains(&error)
+        );
+    }
 }
