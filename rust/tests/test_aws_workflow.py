@@ -1198,7 +1198,7 @@ noop.run = record_process
     ("max_workers", "max_parallel_regions", "message"),
     [
         (0, 1, "max_workers must be at least 1"),
-        (1, 5, "max_parallel_regions must be between 1 and 4"),
+        (1, 9, "max_parallel_regions must be between 1 and 8"),
     ],
 )
 def test_invalid_parallel_limits_rejected_before_aws(
@@ -2160,17 +2160,22 @@ def test_standalone_checks_all_configs_before_aws(
 
 
 @pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize(("workers", "parallel_regions"), [(1, 4), (8, 8)])
 def test_native_phase_metrics_are_opt_in(
-    workflow_config: Path, aws_environment: dict[str, str], enabled: bool
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    enabled: bool,
+    workers: int,
+    parallel_regions: int,
 ) -> None:
     """Record the execution window without requiring progress events or Python."""
     AwsResponses.member_accounts = True
     configure_aws(
         workflow_config,
-        regions=list(REGIONS[:4]),
+        regions=list(REGIONS[:parallel_regions]),
         tasks=[{"name": "noop"}],
-        max_workers=1,
-        max_parallel_regions=4,
+        max_workers=workers,
+        max_parallel_regions=parallel_regions,
     )
     command = ["run", "--config-file", workflow_config.name, "--dry-run"]
     if enabled:
@@ -2187,13 +2192,14 @@ def test_native_phase_metrics_are_opt_in(
     assert summary["benchmark"]["target_count"] == 1
     assert metrics["resolved_execution_target_count"] == 2
     assert metrics["submitted_entity_count"] == metrics["completed_entity_count"] == 2
-    assert metrics["max_workers"] == 1
-    assert metrics["entity_region_limit"] == 4
+    assert metrics["max_workers"] == workers
+    assert metrics["max_parallel_regions"] == parallel_regions
+    assert metrics["entity_region_limit"] == workers * parallel_regions
     assert metrics["assume_role_refresh_count"] == 0
     assert metrics["sum_entity_duration_seconds"] == pytest.approx(
         sum(entity["duration_seconds"] for entity in target["entities"])
     )
     assert metrics["worker_utilization"] == pytest.approx(
         metrics["sum_entity_duration_seconds"]
-        / metrics["entity_execution_window_seconds"]
+        / (workers * metrics["entity_execution_window_seconds"])
     )

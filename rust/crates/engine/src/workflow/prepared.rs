@@ -122,7 +122,7 @@ pub async fn run() -> ProtocolResult<()> {
     if plan.provider.trim().is_empty()
         || plan.tasks.len() != plan.scopes.len()
         || plan.max_workers == 0
-        || !(1..=4).contains(&plan.max_parallel_regions)
+        || !(1..=8).contains(&plan.max_parallel_regions)
         || plan
             .targets
             .iter()
@@ -281,7 +281,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
     let mut ids = std::collections::HashSet::new();
     if plan.tasks.is_empty()
         || plan.max_workers == 0
-        || !(1..=4).contains(&plan.max_parallel_regions)
+        || !(1..=8).contains(&plan.max_parallel_regions)
         || plan
             .tasks
             .iter()

@@ -58,7 +58,7 @@ def test_rust_accepts_checked_in_yaml_examples(native_schema: None) -> None:
 @pytest.mark.parametrize(
     "changes",
     [
-        {"max_parallel_regions": 5},
+        {"max_parallel_regions": 9},
         {"max_workers": True},
         {"include": ["example", "example"]},
         {

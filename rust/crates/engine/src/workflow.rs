@@ -337,8 +337,8 @@ impl Target {
         if target.max_workers == 0 {
             return Err("max_workers must be at least 1".into());
         }
-        if !(1..=4).contains(&target.max_parallel_regions) {
-            return Err("max_parallel_regions must be between 1 and 4".into());
+        if !(1..=8).contains(&target.max_parallel_regions) {
+            return Err("max_parallel_regions must be between 1 and 8".into());
         }
         if target.regions.is_empty()
             || target.regions.iter().any(|region| {

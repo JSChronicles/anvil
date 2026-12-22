@@ -198,7 +198,7 @@
     "max_parallel_regions": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 4,
+      "maximum": 8,
       "default": 1,
       "description": "Maximum number of concurrent regions/locations to execute within one resolved target."
     },

@@ -11,7 +11,7 @@ all services are outside these checks.
 | Fail-fast | Errors stop queued work within the configured target. Overlapping calls settle and activated finalizers can run. | `test_aws_fail_fast_records_match_python`, `test_fail_fast_lets_overlapping_calls_settle`, `test_fail_fast_is_scoped_to_one_configured_target` |
 | Results | Compare decoded JSONL, field order, status and rendered HTML. Engine labels and volatile timestamps differ. Scoped Rust execution previously used the entire batch interval for each entity, inflating utilization. | `test_artifact_parity.py`, `test_native_html.py`, `workflow/scoped.rs` |
 | Logging | Component logs and failed-result command output have coverage. Diagnostic wording and SDK errors are engine-specific. | `test_component_logs`, `test_standalone_account_failure_commands_and_report_order` |
-| Defaults | Both default to 10 workers, one parallel region, a limit of four regions and fail-fast off. | `src/anvil/descriptors.py`, `rust/crates/engine/src/workflow.rs` |
+| Defaults | Both default to 10 workers, one parallel region, a limit of eight regions and fail-fast off. | `src/anvil/descriptors.py`, `rust/crates/engine/src/workflow.rs` |
 
 Run from the checkout with the release CLI and engine rebuilt together.
 Use `python -m pytest -o addopts='' tests rust/tests`. Do not replace the
