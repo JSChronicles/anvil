@@ -1,8 +1,11 @@
 """Provider installation coordination and opt-in behavior."""
 
+import argparse
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Barrier
 
@@ -29,6 +32,22 @@ def test_workflow_cannot_supply_install_specs() -> None:
     assert dependencies._requirements({"all", "extra-package>=1", "--index-url"}) == []
 
 
+def test_unmarked_environment_is_never_adopted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    requirements = [Requirement("fixture-sdk==1")]
+    monkeypatch.setenv("ANVIL_DEPENDENCY_DIR", str(tmp_path))
+    monkeypatch.setattr(dependencies, "_requirements", lambda providers: requirements)
+    directory = tmp_path / dependencies._key(requirements)
+    directory.mkdir()
+    (directory / "pyvenv.cfg").touch()
+    for mode in ("check", "auto"):
+        with pytest.raises(RuntimeError, match="Invalid provider cache marker"):
+            dependencies.prepare({"fixture"}, mode, False)
+    assert not (directory / dependencies._MARKER).exists()
+    assert (directory / "pyvenv.cfg").exists()
+
+
 def test_concurrent_preparation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -37,6 +56,7 @@ def test_concurrent_preparation(
         dependencies, "_requirements", lambda providers: [Requirement("fixture-sdk==1")]
     )
     monkeypatch.setattr(dependencies.shutil, "which", lambda name: None)
+    monkeypatch.setenv("ANVIL_UV_DOWNLOADS", "never")
     with pytest.raises(RuntimeError, match="uv on PATH"):
         dependencies.prepare({"fixture"}, "auto", False)
     with pytest.raises(RuntimeError, match="fixture-sdk"):
@@ -48,7 +68,11 @@ def test_concurrent_preparation(
         assert not refresh
         installs.append(destination)
         time.sleep(0.15)
-        info = destination / "fixture_sdk-1.dist-info"
+        interpreter = dependencies._interpreter(destination)
+        interpreter.parent.mkdir(parents=True)
+        interpreter.touch()
+        (destination / "pyvenv.cfg").touch()
+        info = dependencies._packages(destination) / "fixture_sdk-1.dist-info"
         info.mkdir(parents=True)
         (info / "METADATA").write_text(
             "Name: fixture-sdk\nVersion: 1\n", encoding="utf-8"
@@ -85,7 +109,8 @@ def test_cache_maintenance_skips_active_and_unowned_entries(
     invalid = tmp_path / ("b" * 64)
     invalid.mkdir()
     (invalid / dependencies._MARKER).write_text("{}", encoding="utf-8")
-    for operation in ("clean", "refresh"):
+    os.utime(entry / dependencies._MARKER, (1, 1))
+    for operation in ("clean", "refresh", "gc"):
         assert dependencies.manage_cache(operation, dry_run=False) == 0
         assert entry.is_dir()
     dependencies._record(entry, {"fixture"}, requirements, set())
@@ -98,9 +123,65 @@ def test_cache_maintenance_skips_active_and_unowned_entries(
     assert (unrelated / "keep.txt").exists() and invalid.is_dir()
 
 
+def test_gc_retention_and_preview(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("ANVIL_DEPENDENCY_DIR", str(tmp_path))
+    now = 1800000000
+    monkeypatch.setattr(dependencies.time, "time", lambda: now)
+    entries = {}
+    for age in (31, 30, 29, 7, 1, -1):
+        requirements = [Requirement(f"fixture-sdk=={age + 2}")]
+        directory = tmp_path / dependencies._key(requirements)
+        directory.mkdir()
+        dependencies._record(directory, {"fixture"}, requirements, set())
+        timestamp = now - age * 86400
+        os.utime(directory / dependencies._MARKER, (timestamp, timestamp))
+        entries[age] = directory
+    tools = tmp_path / ".tools"
+    tools.mkdir()
+    assert dependencies.manage_cache("gc", dry_run=True) == 0
+    preview = capsys.readouterr().out
+    assert "2 selected, 4 skipped" in preview
+    assert "Would remove" in preview
+    assert all(directory.exists() for directory in entries.values())
+    assert not (tmp_path / "install.lock").exists()
+    assert dependencies.manage_cache("gc", dry_run=False) == 0
+    assert {age for age, directory in entries.items() if directory.exists()} == {
+        29,
+        7,
+        1,
+        -1,
+    }
+    assert dependencies.manage_cache("gc", days=7, dry_run=False) == 0
+    assert {age for age, directory in entries.items() if directory.exists()} == {1, -1}
+    assert tools.is_dir()
+
+
 def test_cache_missing_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     root = tmp_path / "unused"
     monkeypatch.setenv("ANVIL_DEPENDENCY_DIR", str(root))
-    for operation in ("clean", "refresh"):
+    for operation in ("clean", "refresh", "gc"):
         assert dependencies.manage_cache(operation, dry_run=False) == 0
     assert not root.exists()
+
+
+def test_worker_environment_is_scoped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anvil import cli
+    from anvil._rust_engine import provider_worker
+
+    monkeypatch.setenv("PYTHONPATH", "previous")
+    packages = dependencies._packages(tmp_path)
+    packages.mkdir(parents=True)
+    (tmp_path / "pyvenv.cfg").touch()
+    monkeypatch.setattr(dependencies, "prepare", lambda *args: tmp_path)
+    with ExitStack() as scope:
+        cli._prepare_dependencies(argparse.Namespace(dependency_scope=scope), {"aws"})
+        assert sys.path[0] == str(packages)
+        assert provider_worker.get() == dependencies._interpreter(tmp_path)
+        assert os.environ["PYTHONPATH"].split(os.pathsep)[0] == str(packages)
+    assert provider_worker.get() is None
+    assert str(packages) not in sys.path
+    assert os.environ["PYTHONPATH"] == "previous"

@@ -106,9 +106,9 @@ See [Azure WAF inventory](docs/azure-waf.md) for the six subscription tasks and 
 
 ### Python provider dependencies
 
-Anvil checks the Python providers in a workflow before running tasks. To allow
-automatic installation of missing SDKs, use an interpreter with Anvil installed
-and put `uv` on PATH.
+Anvil checks Python dependencies once per provider set before running tasks.
+Use an interpreter with Anvil installed and enable automatic setup to let
+Anvil install missing SDKs.
 
 ```console
 anvil run --config-file ./yaml/orgs.yaml --dependencies auto --progress bar --benchmark
@@ -133,15 +133,46 @@ package versions. Authentication and SDK imports can still fail separately.
 The same modes apply to `validate --auth` and `results --rerun`.
 Native-only Rust workflows skip Python setup entirely.
 
+### Provider virtual environments
+
+With `--dependencies auto`, uv creates a reusable virtual environment for
+missing SDKs. If the installed packages already meet all provider requirements,
+Anvil skips environment creation.
+
+The Rust CLI starts Python workers with the virtual environment's interpreter.
+The Python CLI keeps its current interpreter and places the environment's
+packages first on the import path. Workers can still access the host's Anvil
+installation, plugins and existing packages.
+
+### Finding uv
+
+When installation or refresh is needed, Anvil looks for uv 0.14.0 or newer
+on PATH, then a private copy under `<dependency directory>/.tools/`. If
+neither is usable, Anvil downloads the pinned uv 0.14.0 wheel directly from
+PyPI's file host, verifies its SHA-256 against the bundled platform digest
+and installs only the uv binary. This leaves system PATH unchanged.
+
+Set `ANVIL_UV_DOWNLOADS=never` to require an existing uv installation.
+`UV_OFFLINE=1` and `UV_NO_INDEX=1` also disable the uv download. For a
+private mirror, provision uv on PATH or disable the download. Cache hits,
+check-only runs, cleanup and dry-run previews never download uv.
+
 ### Maintaining the Python provider cache
 
 Preview which private installations are eligible before making changes.
 
 ```console
+anvil cache gc --dry-run
+anvil cache gc --days 60 --dry-run
 anvil cache clean --dry-run
 anvil cache refresh --dry-run
 ```
 
+- `anvil cache gc` removes inactive provider environments unused for at least
+  30 days. Use `--days` with a positive whole number to change the cutoff.
+  Anvil measures elapsed 24-hour periods since it last created, refreshed or
+  reused the environment. Each of these actions updates the ownership marker's
+  modification time. Previewing or collecting entries leaves this time unchanged.
 - `anvil cache clean` deletes all recognized inactive entries under the configured
   provider cache, including older runtime versions. Subsequent runs may need
   `--dependencies auto` to reinstall missing SDKs.
@@ -152,18 +183,17 @@ anvil cache refresh --dry-run
   and verified before switching. With `UV_OFFLINE=1`, uv uses local sources
   and its existing cache. A failed installation leaves that entry intact.
 
-Both commands require Python with Anvil installed. They skip entries used by
+All three commands require Python with Anvil installed. They skip entries used by
 live Anvil processes on the same machine. Use a private local directory for
-`ANVIL_DEPENDENCY_DIR`. Older unmarked entries are skipped until a workflow
-reuses them and records ownership. The commands leave unrelated files,
-the Python environment and uv's global cache directory in place. Neither
-command runs automatically. Refresh requires uv when there is work to do.
+`ANVIL_DEPENDENCY_DIR`. These commands skip unmarked directories and leave
+unrelated files, the host Python environment, the private uv binary and uv's
+global cache in place. Cache maintenance runs only when requested.
 
 ### Commands
 
 There are multiple global commands:
 ```console
-anvil cache     # Clean or refresh private Python provider packages
+anvil cache     # Collect stale environments, clean or refresh the provider cache
 anvil --version  # Print the installed Anvil version
 anvil list      # List available tasks, processors, and providers
 anvil validate  # Inspect environment health or run focused validation checks

@@ -551,7 +551,7 @@ def _prepare_dependencies(args: argparse.Namespace, providers: set[str]) -> None
         args.dependency_seconds = 0.0
         return
     started = time.perf_counter()
-    from anvil._dependencies import prepare
+    from anvil._dependencies import prepare, worker_environment
 
     directory = prepare(
         providers,
@@ -559,11 +559,15 @@ def _prepare_dependencies(args: argparse.Namespace, providers: set[str]) -> None
         getattr(args, "terminal_progress", None) is not None,
     )
     if directory is not None:
-        root = str(directory)
+        from anvil._rust_engine import provider_worker
+
+        python, paths = worker_environment(directory)
         previous = os.environ.get("PYTHONPATH")
-        sys.path.insert(0, root)
-        os.environ["PYTHONPATH"] = root + (os.pathsep + previous if previous else "")
-        args.dependency_scope.callback(sys.path.remove, root)
+        sys.path.insert(0, paths[0])
+        args.dependency_scope.callback(sys.path.remove, paths[0])
+        token = provider_worker.set(python)
+        args.dependency_scope.callback(provider_worker.reset, token)
+        os.environ["PYTHONPATH"] = os.pathsep.join(paths)
         if previous is None:
             args.dependency_scope.callback(os.environ.pop, "PYTHONPATH", None)
         else:
@@ -1918,8 +1922,11 @@ def main() -> None:
     )
     cache_parser.add_argument(
         "operation",
-        choices=("clean", "refresh"),
-        help="Remove inactive entries or rebuild compatible entries with uv",
+        choices=("clean", "refresh", "gc"),
+        help="Remove inactive entries, refresh compatible entries, or collect stale entries",
+    )
+    cache_parser.add_argument(
+        "--days", type=_positive_int, help="Minimum unused days for gc (default: 30)"
     )
     cache_parser.add_argument(
         "--dry-run",
@@ -1931,6 +1938,8 @@ def main() -> None:
 
     if not args.command:
         parser.error("the following arguments are required: command")
+    if args.command == "cache" and args.days is not None and args.operation != "gc":
+        cache_parser.error("--days requires cache gc")
     if args.command == "results" and args.dependencies and not args.rerun:
         results_parser.error("--dependencies requires --rerun")
     if args.command == "validate" and args.dependencies and not args.auth:
@@ -1957,7 +1966,7 @@ def main() -> None:
 def _cmd_cache(args: argparse.Namespace) -> int:
     from anvil._dependencies import manage_cache
 
-    return manage_cache(args.operation, dry_run=args.dry_run)
+    return manage_cache(args.operation, dry_run=args.dry_run, days=args.days)
 
 
 def _dispatch_native(handler: Callable[[argparse.Namespace], int]) -> None:
@@ -1969,8 +1978,9 @@ def _dispatch_native(handler: Callable[[argparse.Namespace], int]) -> None:
             values[name] = [Path(value) for value in values[name]]
     if values.get("results_dir") is not None:
         values["results_dir"] = Path(values["results_dir"])
-    if values.get("limit") is not None:
-        values["limit"] = int(values["limit"])
+    for name in ("limit", "days"):
+        if values.get(name) is not None:
+            values[name] = int(values[name])
     _execute_command(argparse.Namespace(**values), handler)
 
 

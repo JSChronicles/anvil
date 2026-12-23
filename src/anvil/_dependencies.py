@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from collections.abc import Callable, Generator
@@ -126,6 +127,42 @@ def _install_lock(root: Path) -> Generator[None]:
         yield
 
 
+def _interpreter(directory: Path) -> Path:
+    if os.name != "nt":
+        return directory / "bin/python"
+    path = directory / "Scripts/python.exe"
+    # CreateProcessW needs an extended path for deeply nested custom caches.
+    if len(str(path)) < 260 or str(path).startswith("\\\\?\\"):
+        return path
+    if str(path).startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + str(path)[2:])
+    return Path("\\\\?\\" + str(path))
+
+
+def _packages(directory: Path) -> Path:
+    return Path(
+        sysconfig.get_path(
+            "purelib",
+            scheme="venv",
+            vars={"base": str(directory), "platbase": str(directory)},
+        )
+    )
+
+
+def worker_environment(directory: Path) -> tuple[Path, list[str]]:
+    """Run workers with SDKs first, retaining the host's Anvil and plugin paths."""
+    packages = _packages(directory)
+    paths = list(
+        dict.fromkeys(
+            [
+                str(packages),
+                *(path for path in sys.path if path and os.path.isabs(path)),
+            ]
+        )
+    )
+    return _interpreter(directory), paths
+
+
 def _install(
     requirements: list[Requirement],
     destination: Path,
@@ -133,11 +170,30 @@ def _install(
     *,
     refresh: bool = False,
 ) -> None:
-    uv = shutil.which("uv")
-    if not uv:
+    from anvil._uv import resolve
+
+    uv = str(resolve(_cache_root(), update))
+    update("Creating provider environment")
+    result = subprocess.run(
+        [
+            uv,
+            "venv",
+            "--no-config",
+            "--no-python-downloads",
+            "--relocatable",
+            "--python",
+            sys.executable,
+            str(destination),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if result.returncode:
         raise RuntimeError(
-            "Automatic provider setup requires uv on PATH. Install uv or install the provider extras manually."
+            f"uv failed to create the provider environment (exit {result.returncode})"
         )
+    interpreter = str(_interpreter(destination))
     # Resolve missing requirements together. Never pass provider names or
     # configuration fields to the installer as package specifications.
     update("Resolving dependencies")
@@ -151,9 +207,7 @@ def _install(
         "--no-config",
         "--no-progress",
         "--python",
-        sys.executable,
-        "--target",
-        str(destination),
+        interpreter,
         *(["--no-index"] if no_index else []),
         *(["--refresh"] if refresh and not offline else []),
         *map(str, requirements),
@@ -183,7 +237,7 @@ def _install(
             f"uv failed to install provider dependencies (exit {status}). Check package availability, network and index settings."
         )
     update("Verifying dependencies")
-    missing = _missing(requirements, destination)
+    missing = _missing(requirements, _packages(destination))
     if missing:
         raise RuntimeError("Incomplete provider installation: " + ", ".join(missing))
 
@@ -201,6 +255,7 @@ def _cache_root() -> Path:
 
 def _key(requirements: list[Requirement]) -> str:
     identity = [
+        "venv-v1",
         sys.implementation.cache_tag,
         sys.platform,
         sys.executable,
@@ -316,13 +371,19 @@ def _replace_entry(
         shutil.rmtree(backup)
 
 
-def manage_cache(operation: str, *, dry_run: bool) -> int:
+def manage_cache(operation: str, *, dry_run: bool, days: int | None = None) -> int:
     """Manage only marked, inactive Anvil SDK directories."""
-    if operation not in {"clean", "refresh"}:
+    if operation not in {"clean", "refresh", "gc"}:
         raise ValueError("Unknown cache operation")
+    if days is not None and (operation != "gc" or type(days) is not int or days < 1):
+        raise ValueError("Only cache gc accepts a positive number of days")
+    retention = 30 if days is None else days
+    now = time.time()
     root = _cache_root()
     count = skipped = 0
     print(f"Anvil provider cache: {root}")
+    if operation == "gc":
+        print(f"Minimum unused days: {retention}")
     if root.is_dir():
         with contextlib.nullcontext() if dry_run else _install_lock(root):
             for directory in sorted(root.iterdir()):
@@ -347,6 +408,19 @@ def manage_cache(operation: str, *, dry_run: bool) -> int:
                     print(f"Skipped {label} (in use)")
                     skipped += 1
                     continue
+                if operation == "gc":
+                    # _record replaces the marker on creation, refresh and reuse.
+                    try:
+                        modified = (directory / _MARKER).stat().st_mtime
+                    except OSError:
+                        print(f"Skipped {label} (unknown age)")
+                        skipped += 1
+                        continue
+                    age = int((now - modified) // 86400)
+                    if age < retention:
+                        skipped += 1
+                        continue
+                    label += f" (unused for {age} days)"
                 if operation == "refresh":
                     # Never feed cache metadata to uv as installation arguments.
                     requirements = [
@@ -370,7 +444,8 @@ def manage_cache(operation: str, *, dry_run: bool) -> int:
                         )
                 elif not dry_run:
                     shutil.rmtree(directory)
-                print(f"{'Would ' if dry_run else ''}{operation} {label}")
+                action = "remove" if operation == "gc" else operation
+                print(f"{'Would ' if dry_run else ''}{action} {label}")
                 count += 1
     print(f"{count} selected, {skipped} skipped")
     return 0
@@ -388,6 +463,7 @@ def _resolve(
     ]
     root = _cache_root()
     directory = root / _key(requirements)
+    packages = _packages(directory)
     if mode == "check" and not directory.is_dir():
         raise RuntimeError(
             "Missing Python provider dependencies: "
@@ -399,16 +475,17 @@ def _resolve(
             raise RuntimeError("Refusing a linked provider cache entry")
         if directory.is_dir():
             entry = _entry(directory)
-            if entry is None and (directory / _MARKER).exists():
+            if entry is None:
                 raise RuntimeError("Invalid provider cache marker")
-            users = entry[2] if entry else set()
-            if not _missing(requirements, directory):
+            users = entry[2]
+            ready = (directory / "pyvenv.cfg").is_file() and _interpreter(
+                directory
+            ).is_file()
+            if ready and not _missing(requirements, packages):
                 _record(directory, providers, requirements, users | {owner})
                 return directory
-            if users or entry is None:
-                raise RuntimeError(
-                    "Incomplete provider cache is in use or unrecognized"
-                )
+            if users:
+                raise RuntimeError("Incomplete provider environment is in use")
         if mode == "check":
             raise RuntimeError(
                 "Missing Python provider dependencies: " + ", ".join(missing)
@@ -425,7 +502,7 @@ def prepare(
     *,
     owner: int | None = None,
 ) -> Path | None:
-    """Return the directory to add to Python's search path for this invocation."""
+    """Return the managed virtual environment root when additional SDKs are needed."""
     if not providers:
         return None
     mode = dependency_mode(requested)
@@ -457,7 +534,11 @@ def main() -> None:
     except (OSError, RuntimeError, ValueError, metadata.PackageNotFoundError) as error:
         print(f"Anvil dependency preparation failed: {error}", file=sys.stderr)
         raise SystemExit(1) from None
-    print(json.dumps(str(directory) if directory else None))
+    if directory is None:
+        print("null")
+        return
+    python, paths = worker_environment(directory)
+    print(json.dumps({"python": str(python), "paths": paths}))
 
 
 if __name__ == "__main__":

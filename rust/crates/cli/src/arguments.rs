@@ -121,7 +121,7 @@ const PROGRESS: OptionSpec = choice("progress", &["auto", "bar", "off"], Some("a
 const CONFIG: OptionSpec = option("config-file", OneOrMore);
 const INCLUDE: OptionSpec = option("include", OneOrMore);
 const EXCLUDE: OptionSpec = option("exclude", OneOrMore);
-const CACHE: [OptionSpec; 1] = [option("dry-run", Flag)];
+const CACHE: [OptionSpec; 2] = [option("days", One), option("dry-run", Flag)];
 const DRY_RUN: OptionSpec = option("dry-run", OptionalFlag);
 const DEPENDENCIES: OptionSpec = choice("dependencies", &["auto", "check", "off"], None);
 const BENCHMARK: OptionSpec = option("benchmark", Flag);
@@ -360,7 +360,7 @@ fn parse_command<'a>(
     }
 
     if command == Command::Cache {
-        const OPERATIONS: [&str; 2] = ["clean", "refresh"];
+        const OPERATIONS: [&str; 3] = ["clean", "refresh", "gc"];
         let index = extras
             .iter()
             .position(|value| !is_option(value))
@@ -436,7 +436,7 @@ fn read_option(
                 display_choices(spec.choices)
             )));
         }
-        return if spec.name == "limit" {
+        return if matches!(spec.name, "limit" | "days") {
             positive_int(value).map(Value::from).map_err(fail)
         } else {
             Ok(Value::from(value))
@@ -463,6 +463,9 @@ fn read_option(
 
 fn validate(command: Command, values: &Map<String, Value>) -> Result<(), ArgumentError> {
     let fail = |message| Err(error(Some(command), message));
+    if command == Command::Cache && supplied(values, "days") && values["operation"] != "gc" {
+        return fail("--days requires cache gc".into());
+    }
     if supplied(values, "dependencies") {
         if command == Command::Results && !supplied(values, "rerun") {
             return fail("--dependencies requires --rerun".into());

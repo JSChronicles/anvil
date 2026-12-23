@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -213,6 +214,9 @@ def _aws_auth_result(payload: dict) -> AuthResult:
     )
 
 
+provider_worker: ContextVar[Path | None] = ContextVar("provider_worker", default=None)
+
+
 def run_rust_workflow(
     *,
     config_file: Path | None,
@@ -234,7 +238,7 @@ def run_rust_workflow(
         "--config-file",
         str(config_file) if config_file is not None else "-",
         "--python",
-        sys.executable,
+        str(provider_worker.get() or sys.executable),
     ]
     if benchmark:
         command.append("--benchmark")

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -26,7 +27,8 @@ def offline_plugin(root: Path) -> Path:
         "@wraps(noop)\n"
         "def run(**kwargs):\n"
         "    from anvil_fixture_sdk import installed\n"
-        "    return {'installed': installed}\n",
+        "    import sys\n"
+        "    return {'installed': installed, 'prefix': sys.prefix}\n",
         encoding="utf-8",
     )
     info = root / "fixture_tasks-1.dist-info"
@@ -115,7 +117,13 @@ def test_offline_setup_and_reuse(
     first = run("rust", "auto", "bar")
     assert first.returncode == 0, first.stderr
     assert "Dependencies ready" in first.stderr
-    assert len(list(cache.glob("*/anvil_fixture_sdk"))) == 1
+    (first_target,) = (root / "results/mixed").glob("*/targets/*.json")
+    prefix = json.loads(first_target.read_bytes())["entities"][0]["tasks"][0]["result"][
+        "prefix"
+    ]
+    assert Path(prefix).parent.samefile(cache)
+    assert (Path(prefix) / "pyvenv.cfg").is_file()
+    assert len(list(cache.rglob("anvil_fixture_sdk"))) == 1
 
     def manage(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -127,7 +135,7 @@ def test_offline_setup_and_reuse(
             timeout=60,
         )
 
-    (sdk,) = cache.glob("*/anvil_fixture_sdk")
+    (sdk,) = cache.rglob("anvil_fixture_sdk")
     sentinel = sdk / "old.txt"
     sentinel.touch()
     for operation in ("clean", "refresh"):
@@ -147,13 +155,26 @@ def test_offline_setup_and_reuse(
     environment["PATH"] = str(root)
     failed_refresh = manage("refresh")
     assert failed_refresh.returncode and "uv on PATH" in failed_refresh.stderr
+    (marker,) = cache.glob("*/.anvil-provider-cache.json")
     for engine in ("python", "rust"):
-        result = run(engine, "auto")
+        old = time.time() - 40 * 86400
+        os.utime(marker, (old, old))
+        preview = manage("gc", "--dry-run")
+        assert preview.returncode == 0 and "1 selected" in preview.stdout, preview
+        result = run(engine, "check")
         assert result.returncode == 0, result.stderr
         assert "Dependencies ready" not in result.stderr
-    cleaned = manage("clean")
-    assert cleaned.returncode == 0 and "1 selected" in cleaned.stdout, cleaned
+        recent = manage("gc", "--days", "1")
+        assert recent.returncode == 0 and "0 selected" in recent.stdout, recent
+        assert sdk.is_dir()
+    old = time.time() - 10 * 86400
+    os.utime(marker, (old, old))
+    collected = manage("gc", "--days", "7")
+    assert collected.returncode == 0 and "1 selected" in collected.stdout, collected
     assert not sdk.exists()
+    cleaned = manage("clean")
+    assert cleaned.returncode == 0 and "0 selected" in cleaned.stdout, cleaned
+    assert not list(cache.glob("*/pyvenv.cfg"))
     assert (root / "uv-cache").is_dir()
     summaries = list((root / "results/mixed").glob("*/summary.json"))
     assert len(summaries) == 3

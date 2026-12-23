@@ -461,7 +461,7 @@ fn python_processor(bridge: Option<&Command>, programs: &Programs, request: &Val
             request["processor"]
         )
     })?;
-    let mut worker = Command::new(bridge.get_program());
+    let mut worker = Command::new(programs.python.as_deref().unwrap_or(bridge.get_program()));
     if let Some(path) = &programs.python_path {
         worker.env("PYTHONPATH", path);
     }
@@ -518,8 +518,7 @@ pub fn run_all(
         None
     };
     let bridge = bridge.as_deref().or(discovered.as_ref());
-    let (python_path, dependency_seconds) =
-        super::dependencies::prepare(&jobs, &plans, args, bridge)?;
+    let dependencies = super::dependencies::prepare(&jobs, &plans, args, bridge)?;
     let mut prepared = Vec::new();
     for ((_, config), plan) in jobs.iter().zip(plans) {
         if let Some(reason) = plan.missing.as_ref()
@@ -528,11 +527,14 @@ pub fn run_all(
             return Err(format!("{reason}, {BRIDGE} for Python components").into());
         }
         let mut programs = Programs::prepare(config, plan.components)?;
-        programs.python_path = python_path.clone();
-        programs.dependency_seconds = dependency_seconds;
+        programs.python_path = dependencies.path.clone();
+        programs.dependency_seconds = dependencies.seconds;
         programs.adapters = plan.adapters;
         if plan.missing.is_some() {
-            programs.python = bridge.map(|command| command.get_program().to_owned());
+            programs.python = dependencies
+                .python
+                .clone()
+                .or_else(|| bridge.map(|command| command.get_program().to_owned()));
         }
         if !plan.aws.is_empty() {
             let reply = adapter(
