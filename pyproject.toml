@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build>=0.13.4,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 
 [project]
@@ -115,7 +115,7 @@ dev = [
 
 [[tool.prek.repos]]
 repo = "https://github.com/astral-sh/uv-pre-commit"
-rev = "0.13.12"
+rev = "0.14.0"
 hooks = [{ id = "uv-lock" }]
 
 [[tool.prek.repos]]
@@ -127,12 +127,15 @@ hooks = [
 ]
 
 [[tool.prek.repos]]
-repo = "https://github.com/astral-sh/ty-pre-commit"
-rev = "v1.0.0"
-hooks = [{ id = "ty" }]
-
-[[tool.prek.repos]]
 repo = "local"
+
+[[tool.prek.repos.hooks]]
+id = "ty"
+name = "Check Python types"
+language = "system"
+entry = "uv run --locked --all-extras ty check"
+pass_filenames = false
+always_run = true
 
 [[tool.prek.repos.hooks]]
 id = "cargo-fmt"
@@ -245,5 +248,6 @@ not-subscriptable = "ignore"
 invalid-assignment = "ignore"
 
 [tool.uv]
+required-version = ">=0.14.0"
 exclude-newer = "1 week"
 exclude-newer-package = { uv-build = false, prek = false, ty = false }
