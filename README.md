@@ -102,6 +102,37 @@ For a Python-free installation, follow the [standalone installation guide](rust/
    1. Note that if you use uv run in a project, i.e. a directory with a pyproject.toml, it will install the current project before running the script.
 
 
+### Python provider dependencies
+
+Anvil checks the Python providers in a workflow before running tasks. To allow
+automatic installation of missing SDKs, use an interpreter with Anvil installed
+and put `uv` on PATH.
+
+```console
+anvil run --config-file ./yaml/orgs.yaml --dependencies auto --progress bar --benchmark
+```
+
+| Mode | Behavior |
+| --- | --- |
+| `check` | Use installed packages or a matching private cache. Stop before execution if a requirement is missing. |
+| `auto` | Also let uv install missing requirements together in a private directory. |
+| `off` | Skip preparation and rely on your Python environment. |
+
+The flag overrides `ANVIL_DEPENDENCIES`. The default is `check` unless you set
+`ANVIL_DEPENDENCY_DIR`, which selects a managed cache and defaults to `auto`.
+The standard cache location is `~/.cache/anvil/dependencies`. Use a directory
+only you can write to. Installing SDKs leaves the interpreter's packages unchanged.
+
+Anvil reads provider extras from installed Anvil and provider plugin metadata.
+Workflow YAML selects providers and cannot supply package specifications. Only
+enable installation for trusted plugins and package indexes. Anvil checks declared
+package versions. Authentication and SDK imports can still fail separately.
+
+The same modes apply to `validate --auth` and `results --rerun`.
+Native-only Rust workflows skip Python setup entirely.
+
+### Commands
+
 There are multiple global commands:
 ```console
 anvil --version  # Print the installed Anvil version

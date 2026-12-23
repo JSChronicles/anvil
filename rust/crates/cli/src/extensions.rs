@@ -12,6 +12,7 @@ use crate::standalone::{BRIDGE, Result};
 mod audit;
 mod aws_reports;
 mod build;
+mod dependencies;
 mod html;
 mod runtime;
 mod sarif;
@@ -314,6 +315,8 @@ pub struct Programs {
     // Classify only executables we compiled from trusted Rust sources.
     pub(crate) compiled: HashSet<PathBuf>,
     pub python: Option<std::ffi::OsString>,
+    pub python_path: Option<std::ffi::OsString>,
+    pub dependency_seconds: f64,
     pub adapters: HashSet<usize>,
     pub aws_scopes: BTreeMap<String, String>,
     pub providers: BTreeMap<String, PathBuf>,

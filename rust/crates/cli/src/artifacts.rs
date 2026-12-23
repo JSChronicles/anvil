@@ -189,6 +189,7 @@ pub(crate) fn write_run(
     });
     if let Some((seconds, max_parallel_targets)) = elapsed {
         summary["benchmark"] = json!({"rust_subprocess_seconds":seconds,"run_multiple_targets_seconds":seconds,"max_parallel_targets":max_parallel_targets,"target_count":target_count,"result_write":{"target_files":files}});
+        summary["benchmark"]["dependency_preparation_seconds"] = json!(programs.dependency_seconds);
     }
     summary["engine"] = json!("rust");
     let unfinished = journal.unfinished()?;

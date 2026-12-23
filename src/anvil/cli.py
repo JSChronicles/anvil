@@ -13,6 +13,7 @@ import os
 import shlex
 import shutil
 import sys
+import time
 import warnings
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
@@ -136,8 +137,12 @@ class DiscoveryIssueDescriptor(Protocol):
 
 
 def _load_targets_from_config_file(path: Path) -> LoadedConfig:
+    return load_config_descriptors(config=_validated_config(path))
+
+
+def _validated_config(path: Path) -> dict:
     """
-    Load and validate target descriptors from a YAML config file.
+    Read the YAML once for dependency discovery and descriptor loading.
     """
     __LOGGER__.debug(f"Loading config from {path}")
 
@@ -148,7 +153,14 @@ def _load_targets_from_config_file(path: Path) -> LoadedConfig:
         raw = yaml.safe_load(handle) or {}
 
     validate_config_schema(config=raw)
-    return load_config_descriptors(config=raw)
+    return raw
+
+
+def _execution_config(path: Path, args: argparse.Namespace) -> LoadedConfig:
+    configs = getattr(args, "validated_configs", None)
+    if configs is None:
+        return _load_targets_from_config_file(path)
+    return load_config_descriptors(config=configs[path])
 
 
 def _validate_cli_overrides(
@@ -231,6 +243,7 @@ def _write_run_results(
     config_file: Path,
     engine_result: EngineResult,
     engine: str = "python",
+    dependency_seconds: float = 0.0,
     target_engines: dict[str, str] | None = None,
 ) -> WrittenRunResults:
     journal = current_run.get()
@@ -240,6 +253,7 @@ def _write_run_results(
                 config_file=config_file,
                 engine_result=engine_result,
                 engine=engine,
+                dependency_seconds=dependency_seconds,
                 target_engines=target_engines,
             )
     run_dir = journal.directory
@@ -260,6 +274,7 @@ def _write_run_results(
         journal.remaining(index, target_result, selected)
         target_files.append(journal.write_target(result_file, target_result, selected))
     if engine_result.benchmark is not None:
+        engine_result.benchmark["dependency_preparation_seconds"] = dependency_seconds
         engine_result.benchmark["result_write"] = {"target_files": target_files}
     jsonl_path = jsonl_path_for_run(run_dir=run_dir)
     jsonl_record_count = journal.total
@@ -406,6 +421,13 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
 
     using_rust = rust_plan is not None and rust_plan.compatibility_reason is None
     prepared_rust = rust_plan is not None and rust_plan.prepared_providers
+    if (
+        rust_plan is not None
+        and using_rust
+        and not prepared_rust
+        and not rust_plan.mixed
+    ):
+        _prepare_dependencies(args, {"aws"} if rust_plan.python_tasks else set())
     with ExitStack() as stack:
         if (
             rust_plan is not None
@@ -431,11 +453,28 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
                 terminal_progress=getattr(args, "terminal_progress", None),
             )
             written_results = _write_run_results(
-                config_file=config_file, engine_result=engine_result, engine="rust"
+                dependency_seconds=getattr(args, "dependency_seconds", 0.0),
+                config_file=config_file,
+                engine_result=engine_result,
+                engine="rust",
             )
         else:
-            loaded_config = _load_targets_from_config_file(config_file)
+            loaded_config = _execution_config(config_file, args)
             _validate_cli_overrides(loaded_config=loaded_config, args=args)
+            if not hasattr(args, "validated_configs"):
+                _prepare_dependencies(
+                    args,
+                    {
+                        target.provider
+                        for target in loaded_config.targets
+                        if not (
+                            target.provider == "aws"
+                            and using_rust
+                            and rust_plan is not None
+                            and not rust_plan.python_tasks
+                        )
+                    },
+                )
             mixed_rust_targets = frozenset()
             if rust_plan is not None and rust_plan.mixed:
                 from anvil._rust_engine import RUST_PROVIDERS
@@ -462,6 +501,7 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
                 rust_aws_tasks=rust_plan.python_tasks if rust_plan is not None else (),
             )
             written_results = _write_run_results(
+                dependency_seconds=getattr(args, "dependency_seconds", 0.0),
                 config_file=config_file,
                 engine_result=engine_result,
                 engine=_combined_engine(target_engines)
@@ -505,7 +545,54 @@ def _combined_engine(target_engines: dict[str, str]) -> str:
     return next(iter(engines)) if len(engines) == 1 else "mixed"
 
 
+def _prepare_dependencies(args: argparse.Namespace, providers: set[str]) -> None:
+    """Activate only for the current command, including its Python worker children."""
+    if not providers or getattr(args, "dependencies", None) == "off":
+        args.dependency_seconds = 0.0
+        return
+    started = time.perf_counter()
+    from anvil._dependencies import prepare
+
+    directory = prepare(
+        providers,
+        getattr(args, "dependencies", None),
+        getattr(args, "terminal_progress", None) is not None,
+    )
+    if directory is not None:
+        root = str(directory)
+        previous = os.environ.get("PYTHONPATH")
+        sys.path.insert(0, root)
+        os.environ["PYTHONPATH"] = root + (os.pathsep + previous if previous else "")
+        args.dependency_scope.callback(sys.path.remove, root)
+        if previous is None:
+            args.dependency_scope.callback(os.environ.pop, "PYTHONPATH", None)
+        else:
+            args.dependency_scope.callback(
+                os.environ.__setitem__, "PYTHONPATH", previous
+            )
+    args.dependency_seconds = time.perf_counter() - started
+
+
+def _prepare_python_configs(args: argparse.Namespace) -> None:
+    """Collect Python dependencies across a batch before starting the first target."""
+    if getattr(args, "dependencies", None) == "off":
+        return
+    providers = set()
+    args.validated_configs = {
+        path: _validated_config(path) for path in args.config_file
+    }
+    for config in args.validated_configs.values():
+        providers.update(
+            target["provider"]["name"].strip().lower() for target in config["targets"]
+        )
+    _prepare_dependencies(args, providers)
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    if getattr(args, "engine", None) == "python" and not getattr(
+        args, "auto_engine", False
+    ):
+        _prepare_python_configs(args)
     exit_code = 0
 
     for config_file in args.config_file:
@@ -517,10 +604,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_auth_check(args: argparse.Namespace) -> int:
+    if hasattr(args, "dependency_scope"):
+        _prepare_python_configs(args)
     overall_exit_code = 0
 
     for config_file in args.config_file:
-        loaded_config: LoadedConfig = _load_targets_from_config_file(config_file)
+        loaded_config = _execution_config(config_file, args)
         _validate_cli_overrides(loaded_config=loaded_config, args=args)
 
         engine_result: EngineResult = run_auth_checks(targets=loaded_config.targets)
@@ -551,6 +640,9 @@ def _cmd_validate_auth(args: argparse.Namespace) -> int:
         exclude=args.exclude,
         quiet=True,
     )
+    if hasattr(args, "dependency_scope"):
+        auth_args.dependency_scope = args.dependency_scope
+        auth_args.dependencies = args.dependencies
     return _cmd_auth_check(auth_args)
 
 
@@ -1099,7 +1191,7 @@ def _diagnostic_config_checks(args: argparse.Namespace) -> list[DiagnosticCheck]
 
     for config_file in args.config_file:
         try:
-            loaded_config = _load_targets_from_config_file(config_file)
+            loaded_config = _execution_config(config_file, args)
             _validate_cli_overrides(loaded_config=loaded_config, args=args)
         except Exception as error:
             checks.append(
@@ -1382,6 +1474,20 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
             rust_plan is not None and rust_plan.prepared_providers and not per_target
         )
         target_engines = None
+        _prepare_dependencies(
+            args,
+            {
+                target.provider
+                for target in rerun_targets
+                if not (
+                    target.provider == "aws"
+                    and target.name in rust_failure_targets
+                    and rust_plan is not None
+                    and rust_plan.compatibility_reason is None
+                    and not rust_plan.python_tasks
+                )
+            },
+        )
         with recording(_create_results_run_dir(config_file=config_file), config_file):
             if (
                 rust_plan is not None
@@ -1436,6 +1542,7 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
                     else "python"
                 )
             written_results = _write_run_results(
+                dependency_seconds=getattr(args, "dependency_seconds", 0.0),
                 config_file=config_file,
                 engine_result=engine_result,
                 engine=engine,
@@ -1504,6 +1611,15 @@ def _add_log_level_arg(parser: argparse.ArgumentParser) -> None:
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         help="Logging verbosity",
+    )
+
+
+def _add_dependencies_arg(parser: argparse.ArgumentParser, qualifier: str = "") -> None:
+    parser.add_argument(
+        "--dependencies",
+        choices=("auto", "check", "off"),
+        help=(qualifier + "install" if qualifier else "Install")
+        + " missing Python extras in a private cache, check only, or skip provider dependency preparation.",
     )
 
 
@@ -1641,6 +1757,7 @@ def main() -> None:
         default="python",
         help="Select the Python engine or experimental Rust support for AWS, Azure, Datadog, and GCP.",
     )
+    _add_dependencies_arg(run_parser)
     run_parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -1691,6 +1808,7 @@ def main() -> None:
         "validate", help="Validate tasks, processors, providers, and authentication"
     )
     _add_log_level_arg(validate_parser)
+    _add_dependencies_arg(validate_parser, "With --auth, ")
     validate_parser.add_argument(
         "--tasks",
         nargs="*",
@@ -1760,6 +1878,7 @@ def main() -> None:
     )
     _add_log_level_arg(results_parser)
     _add_progress_arg(results_parser, rerun_only=True)
+    _add_dependencies_arg(results_parser, "With --rerun, ")
     _add_results_query_args(results_parser)
     results_parser.add_argument(
         "--rerun",
@@ -1798,6 +1917,10 @@ def main() -> None:
 
     if not args.command:
         parser.error("the following arguments are required: command")
+    if args.command == "results" and args.dependencies and not args.rerun:
+        results_parser.error("--dependencies requires --rerun")
+    if args.command == "validate" and args.dependencies and not args.auth:
+        validate_parser.error("--dependencies requires --auth")
     if args.command == "list":
         _validate_list_args(args, parser=list_parser)
     if args.command == "results" and args.rerun:
@@ -1866,7 +1989,9 @@ def _execute_command(
     )
 
     try:
-        exit_code = handler(args)
+        with ExitStack() as scope:
+            args.dependency_scope = scope
+            exit_code = handler(args)
         raise SystemExit(exit_code)
     except Exception as error:
         __LOGGER__.error(f"Execution failed: {error}")

@@ -186,6 +186,22 @@ Add `--benchmark` to a run or rerun for engine elapsed time, per-target
 serialization and write durations, and byte counts in `summary.json`.
 Use `ANVIL_RUST_ENGINE` to override the sibling engine path.
 
+### Preparing Python providers
+
+For mixed workflows, install Anvil in the selected Python interpreter and put
+`uv` on PATH for automatic installation. See [provider dependency modes](../README.md#python-provider-dependencies).
+
+```console
+rust/target/release/anvil run --config-file rust/examples/mixed-workflow.yaml --dependencies auto --progress bar --benchmark
+```
+
+Anvil prepares the batch before workers start. The terminal shows validation,
+then preparation, resolution, download and installation stages as reported by uv.
+Use `--progress off` to hide status updates. Anvil reuses matching cached packages
+without invoking uv. Native-only plans bypass the installer and Python helper.
+Each benchmark summary records the shared batch time in
+`dependency_preparation_seconds`. Count it once across a batch.
+
 ### Native terminal progress
 
 Standalone `run` and `results --rerun` display a live table on stderr with one

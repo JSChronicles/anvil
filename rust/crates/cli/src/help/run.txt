@@ -3,7 +3,7 @@ usage: anvil run [-h] --config-file CONFIG_FILE [CONFIG_FILE ...]
                  --exclude EXCLUDE [EXCLUDE ...]]
                  [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
                  [--progress {auto,bar,off}] [--engine {python,rust}]
-                 [--dry-run] [--benchmark]
+                 [--dependencies {auto,check,off}] [--dry-run] [--benchmark]
 
 options:
   -h, --help            show this help message and exit
@@ -24,6 +24,9 @@ options:
   --engine {python,rust}
                         Select the Python engine or experimental Rust support
                         for AWS, Azure, Datadog, and GCP.
+  --dependencies {auto,check,off}
+                        Install missing Python extras in a private cache,
+                        check only, or skip provider dependency preparation.
   --dry-run             Run without making changes
   --benchmark           Include diagnostic phase timings in result JSON. This
                         can significantly increase output size.

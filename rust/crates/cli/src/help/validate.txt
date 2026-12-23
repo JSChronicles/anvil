@@ -1,5 +1,6 @@
 usage: anvil validate [-h] [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
-                      [--tasks [TASK ...]] [--processors [PROCESSOR ...]]
+                      [--dependencies {auto,check,off}] [--tasks [TASK ...]]
+                      [--processors [PROCESSOR ...]]
                       [--providers [PROVIDER ...]] [--auth] [--quiet]
                       [--config-file CONFIG_FILE [CONFIG_FILE ...]]
                       [--include INCLUDE [INCLUDE ...] |
@@ -9,6 +10,10 @@ options:
   -h, --help            show this help message and exit
   --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
                         Logging verbosity
+  --dependencies {auto,check,off}
+                        With --auth, install missing Python extras in a
+                        private cache, check only, or skip provider dependency
+                        preparation.
   --tasks [TASK ...]    Validate all discovered tasks, or only the named tasks
                         when provided
   --processors [PROCESSOR ...]

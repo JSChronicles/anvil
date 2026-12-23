@@ -213,6 +213,9 @@ fn adapter(
     journal: Option<&Journal<'_>>,
 ) -> Result<Value> {
     let mut worker = Command::new(programs.python.as_ref().ok_or(BRIDGE)?);
+    if let Some(path) = &programs.python_path {
+        worker.env("PYTHONPATH", path);
+    }
     if env::var_os("ANVIL_RUST_ENGINE").is_none_or(|engine_path| engine_path.is_empty()) {
         worker.env(
             "ANVIL_RUST_ENGINE",
@@ -243,6 +246,9 @@ fn run_config(
         let mut command = Command::new(engine);
         command.args(["run", "--config-file", "-"]);
         if !programs.aws_scopes.is_empty() {
+            if let Some(path) = &programs.python_path {
+                command.env("PYTHONPATH", path);
+            }
             command
                 .arg("--python")
                 .arg(programs.python.as_ref().ok_or(BRIDGE)?);
@@ -448,7 +454,7 @@ fn check(engine: &Path, config: &Value, args: &Value, auth: bool) -> Result<Valu
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-fn python_processor(bridge: Option<&Command>, request: &Value) -> Result<()> {
+fn python_processor(bridge: Option<&Command>, programs: &Programs, request: &Value) -> Result<()> {
     let bridge = bridge.ok_or_else(|| {
         format!(
             "unknown native processor {}, {BRIDGE}",
@@ -456,6 +462,9 @@ fn python_processor(bridge: Option<&Command>, request: &Value) -> Result<()> {
         )
     })?;
     let mut worker = Command::new(bridge.get_program());
+    if let Some(path) = &programs.python_path {
+        worker.env("PYTHONPATH", path);
+    }
     worker.args([
         "-P",
         "-c",
@@ -509,6 +518,8 @@ pub fn run_all(
         None
     };
     let bridge = bridge.as_deref().or(discovered.as_ref());
+    let (python_path, dependency_seconds) =
+        super::dependencies::prepare(&jobs, &plans, args, bridge)?;
     let mut prepared = Vec::new();
     for ((_, config), plan) in jobs.iter().zip(plans) {
         if let Some(reason) = plan.missing.as_ref()
@@ -517,6 +528,8 @@ pub fn run_all(
             return Err(format!("{reason}, {BRIDGE} for Python components").into());
         }
         let mut programs = Programs::prepare(config, plan.components)?;
+        programs.python_path = python_path.clone();
+        programs.dependency_seconds = dependency_seconds;
         programs.adapters = plan.adapters;
         if plan.missing.is_some() {
             programs.python = bridge.map(|command| command.get_program().to_owned());
@@ -568,7 +581,7 @@ pub fn run_all(
                         && !programs.processors.contains_key(name)
                         && validated.insert(name)
                     {
-                        python_processor(bridge, &json!({"processor":name}))?;
+                        python_processor(bridge, programs, &json!({"processor":name}))?;
                     }
                 }
             }
@@ -725,6 +738,7 @@ fn run_processors(
                 record["processor_engine"] = json!("python");
                 python_processor(
                     bridge,
+                    programs,
                     &json!({
                         "processor":name,"directory":dir,"target":target["name"],"output":output,
                         "metadata":spec["metadata"].as_object().cloned().unwrap_or_default(),

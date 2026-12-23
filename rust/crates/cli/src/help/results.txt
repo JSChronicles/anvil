@@ -1,5 +1,6 @@
 usage: anvil results [-h] [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
                      [--progress {auto,bar,off}]
+                     [--dependencies {auto,check,off}]
                      [--results-file RESULTS_FILE [RESULTS_FILE ...]]
                      [--status STATUS] [--type {entity,task}]
                      [--target TARGET] [--entity ENTITY] [--region REGION]
@@ -15,6 +16,10 @@ options:
   --progress {auto,bar,off}
                         When rerunning, show target progress automatically,
                         force the live bar, or disable it
+  --dependencies {auto,check,off}
+                        With --rerun, install missing Python extras in a
+                        private cache, check only, or skip provider dependency
+                        preparation.
   --results-file RESULTS_FILE [RESULTS_FILE ...]
                         Result JSONL file(s) to query. Defaults to every
                         results.jsonl file under ./results.

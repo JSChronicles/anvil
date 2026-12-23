@@ -114,16 +114,18 @@ const CONFIG: OptionSpec = option("config-file", OneOrMore);
 const INCLUDE: OptionSpec = option("include", OneOrMore);
 const EXCLUDE: OptionSpec = option("exclude", OneOrMore);
 const DRY_RUN: OptionSpec = option("dry-run", OptionalFlag);
+const DEPENDENCIES: OptionSpec = choice("dependencies", &["auto", "check", "off"], None);
 const BENCHMARK: OptionSpec = option("benchmark", Flag);
 const TASKS: OptionSpec = option("tasks", ZeroOrMore);
 const PROCESSORS: OptionSpec = option("processors", ZeroOrMore);
 
-const RUN: [OptionSpec; 8] = [
+const RUN: [OptionSpec; 9] = [
     CONFIG,
     INCLUDE,
     EXCLUDE,
     LOG,
     PROGRESS,
+    DEPENDENCIES,
     choice("engine", &["python", "rust"], Some("python")),
     DRY_RUN,
     BENCHMARK,
@@ -135,8 +137,9 @@ const LIST: [OptionSpec; 5] = [
     option("providers", Flag),
     option("detail", Flag),
 ];
-const VALIDATE: [OptionSpec; 9] = [
+const VALIDATE: [OptionSpec; 10] = [
     LOG,
+    DEPENDENCIES,
     TASKS,
     PROCESSORS,
     option("providers", ZeroOrMore),
@@ -146,9 +149,10 @@ const VALIDATE: [OptionSpec; 9] = [
     INCLUDE,
     EXCLUDE,
 ];
-const RESULTS: [OptionSpec; 19] = [
+const RESULTS: [OptionSpec; 20] = [
     LOG,
     PROGRESS,
+    DEPENDENCIES,
     option("results-file", OneOrMore),
     option("status", One),
     choice("type", &["entity", "task"], None),
@@ -425,6 +429,14 @@ fn read_option(
 
 fn validate(command: Command, values: &Map<String, Value>) -> Result<(), ArgumentError> {
     let fail = |message| Err(error(Some(command), message));
+    if supplied(values, "dependencies") {
+        if command == Command::Results && !supplied(values, "rerun") {
+            return fail("--dependencies requires --rerun".into());
+        }
+        if command == Command::Validate && !supplied(values, "auth") {
+            return fail("--dependencies requires --auth".into());
+        }
+    }
     if command == Command::List {
         let selectors = selected(values, &["tasks", "processors", "providers"]);
         if selectors.len() > 1 {
