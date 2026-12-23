@@ -218,25 +218,38 @@ impl Serialize for FlatRows<'_> {
         let mut writer = csv::WriterBuilder::new()
             .terminator(csv::Terminator::CRLF)
             .from_writer(Vec::new());
-        writer
-            .write_record([
-                "org",
-                "account",
-                "account_id",
-                "region",
-                "service",
-                "name",
-                "arn",
-                "hostnames",
-                "aws_waf_acl",
-                "aws_waf_via_cloudfront",
-                "cloudflare_zone",
-                "cloudflare_record",
-                "cloudflare_waf_rulesets",
-                "status",
-                "errors",
-            ])
-            .map_err(S::Error::custom)?;
+        let azure = self
+            .records
+            .iter()
+            .any(|row| row.get("resource_id").is_some());
+        let mut header = vec![
+            "org",
+            "account",
+            "account_id",
+            "region",
+            "service",
+            "name",
+            "arn",
+            "hostnames",
+            "aws_waf_acl",
+            "aws_waf_via_cloudfront",
+            "cloudflare_zone",
+            "cloudflare_record",
+            "cloudflare_waf_rulesets",
+            "status",
+            "errors",
+        ];
+        if azure {
+            header.extend([
+                "resource_id",
+                "azure_waf_policy",
+                "azure_scope",
+                "azure_origins",
+                "azure_detail",
+                "azure_via_waf",
+            ]);
+        }
+        writer.write_record(header).map_err(S::Error::custom)?;
         for row in self.records {
             let via = rows(&row["aws_via_cloudfront"])
                 .map(|origin| {
@@ -260,25 +273,40 @@ impl Serialize for FlatRows<'_> {
             let hosts = strings(&row["hostnames"]).collect::<Vec<_>>();
             let field = |key: &str| text(&row[key]);
             let join = |key: &str| strings(&row[key]).collect::<Vec<_>>().join("; ");
-            writer
-                .write_record([
-                    field("org"),
-                    field("account_name"),
-                    field("account_id"),
-                    field("region"),
-                    field("service"),
-                    field("name"),
-                    field("arn"),
-                    &hosts.join("; "),
-                    field("aws_waf_acl"),
-                    &via,
-                    &zones.join("; "),
-                    &names.join("; "),
-                    &join("cloudflare_rulesets"),
-                    field("status"),
-                    &join("errors"),
-                ])
-                .map_err(S::Error::custom)?;
+            let host_list = hosts.join("; ");
+            let zone_list = zones.join("; ");
+            let name_list = names.join("; ");
+            let rules = join("cloudflare_rulesets");
+            let errors = join("errors");
+            let origins = join("azure_origins");
+            let mut columns = vec![
+                field("org"),
+                field("account_name"),
+                field("account_id"),
+                field("region"),
+                field("service"),
+                field("name"),
+                field("arn"),
+                &host_list,
+                field("aws_waf_acl"),
+                &via,
+                &zone_list,
+                &name_list,
+                &rules,
+                field("status"),
+                &errors,
+            ];
+            if azure {
+                columns.extend([
+                    field("resource_id"),
+                    field("azure_waf_policy"),
+                    field("azure_scope"),
+                    origins.as_str(),
+                    field("azure_detail"),
+                    field("azure_via_waf"),
+                ]);
+            }
+            writer.write_record(columns).map_err(S::Error::custom)?;
             let search = [
                 field("name"),
                 field("account_name"),
@@ -294,7 +322,7 @@ impl Serialize for FlatRows<'_> {
             ]
             .join(" ")
             .to_lowercase();
-            flat.serialize_element(&json!({
+            let mut projected = json!({
                 "org": row["org"],
                 "account": first(&[&row["account_name"]],field("account_id")),
                 "account_id": row["account_id"],
@@ -311,7 +339,21 @@ impl Serialize for FlatRows<'_> {
                 "cloudflare_record": names.join("; "),
                 "cloudflare_waf": u8::from(row["cloudflare_waf"] == true),
                 "search_text": search,
-            }))?;
+            });
+            if row.get("resource_id").is_some() {
+                projected["azure_status"] = row["status"].clone();
+                for key in [
+                    "resource_id",
+                    "azure_scope",
+                    "azure_origins",
+                    "azure_detail",
+                    "azure_via_waf",
+                    "azure_waf_policy",
+                ] {
+                    projected[key] = row[key].clone();
+                }
+            }
+            flat.serialize_element(&projected)?;
         }
         self.csv
             .replace(writer.into_inner().map_err(S::Error::custom)?);
@@ -337,6 +379,33 @@ pub(super) fn render(
         for resource in rows(&item.payload["resources"]) {
             records.push(coverage.row(item, resource));
         }
+    }
+    let incomplete = errors.iter().any(|error| {
+        super::azure::is_task(text(&error["source"]))
+            || text(&error["error"]) == "ARM collection unavailable or incomplete"
+    });
+    for (item, mut resource) in super::azure::findings(inventory, incomplete) {
+        let mut row = coverage.row(item, &resource);
+        let azure = !text(&resource["azure_waf_policy"]).is_empty()
+            || !text(&resource["azure_via_waf"]).is_empty();
+        if azure {
+            row["status"] = json!(if row["cloudflare_waf"] == true {
+                "Both"
+            } else {
+                "Azure WAF"
+            });
+        }
+        for key in [
+            "azure_detail",
+            "azure_via_waf",
+            "resource_id",
+            "azure_scope",
+            "azure_origins",
+            "azure_waf_policy",
+        ] {
+            row[key] = resource[key].take();
+        }
+        records.push(row);
     }
     records.sort_by(|left, right| {
         ["org", "account_name", "region", "service", "name"]

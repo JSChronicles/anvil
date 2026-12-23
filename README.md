@@ -102,6 +102,8 @@ For a Python-free installation, follow the [standalone installation guide](rust/
    1. Note that if you use uv run in a project, i.e. a directory with a pyproject.toml, it will install the current project before running the script.
 
 
+See [Azure WAF inventory](docs/azure-waf.md) for the six subscription tasks and combined AWS, Azure and Cloudflare report.
+
 ### Python provider dependencies
 
 Anvil checks the Python providers in a workflow before running tasks. To allow

@@ -1,4 +1,5 @@
 //! Native inventory reports share the Python viewers and consume saved tasks only.
+mod azure;
 mod sso;
 mod tables;
 mod waf;
@@ -118,6 +119,7 @@ fn collect(targets: Vec<Value>, task_name: &str) -> (Vec<Inventory>, Vec<Value>,
             }
             for mut task in owned_objects(tasks) {
                 let name = text(&task["task_name"]);
+                let azure_waf = waf && azure::is_task(name);
                 let aws_waf = waf
                     && matches!(
                         name,
@@ -127,10 +129,10 @@ fn collect(targets: Vec<Value>, task_name: &str) -> (Vec<Inventory>, Vec<Value>,
                     && ["list_zone", "list_dns", "list_account_waf"]
                         .iter()
                         .any(|prefix| name.starts_with(prefix));
-                if !(aws_waf || cloudflare || (!waf && name == task_name)) {
+                if !(azure_waf || aws_waf || cloudflare || (!waf && name == task_name)) {
                     continue;
                 }
-                found |= aws_waf;
+                found |= aws_waf || azure_waf;
                 let region = text(&task["region"]);
                 if task["status"] != "success" {
                     error(
@@ -200,7 +202,7 @@ pub(super) fn render(
     let (inventory, errors, found) = collect(targets, task);
     if processor == "waf_dashboard" {
         if !found {
-            return Err("waf_dashboard requires 'list_waf_regional_resource' or 'list_waf_cloudfront_resource' task results in the run".into());
+            return Err("waf_dashboard requires Azure WAF inventory, 'list_waf_regional_resource' or 'list_waf_cloudfront_resource' task results in the run".into());
         }
         return waf::render(writer, &inventory, errors, metadata, &generated);
     }

@@ -72,7 +72,7 @@ impl Runtime {
                 .unwrap_or_else(|error| TaskResult::failure(call, error.to_string())),
             Self::Cloud(session) => session.run(call).await,
             Self::Azure(session) => session
-                .count(call)
+                .run(call)
                 .await
                 .unwrap_or_else(|err| TaskResult::failure(call, err.to_string())),
         }

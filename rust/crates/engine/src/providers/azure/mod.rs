@@ -1,4 +1,5 @@
 //! Azure public cloud credentials scoped to this run.
+mod waf;
 use azure_core::credentials::TokenCredential;
 use azure_identity::{
     DeveloperToolsCredential, ManagedIdentityCredential, ManagedIdentityCredentialOptions,
@@ -167,7 +168,10 @@ impl Session {
     pub async fn locations(&self, id: &str) -> ProtocolResult<Vec<Value>> {
         self.list(Some(id), "locations", "2022-12-01").await
     }
-    pub async fn count(&self, task: &Invocation) -> ProtocolResult<TaskResult> {
+    pub async fn run(&self, task: &Invocation) -> ProtocolResult<TaskResult> {
+        if task.task_name.starts_with("list_waf_") && task.execution_target_type == "subscription" {
+            return self.waf_inventory(task).await;
+        }
         if task.task_name != "count_resource_groups" || task.execution_target_type != "subscription"
         {
             return Err("expected Azure resource group count for a subscription".into());

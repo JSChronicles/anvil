@@ -65,6 +65,8 @@ input[type=search] { width: 100%; padding: 7px 9px; color: var(--color-fg); back
 .blabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track { display: flex; height: 18px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--color-border-line) 55%, transparent); }
 .seg { display: block; height: 100%; width: 0; flex: none; }
+.seg-azure { background: #379bdb; }
+.s-azure { --dotc: #379bdb; }
 .seg-aws { background: var(--c-aws); } .seg-cf { background: var(--c-cf); } .seg-both { background: var(--c-both); } .seg-none { background: var(--color-bad); }
 .bnum { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bnum b { color: var(--color-fg); font-weight: var(--cds-font-weight-medium); }
@@ -164,7 +166,19 @@ table.res td { padding: 6px 10px; border-bottom: 1px solid var(--color-border-li
 const DATA = JSON.parse(document.getElementById("report-data").textContent);
 const ROWS = DATA.rows;
 const $ = id => document.getElementById(id);
+const AZURE = ROWS.some(row => row.azure_status);
 const STATUSES = ["AWS WAF", "Cloudflare WAF", "Both", "No WAF"];
+if (AZURE) {
+  STATUSES.push("Azure WAF");
+  const anchor = document.querySelector('[value="AWS WAF"]').closest("label");
+  anchor.insertAdjacentHTML("afterend", '<label class="opt s-azure"><input type="checkbox" data-filter="statuses" value="Azure WAF"><i class="dot"></i><span>Azure WAF</span></label>');
+  document.querySelector('[data-card="AWS WAF"]').insertAdjacentHTML("afterend", '<button type="button" class="card s-azure" data-card="Azure WAF"><span class="k">Azure WAF</span><b class="v" id="card-azure"></b></button>');
+  for (const row of ROWS) {
+    if (row.azure_status) row.search_text += " " + [row.resource_id, row.azure_scope, row.azure_detail, row.azure_via_waf, row.azure_waf_policy, ...row.azure_origins].join(" ").toLowerCase();
+  }
+  document.querySelector("table.res thead tr").insertAdjacentHTML("beforeend", "<th>Scope</th><th>Azure policy</th><th>Via Azure WAF</th><th>Details</th><th>Origins</th>");
+  document.querySelector(".legend").insertAdjacentHTML("beforeend", '<span class="s-azure"><i></i>Azure WAF</span>');
+}
 const fmt = number => Number(number).toLocaleString();
 const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const uniq = key => [...new Set(ROWS.map(row => row[key]))].sort();
@@ -172,19 +186,26 @@ const ORGS = uniq("org"), SERVICES = uniq("service");
 const state = { statuses: new Set(STATUSES), orgs: new Set(ORGS), services: new Set(SERVICES), via: true, query: "" };
 
 function statusOf(row) {
+  if (row.azure_status) return row.azure_status;
   const aws = !!row.aws_waf_acl || (state.via && Number(row.via_has_waf) === 1);
   const cf = Number(row.cloudflare_waf) === 1;
   return aws && cf ? "Both" : aws ? "AWS WAF" : cf ? "Cloudflare WAF" : "No WAF";
+}
+function countStatus(bucket, status) {
+  if (status === "AWS WAF") bucket.aws++;
+  else if (status === "Cloudflare WAF") bucket.cloudflare++;
+  else if (status === "Both") bucket.both++;
+  else if (status === "No WAF") bucket.none++;
+  else if (status === "Azure WAF") bucket.azure++;
 }
 function group(view, keyOf, labelOf) {
   const groups = new Map();
   view.forEach(row => {
     const groupKey = keyOf(row);
     let bucket = groups.get(groupKey);
-    if (!bucket) { bucket = { key: groupKey, label: labelOf(row), aws: 0, cloudflare: 0, both: 0, none: 0, total: 0 }; groups.set(groupKey, bucket); }
+    if (!bucket) { bucket = { key: groupKey, label: labelOf(row), aws: 0, cloudflare: 0, both: 0, azure: 0, none: 0, total: 0 }; groups.set(groupKey, bucket); }
     bucket.total++;
-    if (row.status === "AWS WAF") bucket.aws++; else if (row.status === "Cloudflare WAF") bucket.cloudflare++;
-    else if (row.status === "Both") bucket.both++; else bucket.none++;
+    countStatus(bucket, row.status);
   });
   return [...groups.values()]
     .map(bucket => ({ ...bucket, covered_pct: Math.round((bucket.total - bucket.none) / bucket.total * 100) }))
@@ -199,8 +220,8 @@ function compute() {
     if (query && !row.search_text.includes(query)) return;
     view.push({ ...row, rid: rowIndex, status });
   });
-  const summary = { total: view.length, aws: 0, cloudflare: 0, both: 0, none: 0 };
-  view.forEach(row => { if (row.status === "AWS WAF") summary.aws++; else if (row.status === "Cloudflare WAF") summary.cloudflare++; else if (row.status === "Both") summary.both++; else summary.none++; });
+  const summary = { total: view.length, aws: 0, cloudflare: 0, both: 0, azure: 0, none: 0 };
+  view.forEach(row => countStatus(summary, row.status));
   summary.none_pct = summary.total ? Math.round(summary.none / summary.total * 100) : 0;
   const order = { "No WAF": 0, "AWS WAF": 1, "Cloudflare WAF": 2, "Both": 3 };
   return {
@@ -208,7 +229,7 @@ function compute() {
     byService: group(view, row => row.service, row => row.service),
     byOrg: group(view, row => row.org, row => row.org),
     byAccount: group(view, row => row.account_id, row => row.account).slice(0, 12),
-    resources: [...view].sort((left, right) => order[left.status] - order[right.status] || left.service.localeCompare(right.service) || left.name.localeCompare(right.name)),
+    resources: [...view].sort((left, right) => (order[left.status] ?? 1) - (order[right.status] ?? 1) || left.service.localeCompare(right.service) || left.name.localeCompare(right.name)),
   };
 }
 
@@ -260,6 +281,7 @@ $("q").addEventListener("input", event => { clearTimeout(timer); const value = e
 
 // ---- charts: persistent rows so bars slide and resize instead of redrawing ----
 const SEGS = [["aws", "seg-aws", "AWS WAF"], ["cloudflare", "seg-cf", "Cloudflare WAF"], ["both", "seg-both", "Both"], ["none", "seg-none", "No WAF"]];
+if (AZURE) SEGS.push(["azure", "seg-azure", "Azure WAF"]);
 function makeRow() {
   const el = document.createElement("div"); el.className = "brow";
   const label = document.createElement("span"); label.className = "blabel";
@@ -303,7 +325,7 @@ function makeChart(id) {
 }
 const drawService = makeChart("chart-service"), drawOrg = makeChart("chart-org"), drawAccount = makeChart("chart-account");
 
-const PILL = { "AWS WAF": "s-aws", "Cloudflare WAF": "s-cf", "Both": "s-both", "No WAF": "s-none" };
+const PILL = { "Azure WAF": "s-azure", "AWS WAF": "s-aws", "Cloudflare WAF": "s-cf", "Both": "s-both", "No WAF": "s-none" };
 const LIMIT = 150;
 let current = null;
 function render() {
@@ -311,20 +333,21 @@ function render() {
   const { summary: summary } = current;
   syncControls();
   ["total", "aws", "cloudflare", "both", "none"].forEach(key => { $("card-" + key).textContent = fmt(summary[key]); });
-  $("takeaway").textContent = summary.total
+  if (AZURE) $("card-azure").textContent = fmt(summary.azure);
+  $("takeaway").textContent = AZURE ? `${fmt(summary.none)} of ${fmt(summary.total)} findings have no observed WAF association. Status reflects association only. See Details for enforcement mode and visibility.` : summary.total
     ? `${fmt(summary.none)} of ${fmt(summary.total)} public resources in this view (${summary.none_pct}%) have no WAF in front of them.`
     : "Nothing matches these filters.";
   drawService(current.byService); drawOrg(current.byOrg); drawAccount(current.byAccount);
   const body = $("resource-rows");
   if (!current.resources.length) {
     const tr = document.createElement("tr"), td = document.createElement("td");
-    td.colSpan = 7; td.textContent = "No resources match these filters."; tr.append(td); body.replaceChildren(tr);
+    td.colSpan = AZURE ? 12 : 7; td.textContent = "No resources match these filters."; tr.append(td); body.replaceChildren(tr);
   } else {
     body.replaceChildren(...current.resources.slice(0, LIMIT).map(resource => {
       const tr = document.createElement("tr");
       const st = document.createElement("td"), pill = document.createElement("span");
       pill.className = "pill " + (PILL[resource.status] || ""); pill.textContent = resource.status; st.append(pill); tr.append(st);
-      [resource.service, resource.name, resource.org, resource.account, resource.region, resource.host].forEach(value => { const td = document.createElement("td"); td.textContent = value || ""; tr.append(td); });
+      [resource.service, resource.name, resource.org, resource.account, resource.region, resource.host, ...(AZURE ? [resource.azure_scope, resource.azure_waf_policy, resource.azure_via_waf, resource.azure_detail, resource.azure_origins?.join(", ")] : [])].forEach(value => { const td = document.createElement("td"); td.textContent = value || ""; tr.append(td); });
       return tr;
     }));
   }
@@ -337,7 +360,8 @@ function render() {
 const csvCell = value => { const text = String(value ?? ""); return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text; };
 $("export").addEventListener("click", () => {
   const header = ["org", "account", "account_id", "region", "service", "name", "arn", "hostnames", "aws_waf_acl", "aws_waf_via_cloudfront", "cloudflare_zone", "cloudflare_record", "status"];
-  const lines = [header.join(",")].concat(current.view.map(row => [row.org, row.account, row.account_id, row.region, row.service, row.name, row.arn, row.hostnames, row.aws_waf_acl, row.via_cloudfront, row.cloudflare_zone, row.cloudflare_record, row.status].map(csvCell).join(",")));
+  if (AZURE) header.push("resource_id", "azure_waf_policy", "azure_scope", "azure_origins", "azure_detail", "azure_via_waf");
+  const lines = [header.join(",")].concat(current.view.map(row => [row.org, row.account, row.account_id, row.region, row.service, row.name, row.arn, row.hostnames, row.aws_waf_acl, row.via_cloudfront, row.cloudflare_zone, row.cloudflare_record, row.status, ...(AZURE ? [row.resource_id, row.azure_waf_policy, row.azure_scope, row.azure_origins?.join("; "), row.azure_detail, row.azure_via_waf] : [])].map(csvCell).join(",")));
   const url = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
   const downloadLink = document.createElement("a"); downloadLink.href = url; downloadLink.download = "waf-coverage-filtered.csv"; downloadLink.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -349,7 +373,7 @@ $("theme").addEventListener("click", () => {
   const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
   setTheme(dark ? "light" : "dark");
 });
-$("sub").textContent = "Public AWS resources matched to AWS WAF and Cloudflare WAF · generated " + new Date(DATA.generated_at).toLocaleString();
+$("sub").textContent = (AZURE ? "AWS, Azure and Cloudflare WAF configuration" : "Public AWS resources matched to AWS WAF and Cloudflare WAF") + " · generated " + new Date(DATA.generated_at).toLocaleString();
 render();
 </script>
 </body>

@@ -304,7 +304,18 @@ const CLOUD: &[(&str, &[&str])] = &[
             "disable_user",
         ],
     ),
-    ("azure", &["count_resource_groups"]),
+    (
+        "azure",
+        &[
+            "count_resource_groups",
+            "list_waf_policy",
+            "list_waf_frontdoor_resource",
+            "list_waf_application_gateway_resource",
+            "list_waf_web_resource",
+            "list_waf_container_resource",
+            "list_waf_network_resource",
+        ],
+    ),
 ];
 
 mod inventory;

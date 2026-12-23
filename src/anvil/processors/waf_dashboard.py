@@ -1,4 +1,4 @@
-"""Join AWS WAF attachments and Cloudflare WAF coverage into per-resource findings."""
+"""Join Azure and AWS WAF attachments and Cloudflare WAF coverage into per-resource findings."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from anvil.processors import _azure_waf
+
 if TYPE_CHECKING:
     from anvil.processor_loader import ProcessorRunContext
 
@@ -19,6 +21,24 @@ __LOGGER__ = logging.getLogger(__name__)
 DEFAULT_TITLE = "WAF Coverage Audit"
 DEFAULT_REPORT = "waf-dashboard.html"
 AWS_TASKS = frozenset({"list_waf_regional_resource", "list_waf_cloudfront_resource"})
+AZURE_TASKS = frozenset(
+    [
+        "list_waf_policy",
+        "list_waf_frontdoor_resource",
+        "list_waf_application_gateway_resource",
+        "list_waf_web_resource",
+        "list_waf_container_resource",
+        "list_waf_network_resource",
+    ]
+)
+AZURE_COLUMNS = (
+    "resource_id",
+    "azure_waf_policy",
+    "azure_scope",
+    "azure_origins",
+    "azure_detail",
+    "azure_via_waf",
+)
 WAF_PHASES = frozenset(
     {"http_request_firewall_managed", "http_request_firewall_custom"}
 )
@@ -49,13 +69,11 @@ def run(
     ``waf-dashboard.html`` is a self-contained page with checkbox filters,
     animated stacked bars, a resource table and CSV export.
 
-    Reads the results of the AWS tasks ``list_waf_regional_resource`` and
-    ``list_waf_cloudfront_resource`` plus the Cloudflare tasks ``list_zone``,
-    ``list_dns_record``, ``list_zone_waf_ruleset`` and
-    ``list_account_waf_ruleset`` from every target in the completed run, then
-    emits one row per public AWS resource. Run it against a results directory
-    that contains both the AWS organization targets and the Cloudflare targets
-    so the join can see both sides.
+    Reads AWS WAF inventory, Azure subscription WAF inventory and optional
+    Cloudflare DNS and ruleset results. Run against the completed run directory
+    to correlate targets. Azure routes and listeners can have multiple scopes.
+    Status reflects configured associations. Policy mode and origin access
+    observations appear separately in Azure details.
 
     Metadata:
         title: Optional report title. Defaults to ``WAF Coverage Audit``.
@@ -71,7 +89,7 @@ def run(
         A payload with the written paths and status counts.
 
     Raises:
-        RuntimeError: If no AWS WAF task results are present.
+        RuntimeError: If no Azure or AWS WAF task results are present.
     """
     title = metadata.get("title")
     title = title.strip() if isinstance(title, str) and title.strip() else DEFAULT_TITLE
@@ -79,7 +97,7 @@ def run(
     aws_resources, cloudflare, errors, found = collect(context.target_results)
     if not found:
         raise RuntimeError(
-            "waf_dashboard requires 'list_waf_regional_resource' or "
+            "waf_dashboard requires Azure WAF inventory, 'list_waf_regional_resource' or "
             "'list_waf_cloudfront_resource' task results in the run"
         )
 
@@ -128,11 +146,11 @@ def run(
 def collect(
     target_results: tuple[dict[str, object], ...],
 ) -> tuple[list[dict[str, object]], dict[str, object], list[dict[str, str]], bool]:
-    """Flatten engine target results into AWS resources, Cloudflare data and errors.
+    """Flatten engine target results into AWS and Azure resources, Cloudflare data and errors.
 
     Returns:
-        Tuple of AWS resource dicts (with org/account context), Cloudflare data,
-        collection errors, and whether any AWS WAF task result was found.
+        Tuple of AWS and Azure resource dicts (with org/account context), Cloudflare data,
+        collection errors, and whether any AWS or Azure WAF task result was found.
     """
     resources: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
@@ -142,6 +160,8 @@ def collect(
     account_rulesets: dict[str, list[dict[str, object]]] = {}
     found = False
 
+    azure: list[dict[str, Any]] = []
+    incomplete = False
     for target_result in target_results:
         org = _text(target_result.get("target"))
         for entity in _dicts(target_result.get("entities")):
@@ -166,7 +186,36 @@ def collect(
                 result = result if isinstance(result, dict) else {}
                 failed = task.get("status") != "success"
 
-                if task_name in AWS_TASKS:
+                if task_name in AZURE_TASKS:
+                    found = True
+                    incomplete |= failed or bool(result.get("errors"))
+                    if failed:
+                        errors.append(
+                            _error(org, entity_name, entity_id, region, task_name, task)
+                        )
+                        continue
+                    for issue in _dicts(result.get("errors")):
+                        errors.append(
+                            {
+                                "org": org,
+                                "account": entity_name,
+                                "account_id": entity_id,
+                                "region": region,
+                                "source": _text(issue.get("service")) or task_name,
+                                "error": _text(issue.get("error")),
+                            }
+                        )
+                    azure.extend(
+                        {
+                            **record,
+                            "org": org,
+                            "account_name": entity_name,
+                            "account_id": entity_id,
+                        }
+                        for record in _dicts(result.get("resources"))
+                        if record.get("service")
+                    )
+                elif task_name in AWS_TASKS:
                     found = True
                     if failed:
                         errors.append(
@@ -238,6 +287,7 @@ def collect(
         "zone_rulesets": zone_rulesets,
         "account_rulesets": account_rulesets,
     }
+    resources.extend(_azure_waf.findings(azure, incomplete))
     return resources, cloudflare, errors, found
 
 
@@ -323,7 +373,7 @@ def zone_protection(cloudflare: dict[str, Any]) -> dict[str, dict[str, object]]:
 def build_rows(
     *, aws_resources: list[dict[str, object]], cloudflare: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """Normalize AWS resources into one finding row each and join Cloudflare/CloudFront."""
+    """Join each finding with Cloudflare and CloudFront data."""
     protection = zone_protection(cloudflare)
     records: list[dict[str, str]] = cloudflare["records"]
     by_host: dict[str, list[dict[str, str]]] = {}
@@ -406,6 +456,8 @@ def build_rows(
             "cloudflare_waf": cloudflare_waf,
             "errors": _strings(resource.get("errors")),
         }
+        if resource.get("provider") == "azure":
+            row.update({key: resource[key] for key in AZURE_COLUMNS})
         row["status"] = status_of(row, include_via=True)
         rows.append(row)
 
@@ -422,11 +474,14 @@ def build_rows(
 
 
 def status_of(row: dict[str, object], *, include_via: bool) -> str:
-    """Return ``AWS WAF``, ``Cloudflare WAF``, ``Both`` or ``No WAF`` for a row."""
+    """Classify by attached WAFs. Azure policy mode is reported separately."""
     aws = bool(row["aws_waf_acl"]) or (include_via and bool(row["via_has_waf"]))
     cloudflare = bool(row["cloudflare_waf"])
-    if aws and cloudflare:
+    azure = bool(row.get("azure_waf_policy") or row.get("azure_via_waf"))
+    if (aws or azure) and cloudflare:
         return "Both"
+    if azure:
+        return "Azure WAF"
     if aws:
         return "AWS WAF"
     if cloudflare:
@@ -444,7 +499,8 @@ def summarize(rows: list[dict[str, object]]) -> dict[str, int]:
         "No WAF": 0,
     }
     for row in rows:
-        counts[str(row["status"])] += 1
+        key = str(row["status"])
+        counts[key] = counts.get(key, 0) + 1
     return counts
 
 
@@ -452,7 +508,8 @@ def rows_to_csv(rows: list[dict[str, Any]]) -> str:
     """Render finding rows as CSV with list fields joined by ``; ``."""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(CSV_COLUMNS)
+    azure = any("resource_id" in row for row in rows)
+    writer.writerow(CSV_COLUMNS + (AZURE_COLUMNS if azure else ()))
     for row in rows:
         matches = row["cloudflare_matches"]
         via = row["aws_via_cloudfront"]
@@ -476,6 +533,18 @@ def rows_to_csv(rows: list[dict[str, Any]]) -> str:
                 "; ".join(row["cloudflare_rulesets"]),
                 row["status"],
                 "; ".join(row["errors"]),
+                *(
+                    [
+                        row.get("resource_id", ""),
+                        row.get("azure_waf_policy", ""),
+                        row.get("azure_scope", ""),
+                        "; ".join(row.get("azure_origins", [])),
+                        row.get("azure_detail", ""),
+                        row.get("azure_via_waf", ""),
+                    ]
+                    if azure
+                    else []
+                ),
             ]
         )
     return buffer.getvalue()
@@ -532,6 +601,14 @@ def flatten_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
                 "service": row["service"],
                 "name": row["name"],
                 "arn": row["arn"],
+                **(
+                    {
+                        "azure_status": row["status"],
+                        **{key: row[key] for key in AZURE_COLUMNS},
+                    }
+                    if "resource_id" in row
+                    else {}
+                ),
                 "host": hostnames[0] if hostnames else "",
                 "hostnames": "; ".join(hostnames),
                 "aws_waf_acl": row["aws_waf_acl"],

@@ -390,14 +390,14 @@ html_report` writes a self-contained viewer under `reports/`.
 | `r53_domain_billing_report` | `list_route53_domain` | `r53-domain-billing.html` |
 | `s3_storage_report` | `list_storage_lens_usage` | `s3-storage.html` |
 | `sso_permissions_report` | `list_sso_permission_assignment` | `sso-permissions-explorer.html` |
-| `waf_dashboard` | `list_waf_regional_resource` or `list_waf_cloudfront_resource` | `waf-dashboard.html` |
+| `waf_dashboard` | [Azure WAF inventory](../docs/azure-waf.md), `list_waf_regional_resource` or `list_waf_cloudfront_resource` | `waf-dashboard.html` |
 
 The IAM, Route 53, S3 and SSO reports also write a JSON file beside the HTML.
 Set `metadata.old_key_days` on the IAM users processor (default 75) or
 `metadata.expiring_days` on Route 53 billing (default 90) to change warning thresholds.
-The WAF dashboard writes `findings.json` and `findings.csv`. To join AWS and
+The WAF dashboard writes `findings.json` and `findings.csv`. To join AWS, Azure and
 Cloudflare results across targets, run
-`anvil results --results-dir PATH --processor waf_dashboard` after both targets finish.
+`anvil results --results-dir PATH --processor waf_dashboard` after all targets finish.
 Each `post_run` processor sees only its own target.
 
 Rust embeds the same HTML templates used by Python. Rendering saved results
