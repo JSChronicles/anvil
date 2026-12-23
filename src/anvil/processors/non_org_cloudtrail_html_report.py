@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from anvil.processors._output import write_page
+
 if TYPE_CHECKING:
     from anvil.processor_loader import ProcessorRunContext
 
@@ -56,10 +58,9 @@ def run(
 
     summary = _summary(rows=rows, cost_month=cost_month, failed_tasks=failed_tasks)
     output_path = Path(output) if output is not None else _default_output_path(context)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
+    output_path = write_page(
+        output_path,
         _build_html(title=title, rows=rows, summary=summary, generated_at=generated_at),
-        encoding="utf-8",
     )
 
     return {

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from anvil.processors._output import write_page
 from anvil.results import TargetResult
 
 if TYPE_CHECKING:
@@ -39,10 +40,8 @@ def run(
     title = _metadata_string(metadata=metadata, key="title", default=DEFAULT_TITLE)
     records = _load_records(context=context)
     output_path = Path(output) if output is not None else _default_output_path(context)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        _build_html(title=title, records=records, summary=context.summary),
-        encoding="utf-8",
+    output_path = write_page(
+        output_path, _build_html(title=title, records=records, summary=context.summary)
     )
 
     return {"output": str(output_path), "record_count": len(records)}

@@ -16,6 +16,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from anvil.processors._output import report_files
+
 
 def text(value: object) -> str:
     """Return ``value`` as a string, with ``None`` as an empty string."""
@@ -141,12 +143,10 @@ def write_report(
         The HTML path.
     """
     path = Path(output) if output else run_dir / "reports" / default_name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(page, encoding="utf-8")
-    path.with_suffix(".json").write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    return path
+    with report_files(path, with_json=True) as (report, companion):
+        report.write(page)
+        json.dump(payload, companion, indent=2, ensure_ascii=False)
+        return Path(report.name)
 
 
 def title_from(metadata: dict[str, object], default: str) -> str:

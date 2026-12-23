@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anvil.processors import _azure_waf
+from anvil.processors._output import report_files
 
 if TYPE_CHECKING:
     from anvil.processor_loader import ProcessorRunContext
@@ -114,19 +115,17 @@ def run(
     report_path = (
         Path(output) if output else context.run_dir / "reports" / DEFAULT_REPORT
     )
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path = report_path.parent / "findings.json"
-    csv_path = report_path.parent / "findings.csv"
-    json_path.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    csv_path.write_text(rows_to_csv(rows), encoding="utf-8", newline="")
-    report_path.write_text(
-        render_dashboard(
-            title=title, rows=rows, generated_at=str(payload["generated_at"])
-        ),
-        encoding="utf-8",
-    )
+    with report_files(report_path, findings=True) as (report, findings, spreadsheet):
+        json.dump(payload, findings, indent=2, ensure_ascii=False)
+        spreadsheet.write(rows_to_csv(rows))
+        report.write(
+            render_dashboard(
+                title=title, rows=rows, generated_at=str(payload["generated_at"])
+            )
+        )
+        report_path = Path(report.name)
+        json_path = Path(findings.name)
+        csv_path = Path(spreadsheet.name)
     __LOGGER__.info(
         f"Wrote WAF coverage dashboard for {len(rows)} resource(s) to {report_path}"
     )

@@ -301,7 +301,8 @@ def test_audit_report(tmp_path: Path, processor: str, empty: bool) -> None:
         )
 
 
-def test_repeat_waf_report(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["python", "rust"])
+def test_repeat_waf_report(tmp_path: Path, engine: str) -> None:
     """An explicit output path keeps all three files together across repeats."""
     targets = tmp_path / "targets"
     targets.mkdir()
@@ -312,18 +313,28 @@ def test_repeat_waf_report(tmp_path: Path) -> None:
     )
     reports = tmp_path / "reports" / "audit"
     for suffix in ("", "-1"):
-        result = standalone_cli(
-            summary,
-            dict(os.environ),
-            "results",
-            "--results-dir",
-            str(tmp_path),
-            "--processor",
-            "waf_dashboard",
-            "--output",
-            "audit/dashboard.html",
-        )
-        assert result.returncode == 0, result.stderr
+        if engine == "python":
+            output = waf_dashboard.run(
+                context=load_completed_run_context(results_dir=tmp_path),
+                output=str(reports / "dashboard.html"),
+                metadata={},
+            )
+            assert output["dashboard"] == str(reports / f"dashboard{suffix}.html")
+            assert output["findings_json"] == str(reports / f"findings{suffix}.json")
+            assert output["findings_csv"] == str(reports / f"findings{suffix}.csv")
+        else:
+            result = standalone_cli(
+                summary,
+                dict(os.environ),
+                "results",
+                "--results-dir",
+                str(tmp_path),
+                "--processor",
+                "waf_dashboard",
+                "--output",
+                "audit/dashboard.html",
+            )
+            assert result.returncode == 0, result.stderr
         assert (reports / f"dashboard{suffix}.html").is_file()
         assert (reports / f"findings{suffix}.csv").is_file()
         assert (reports / f"findings{suffix}.json").is_file()

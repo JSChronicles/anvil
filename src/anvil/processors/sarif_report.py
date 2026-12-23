@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from anvil.processors._output import write_page
 from anvil.results import TargetResult
 
 if TYPE_CHECKING:
@@ -46,8 +47,7 @@ def run(
     sarif_results, rules = _collect_sarif_results(context=context)
     payload = _build_sarif(metadata=metadata, rules=rules, results=sarif_results)
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    output_path = write_page(output_path, json.dumps(payload, indent=2) + "\n")
 
     return {
         "output": str(output_path),

@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from anvil.processors._output import write_page
+
 if TYPE_CHECKING:
     from anvil.processor_loader import ProcessorRunContext
 
@@ -57,9 +59,8 @@ def run(
     title = _metadata_string(metadata=metadata, key="title", default=DEFAULT_TITLE)
     rows, generated_at = _load_rows(context=context)
     output_path = Path(output) if output is not None else _default_output_path(context)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        _build_html(title=title, rows=rows, generated_at=generated_at), encoding="utf-8"
+    output_path = write_page(
+        output_path, _build_html(title=title, rows=rows, generated_at=generated_at)
     )
 
     return {
