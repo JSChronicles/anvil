@@ -1,0 +1,9 @@
+usage: anvil cache [-h] [--dry-run] {clean,refresh}
+
+positional arguments:
+  {clean,refresh}  Remove inactive entries or rebuild compatible entries with
+                   uv
+
+options:
+  -h, --help       show this help message and exit
+  --dry-run        Preview affected cache entries without changing them

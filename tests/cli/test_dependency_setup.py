@@ -1,5 +1,6 @@
 """Provider installation coordination and opt-in behavior."""
 
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -43,7 +44,8 @@ def test_concurrent_preparation(
     installs = []
     barrier = Barrier(2)
 
-    def install(requirements, destination, update):
+    def install(requirements, destination, update, *, refresh):
+        assert not refresh
         installs.append(destination)
         time.sleep(0.15)
         info = destination / "fixture_sdk-1.dist-info"
@@ -67,3 +69,38 @@ def test_concurrent_preparation(
         == dependencies.prepare({"fixture"}, "check", False)
     )
     assert directories[0] is not None
+
+
+def test_cache_maintenance_skips_active_and_unowned_entries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("ANVIL_DEPENDENCY_DIR", str(tmp_path))
+    requirements = [Requirement("fixture-sdk==1")]
+    entry = tmp_path / dependencies._key(requirements)
+    entry.mkdir()
+    dependencies._record(entry, {"fixture"}, requirements, {os.getpid()})
+    unrelated = tmp_path / ("a" * 64)
+    unrelated.mkdir()
+    (unrelated / "keep.txt").touch()
+    invalid = tmp_path / ("b" * 64)
+    invalid.mkdir()
+    (invalid / dependencies._MARKER).write_text("{}", encoding="utf-8")
+    for operation in ("clean", "refresh"):
+        assert dependencies.manage_cache(operation, dry_run=False) == 0
+        assert entry.is_dir()
+    dependencies._record(entry, {"fixture"}, requirements, set())
+    # Cache metadata cannot introduce package requirements into uv.
+    monkeypatch.setattr(dependencies, "_requirements", lambda providers: [])
+    assert dependencies.manage_cache("refresh", dry_run=False) == 0
+    assert entry.exists()
+    assert dependencies.manage_cache("clean", dry_run=False) == 0
+    assert not entry.exists()
+    assert (unrelated / "keep.txt").exists() and invalid.is_dir()
+
+
+def test_cache_missing_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    root = tmp_path / "unused"
+    monkeypatch.setenv("ANVIL_DEPENDENCY_DIR", str(root))
+    for operation in ("clean", "refresh"):
+        assert dependencies.manage_cache(operation, dry_run=False) == 0
+    assert not root.exists()

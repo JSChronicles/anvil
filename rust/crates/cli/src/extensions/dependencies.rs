@@ -61,7 +61,8 @@ pub(super) fn prepare(
         worker.stderr(Stdio::null());
     }
     let mut child = worker.spawn()?;
-    let request = json!({"providers":providers,"mode":mode,"progress":progress});
+    let request =
+        json!({"providers":providers,"mode":mode,"progress":progress,"owner":std::process::id()});
     let sent = child
         .stdin
         .take()

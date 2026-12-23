@@ -33,6 +33,7 @@ pub fn can_plan(handler: arguments::Command, args: &Value) -> bool {
                         })
                 })
         }
+        arguments::Command::Cache => false,
         arguments::Command::List => true,
     }
 }
@@ -44,6 +45,7 @@ pub(crate) fn execute(
 ) -> Result<bool> {
     use arguments::Command::*;
     match handler {
+        Cache => Err(format!("for the Python provider cache, {BRIDGE}").into()),
         List => extensions::catalog(&args, false, bridge.as_deref()),
         Results => query(&args, bridge),
         Validate | Run => {

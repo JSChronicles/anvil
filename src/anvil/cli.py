@@ -1913,6 +1913,20 @@ def main() -> None:
     )
     results_parser.set_defaults(func=_cmd_results)
 
+    cache_parser = subparsers.add_parser(
+        "cache", help="Manage Anvil's private Python provider cache"
+    )
+    cache_parser.add_argument(
+        "operation",
+        choices=("clean", "refresh"),
+        help="Remove inactive entries or rebuild compatible entries with uv",
+    )
+    cache_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview affected cache entries without changing them",
+    )
+    cache_parser.set_defaults(func=_cmd_cache, log_level="INFO")
     args = parser.parse_args()
 
     if not args.command:
@@ -1938,6 +1952,12 @@ def main() -> None:
     if args.command == "validate" and args.auth and args.config_file is None:
         validate_parser.error("--config-file is required with --auth")
     _execute_command(args, args.func)
+
+
+def _cmd_cache(args: argparse.Namespace) -> int:
+    from anvil._dependencies import manage_cache
+
+    return manage_cache(args.operation, dry_run=args.dry_run)
 
 
 def _dispatch_native(handler: Callable[[argparse.Namespace], int]) -> None:

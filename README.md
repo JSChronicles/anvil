@@ -133,10 +133,37 @@ package versions. Authentication and SDK imports can still fail separately.
 The same modes apply to `validate --auth` and `results --rerun`.
 Native-only Rust workflows skip Python setup entirely.
 
+### Maintaining the Python provider cache
+
+Preview which private installations are eligible before making changes.
+
+```console
+anvil cache clean --dry-run
+anvil cache refresh --dry-run
+```
+
+- `anvil cache clean` deletes all recognized inactive entries under the configured
+  provider cache, including older runtime versions. Subsequent runs may need
+  `--dependencies auto` to reinstall missing SDKs.
+- `anvil cache refresh` rebuilds compatible inactive entries using uv and the
+  requirements declared by the installed Anvil and provider plugins. The
+  selected interpreter, Anvil version and requirements must match the entry.
+  Versions can change within the declared ranges. Each replacement is staged
+  and verified before switching. With `UV_OFFLINE=1`, uv uses local sources
+  and its existing cache. A failed installation leaves that entry intact.
+
+Both commands require Python with Anvil installed. They skip entries used by
+live Anvil processes on the same machine. Use a private local directory for
+`ANVIL_DEPENDENCY_DIR`. Older unmarked entries are skipped until a workflow
+reuses them and records ownership. The commands leave unrelated files,
+the Python environment and uv's global cache directory in place. Neither
+command runs automatically. Refresh requires uv when there is work to do.
+
 ### Commands
 
 There are multiple global commands:
 ```console
+anvil cache     # Clean or refresh private Python provider packages
 anvil --version  # Print the installed Anvil version
 anvil list      # List available tasks, processors, and providers
 anvil validate  # Inspect environment health or run focused validation checks

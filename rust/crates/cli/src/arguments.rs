@@ -2,11 +2,12 @@ use serde_json::{Map, Value};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 const ROOT_HELP: &str = include_str!("help/root.txt");
-const COMMANDS: [Command; 4] = [
+const COMMANDS: [Command; 5] = [
     Command::Run,
     Command::List,
     Command::Validate,
     Command::Results,
+    Command::Cache,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub enum Command {
     List,
     Validate,
     Results,
+    Cache,
 }
 
 impl Command {
@@ -24,6 +26,7 @@ impl Command {
             Self::List => "list",
             Self::Validate => "validate",
             Self::Results => "results",
+            Self::Cache => "cache",
         }
     }
 
@@ -38,6 +41,9 @@ impl Command {
             Self::Validate => {
                 "from anvil.cli import _cmd_validate, _dispatch_native; _dispatch_native(_cmd_validate)"
             }
+            Self::Cache => {
+                "from anvil.cli import _cmd_cache, _dispatch_native; _dispatch_native(_cmd_cache)"
+            }
             Self::Results => {
                 "from anvil.cli import _cmd_results, _dispatch_native; _dispatch_native(_cmd_results)"
             }
@@ -49,6 +55,7 @@ impl Command {
             Self::Run => include_str!("help/run.txt"),
             Self::List => include_str!("help/list.txt"),
             Self::Validate => include_str!("help/validate.txt"),
+            Self::Cache => include_str!("help/cache.txt"),
             Self::Results => include_str!("help/results.txt"),
         }
     }
@@ -59,6 +66,7 @@ impl Command {
             Self::List => &LIST,
             Self::Validate => &VALIDATE,
             Self::Results => &RESULTS,
+            Self::Cache => &CACHE,
         }
     }
 }
@@ -113,6 +121,7 @@ const PROGRESS: OptionSpec = choice("progress", &["auto", "bar", "off"], Some("a
 const CONFIG: OptionSpec = option("config-file", OneOrMore);
 const INCLUDE: OptionSpec = option("include", OneOrMore);
 const EXCLUDE: OptionSpec = option("exclude", OneOrMore);
+const CACHE: [OptionSpec; 1] = [option("dry-run", Flag)];
 const DRY_RUN: OptionSpec = option("dry-run", OptionalFlag);
 const DEPENDENCIES: OptionSpec = choice("dependencies", &["auto", "check", "off"], None);
 const BENCHMARK: OptionSpec = option("benchmark", Flag);
@@ -350,6 +359,31 @@ fn parse_command<'a>(
         values.insert(key(spec.name), value);
     }
 
+    if command == Command::Cache {
+        const OPERATIONS: [&str; 2] = ["clean", "refresh"];
+        let index = extras
+            .iter()
+            .position(|value| !is_option(value))
+            .ok_or_else(|| {
+                error(
+                    Some(command),
+                    "the following arguments are required: operation",
+                )
+            })?;
+        let operation = extras.remove(index);
+        if !OPERATIONS.contains(&operation) {
+            return Err(error(
+                Some(command),
+                format!(
+                    "argument operation: invalid choice: {} (choose from {})",
+                    repr(operation),
+                    display_choices(&OPERATIONS)
+                ),
+            ));
+        }
+        values.insert("operation".into(), Value::from(operation));
+        values.insert("log_level".into(), Value::from("INFO"));
+    }
     if command == Command::Run && !supplied(&values, "config-file") {
         return Err(error(
             Some(command),

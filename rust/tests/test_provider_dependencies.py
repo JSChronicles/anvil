@@ -116,12 +116,45 @@ def test_offline_setup_and_reuse(
     assert first.returncode == 0, first.stderr
     assert "Dependencies ready" in first.stderr
     assert len(list(cache.glob("*/anvil_fixture_sdk"))) == 1
+
+    def manage(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [aws.BINARY.with_name("anvil" + aws.BINARY.suffix), "cache", *args],
+            env=environment,
+            cwd=root,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=60,
+        )
+
+    (sdk,) = cache.glob("*/anvil_fixture_sdk")
+    sentinel = sdk / "old.txt"
+    sentinel.touch()
+    for operation in ("clean", "refresh"):
+        preview = manage(operation, "--dry-run")
+        assert preview.returncode == 0 and "1 selected" in preview.stdout, preview
+        assert sentinel.exists()
+    refreshed = manage("refresh")
+    assert refreshed.returncode == 0, refreshed.stderr
+    assert not sentinel.exists()
+    # Exercise uv --refresh with only the local wheel available.
+    environment.pop("UV_OFFLINE")
+    sentinel.touch()
+    refreshed = manage("refresh")
+    assert refreshed.returncode == 0, refreshed.stderr
+    assert not sentinel.exists()
     wheel.unlink()
     environment["PATH"] = str(root)
+    failed_refresh = manage("refresh")
+    assert failed_refresh.returncode and "uv on PATH" in failed_refresh.stderr
     for engine in ("python", "rust"):
         result = run(engine, "auto")
         assert result.returncode == 0, result.stderr
         assert "Dependencies ready" not in result.stderr
+    cleaned = manage("clean")
+    assert cleaned.returncode == 0 and "1 selected" in cleaned.stdout, cleaned
+    assert not sdk.exists()
+    assert (root / "uv-cache").is_dir()
     summaries = list((root / "results/mixed").glob("*/summary.json"))
     assert len(summaries) == 3
     for path in summaries:
