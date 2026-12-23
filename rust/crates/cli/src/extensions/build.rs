@@ -22,7 +22,8 @@ fn main() -> ProtocolResult<()> {
 "#;
 const JSON: &str = r#"
 fn main() -> anvil_task_contract::ProtocolResult<()> {
-    let request:serde_json::Value=serde_json::from_reader(std::io::stdin().lock())?;
+    // Infer ProcessorRunContext or the original JSON value from the entry point.
+    let request=serde_json::from_reader(std::io::stdin().lock())?;
     let response:serde_json::Value=component::run(&request)?;
     serde_json::to_writer(std::io::stdout().lock(),&response)?;
     Ok(())

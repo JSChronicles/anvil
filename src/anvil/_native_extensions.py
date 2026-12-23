@@ -160,8 +160,13 @@ def load_processor(component: Component) -> Callable:
             program,
             {
                 "summary": context.summary,
+                "summary_path": str(context.summary_path.resolve()),
                 "run_dir": str(context.run_dir.resolve()),
                 "target_name": context.target_name,
+                "target_result_paths": {
+                    name: str(path.resolve())
+                    for name, path in context.target_result_paths.items()
+                },
                 "target_results": context.target_results,
                 "target_metadata": context.target_metadata,
                 "metadata": metadata,

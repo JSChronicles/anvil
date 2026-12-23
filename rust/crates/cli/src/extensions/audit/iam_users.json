@@ -1,0 +1,175 @@
+{
+  "filters": [
+    {
+      "key": "f_inactive",
+      "label": "Inactive users"
+    },
+    {
+      "key": "f_no_console_or_active_keys",
+      "label": "No console or active keys"
+    },
+    {
+      "key": "f_console",
+      "label": "Console access"
+    },
+    {
+      "key": "f_active",
+      "label": "Has active key"
+    },
+    {
+      "key": "f_unused_active_key",
+      "label": "Unused active keys"
+    },
+    {
+      "key": "f_unused_console_password",
+      "label": "Unused console passwords"
+    },
+    {
+      "key": "f_old",
+      "label": "Active key ≥ __DAYS__ days"
+    }
+  ],
+  "charts": [
+    {
+      "title": "Users by organization",
+      "group": "org"
+    },
+    {
+      "title": "Users by account",
+      "group": "account",
+      "limit": 12
+    }
+  ],
+  "subtitle": "Unused credentials use the inventory inactivity threshold. The key age finding flags active keys at __DAYS__ days old.",
+  "cards": [
+    {
+      "label": "Users",
+      "agg": "count"
+    },
+    {
+      "label": "Accounts",
+      "agg": "distinct",
+      "key": "account_id"
+    },
+    {
+      "label": "Inactive users",
+      "agg": "true",
+      "key": "f_inactive",
+      "tone": "warn",
+      "filter": "f_inactive"
+    },
+    {
+      "label": "No console or active keys",
+      "agg": "true",
+      "key": "f_no_console_or_active_keys",
+      "filter": "f_no_console_or_active_keys"
+    },
+    {
+      "label": "Console access",
+      "agg": "true",
+      "key": "f_console",
+      "tone": "warn",
+      "filter": "f_console"
+    },
+    {
+      "label": "Active keys",
+      "agg": "sum",
+      "key": "active_keys",
+      "filter": "f_active"
+    },
+    {
+      "label": "Unused active keys",
+      "agg": "sum",
+      "key": "unused_active_keys",
+      "tone": "warn",
+      "filter": "f_unused_active_key"
+    },
+    {
+      "label": "Unused console passwords",
+      "agg": "true",
+      "key": "f_unused_console_password",
+      "tone": "warn",
+      "filter": "f_unused_console_password"
+    },
+    {
+      "label": "Active keys ≥ __DAYS__ days",
+      "agg": "true",
+      "key": "f_old",
+      "tone": "bad",
+      "filter": "f_old"
+    }
+  ],
+  "columns": [
+    {
+      "key": "org",
+      "label": "Org"
+    },
+    {
+      "key": "account",
+      "label": "Account"
+    },
+    {
+      "key": "account_id",
+      "label": "Account ID"
+    },
+    {
+      "key": "user",
+      "label": "User"
+    },
+    {
+      "key": "activity",
+      "label": "Activity"
+    },
+    {
+      "key": "last_used",
+      "label": "Last recorded use"
+    },
+    {
+      "key": "inactive_days",
+      "label": "Days inactive",
+      "kind": "num"
+    },
+    {
+      "key": "console",
+      "label": "Console"
+    },
+    {
+      "key": "last_sign_in",
+      "label": "Last sign-in"
+    },
+    {
+      "key": "password_inactive_days",
+      "label": "Password inactive days",
+      "kind": "num"
+    },
+    {
+      "key": "active_keys",
+      "label": "Active keys",
+      "kind": "num"
+    },
+    {
+      "key": "unused_active_keys",
+      "label": "Unused active keys",
+      "kind": "num"
+    },
+    {
+      "key": "oldest_active_days",
+      "label": "Oldest active key (days)",
+      "kind": "num"
+    },
+    {
+      "key": "keys",
+      "label": "Access keys"
+    },
+    {
+      "key": "tags",
+      "label": "Tags"
+    }
+  ],
+  "facets": [
+    {
+      "key": "org",
+      "label": "Organization"
+    }
+  ]
+}

@@ -431,7 +431,12 @@ fn check(engine: &Path, config: &Value, args: &Value, auth: bool) -> Result<Valu
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let input = serde_json::to_writer(child.stdin.take().expect("piped stdin"), config);
+    let input = (|| -> Result<()> {
+        let mut writer = io::BufWriter::new(child.stdin.take().expect("piped stdin"));
+        serde_json::to_writer(&mut writer, config)?;
+        writer.flush()?;
+        Ok(())
+    })();
     let output = child.wait_with_output()?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr)
@@ -780,19 +785,31 @@ fn output_path(dir: &Path, output: &str, target: Option<&str>) -> Result<PathBuf
 
 fn process(program: Option<&Path>, dir: &Path, spec: &Value, target: Option<&Value>) -> Result<()> {
     let dir = dir.canonicalize()?;
-    let summary: Value = serde_json::from_reader(fs::File::open(dir.join("summary.json"))?)?;
+    let summary_path = dir.join("summary.json");
+    let summary: Value = serde_json::from_reader(BufReader::new(fs::File::open(&summary_path)?))?;
     let name = target.and_then(|target| target["name"].as_str());
     let mut paths = fs::read_dir(dir.join("targets"))?
         .map(|entry_result| entry_result.map(|entry| entry.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
     paths.sort();
     let mut results = Vec::new();
+    let mut target_result_paths = std::collections::BTreeMap::new();
     for path in paths {
         if path
             .extension()
             .is_some_and(|extension| extension == "json")
         {
-            let value: Value = serde_json::from_reader(fs::File::open(path)?)?;
+            let value: Value = serde_json::from_reader(BufReader::new(fs::File::open(&path)?))?;
+            if !value.is_object() {
+                return Err(format!("expected target result object in {}", path.display()).into());
+            }
+            if program.is_some() {
+                let target_name = value["target"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| format!("missing target name in {}", path.display()))?;
+                target_result_paths.insert(target_name.to_owned(), path);
+            }
             if name.is_none_or(|target_name| value["target"] == target_name) {
                 results.push(value);
             }
@@ -803,39 +820,67 @@ fn process(program: Option<&Path>, dir: &Path, spec: &Value, target: Option<&Val
         .map(|configured_path| output_path(&dir, configured_path, name))
         .transpose()?;
     let Some(program) = program else {
-        let (default, report) = match spec["processor"].as_str() {
-            Some("html_report") => (
-                "html-report.html",
-                super::html::render(&results, &summary, &spec["metadata"])?,
-            ),
-            Some("inactive_account_html_report") => (
-                "inactive-account-status-report.html",
-                super::aws_reports::inactive(&results, &spec["metadata"])?,
-            ),
-            Some("non_org_cloudtrail_html_report") => (
-                "non-org-cloudtrail-report.html",
-                super::aws_reports::cloudtrail(&results, &spec["metadata"])?,
-            ),
-            Some("sarif_report") => (
-                "anvil.sarif",
-                serde_json::to_string_pretty(&super::sarif::render(&results, &spec["metadata"])?)?
-                    + "\n",
-            ),
+        let processor = spec["processor"].as_str().ok_or("missing processor")?;
+        let default = match processor {
+            "html_report" => "html-report.html",
+            "inactive_account_html_report" => "inactive-account-status-report.html",
+            "non_org_cloudtrail_html_report" => "non-org-cloudtrail-report.html",
+            "sarif_report" => "anvil.sarif",
+            "iam_roles_report" => "iam-roles.html",
+            "iam_users_report" => "iam-users.html",
+            "r53_domain_billing_report" => "r53-domain-billing.html",
+            "s3_storage_report" => "s3-storage.html",
+            "sso_permissions_report" => "sso-permissions-explorer.html",
+            "waf_dashboard" => "waf-dashboard.html",
             _ => return Err("unknown built-in processor".into()),
         };
         let path = match output {
             Some(path) => path,
             None => output_path(&dir, default, None)?,
         };
-        let mut file = fs::File::create_new(&path)?;
-        file.write_all(report.as_bytes())?;
+        let metadata = &spec["metadata"];
+        let mut output = io::BufWriter::with_capacity(65536, fs::File::create_new(&path)?);
+        let result = (|| -> Result<()> {
+            match processor {
+                "html_report" => super::html::render(&mut output, &results, &summary, metadata)?,
+                "inactive_account_html_report" => {
+                    super::aws_reports::inactive(&mut output, &results, metadata)?
+                }
+                "non_org_cloudtrail_html_report" => {
+                    super::aws_reports::cloudtrail(&mut output, &results, metadata)?
+                }
+                "sarif_report" => {
+                    let report = super::sarif::render(&results, metadata)?;
+                    serde_json::to_writer_pretty(&mut output, &report)?;
+                    output.write_all(b"\n")?;
+                }
+                _ => {
+                    let sidecars = super::audit::render(&mut output, processor, results, metadata)?;
+                    output.flush()?;
+                    sidecars.write(&path)?;
+                }
+            }
+            output.flush()?;
+            Ok(())
+        })();
+        drop(output);
+        if let Err(error) = result {
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
         crate::logging::info(&format!("Report: {}", path.display()));
         return Ok(());
     };
+    if let Some(selected) = name
+        && results.len() != 1
+    {
+        return Err(format!("expected one result for processor target {selected}").into());
+    }
     let reply = invoke(
         program,
         &json!({
-            "summary":summary,"run_dir":dir,"target_name":name,"target_results":results,
+            "summary":summary,"summary_path":summary_path,"run_dir":dir,
+            "target_name":name,"target_results":results,"target_result_paths":target_result_paths,
             "target_metadata":target.and_then(|target|target["metadata"].as_object()).cloned().unwrap_or_default(),
             "metadata":spec["metadata"].as_object().cloned().unwrap_or_default(),"output":output
         }),
@@ -846,7 +891,9 @@ fn process(program: Option<&Path>, dir: &Path, spec: &Value, target: Option<&Val
         if let Some(text) = reply.as_str() {
             file.write_all(text.as_bytes())?;
         } else {
-            serde_json::to_writer_pretty(file, &reply)?;
+            let mut writer = io::BufWriter::new(file);
+            serde_json::to_writer_pretty(&mut writer, &reply)?;
+            writer.flush()?;
         }
         crate::logging::info(&format!("Report: {}", path.display()));
     } else {

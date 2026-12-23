@@ -9,6 +9,7 @@ name = "anvil"
 path = "src/main.rs"
 
 [dependencies]
+csv = "1"
 anvil-task-contract.workspace = true
 sha2 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["now"] }

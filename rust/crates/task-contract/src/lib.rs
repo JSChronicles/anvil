@@ -1,9 +1,11 @@
-//! Versioned task messages shared by Anvil and executable workers.
+//! Task and processor messages shared by Anvil and executable workers.
 
 pub mod worker;
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,44 @@ use serde_json::{Map, Value};
 
 pub type ProtocolResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Completed run data supplied to a Rust report processor.
+///
+/// Anvil owns report writing and processor status. Provider-specific results
+/// and user metadata remain JSON objects so new fields survive unchanged.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ProcessorRunContext {
+    pub run_dir: PathBuf,
+    pub summary_path: PathBuf,
+    pub summary: Map<String, Value>,
+    /// Paths for the whole run, keyed by the original target names.
+    pub target_result_paths: BTreeMap<String, PathBuf>,
+    /// Set for a configured post-run processor and absent for a whole run.
+    pub target_name: Option<String>,
+    pub target_metadata: Map<String, Value>,
+    pub target_results: Vec<Map<String, Value>>,
+    /// Settings from the processor specification.
+    pub metadata: Map<String, Value>,
+    /// Destination Anvil will use for the returned report, if configured.
+    pub output: Option<PathBuf>,
+}
+
+impl ProcessorRunContext {
+    /// Whole-run reports have no selected target, even for a single-target run.
+    pub fn target_result(&self) -> Option<&Map<String, Value>> {
+        let name = self.target_name.as_deref()?;
+        self.target_results
+            .iter()
+            .find(|result| result.get("target").and_then(Value::as_str) == Some(name))
+    }
+
+    /// Resolve the selected result without guessing its sanitized filename.
+    pub fn target_result_path(&self) -> Option<&Path> {
+        self.target_result_paths
+            .get(self.target_name.as_ref()?)
+            .map(PathBuf::as_path)
+    }
+}
 
 /// Report a diagnostic on stderr without interfering with worker protocol messages.
 #[track_caller]

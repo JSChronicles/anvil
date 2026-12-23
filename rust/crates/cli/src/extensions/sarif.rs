@@ -148,11 +148,12 @@ pub(super) fn render(targets: &[Value], metadata: &Value) -> Result<Value> {
         }
     }
     let mut run = json!({"tool":{"driver":{"name":text(&metadata["tool_name"]).unwrap_or("Anvil"),
-        "rules":rules.into_values().collect::<Vec<_>>()}},"results":results});
+        "rules":rules.into_values().collect::<Vec<_>>()}},"results":null});
+    run["results"] = Value::Array(results);
     if let Some(category) = text(&metadata["automation_category"]) {
         run["automationDetails"] = json!({"id":category});
     }
-    Ok(
-        json!({"version":"2.1.0","$schema":"https://json.schemastore.org/sarif-2.1.0.json","runs":[run]}),
-    )
+    let mut output = json!({"version":"2.1.0","$schema":"https://json.schemastore.org/sarif-2.1.0.json","runs":[]});
+    output["runs"] = Value::Array(vec![run]);
+    Ok(output)
 }

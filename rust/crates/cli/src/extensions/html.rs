@@ -85,22 +85,25 @@ fn cards(rows: &[Value]) -> Value {
     ])
 }
 
-pub(super) fn render(targets: &[Value], summary: &Value, metadata: &Value) -> Result<String> {
+pub(super) fn render(
+    writer: &mut impl std::io::Write,
+    targets: &[Value],
+    summary: &Value,
+    metadata: &Value,
+) -> Result<()> {
     let records = records(targets);
-    document(
-        TEMPLATE,
-        "Anvil Results Report",
-        metadata,
-        &json!({"records":records,"summary":summary,"cards":cards(&records)}),
-    )
+    let mut viewer = json!({"records":null,"summary":summary,"cards":cards(&records)});
+    viewer["records"] = Value::Array(records);
+    document(writer, TEMPLATE, "Anvil Results Report", metadata, &viewer)
 }
 
 pub(super) fn document(
+    writer: &mut impl std::io::Write,
     template: &str,
     default_title: &str,
     metadata: &Value,
-    payload: &Value,
-) -> Result<String> {
+    payload: &impl serde::Serialize,
+) -> Result<()> {
     let title = metadata["title"]
         .as_str()
         .map(str::trim)
@@ -111,18 +114,41 @@ pub(super) fn document(
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#x27;");
-    let data = serde_json::to_string(payload)?
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
     let (head, tail) = template
         .split_once("__DATA__")
         .ok_or("missing report data marker")?;
-    Ok(format!(
-        "{}{data}{}",
-        head.replace("__TITLE__", &title),
-        tail.replace("__TITLE__", &title)
-    ))
+    writer.write_all(head.replace("__TITLE__", &title).as_bytes())?;
+    payload.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut *writer,
+        HtmlSafe,
+    ))?;
+    writer.write_all(tail.replace("__TITLE__", &title).as_bytes())?;
+    Ok(())
+}
+
+/// Escape script terminators and JavaScript line separators as JSON is written.
+/// Serde has already escaped quotes, backslashes and control characters.
+struct HtmlSafe;
+impl serde_json::ser::Formatter for HtmlSafe {
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        let mut start = 0;
+        for (index, character) in fragment.char_indices() {
+            let escape = match character {
+                '<' => b"\\u003c",
+                '>' => b"\\u003e",
+                '&' => b"\\u0026",
+                '\u{2028}' => b"\\u2028",
+                '\u{2029}' => b"\\u2029",
+                _ => continue,
+            };
+            writer.write_all(&fragment.as_bytes()[start..index])?;
+            writer.write_all(escape)?;
+            start = index + character.len_utf8();
+        }
+        writer.write_all(&fragment.as_bytes()[start..])
+    }
 }

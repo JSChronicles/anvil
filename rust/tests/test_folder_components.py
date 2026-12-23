@@ -371,6 +371,40 @@ pub fn run(call:&Invocation)->TaskResult {
 def test_python_bridge_folders(tmp_path: Path, folders: dict[str, str]) -> None:
     """The same Rust components integrate into the existing Python catalog."""
     env = {**folders, "ANVIL_PYTHON": sys.executable, "PYTHONPATH": str(ROOT / "src")}
+    (tmp_path / "processors/render_device.rs").write_text(
+        """
+use anvil_task_contract::{ProcessorRunContext, ProtocolResult};
+use serde_json::{Value, json};
+
+pub fn run(context: &ProcessorRunContext) -> ProtocolResult<Value> {
+    assert_eq!(context.summary_path, context.run_dir.join("summary.json"));
+    assert!(context.summary_path.is_file());
+    assert!(context.output.as_ref().unwrap().starts_with(context.run_dir.join("reports")));
+    assert_eq!(context.target_result_paths.len(), 1);
+    assert!(context.target_result_paths["fixture"].is_file());
+    if let Some(target) = context.target_result() {
+        assert_eq!(context.target_name.as_deref(), Some("fixture"));
+        assert_eq!(context.target_result_path(), Some(context.target_result_paths["fixture"].as_path()));
+        assert_eq!(context.metadata["title"], "Devices");
+        assert_eq!(context.target_metadata["team"], "operations");
+        return Ok(json!({"result": target["entities"][0]["tasks"][0]["result"]}));
+    }
+    assert!(context.target_name.is_none());
+    assert!(context.target_result_path().is_none());
+    assert!(context.target_metadata.is_empty());
+    Ok(json!({"targets": context.target_results.len(), "state": context.summary["state"]}))
+}
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "config.yaml").write_text(
+        CONFIG.replace(
+            "    regions:", "    metadata: {team: operations}\n    regions:"
+        ).replace(
+            "output: summary.json", "output: summary.json, metadata: {title: Devices}"
+        ),
+        encoding="utf-8",
+    )
     assert "inspect_device" in run_cli(tmp_path, env, "list", "--tasks").stdout
     assert not any(Path(env["ANVIL_COMPONENT_CACHE"]).iterdir())
     run_cli(
@@ -404,10 +438,25 @@ def test_python_bridge_folders(tmp_path: Path, folders: dict[str, str]) -> None:
         "--engine",
         "python",
     )
-    assert (
-        len(list((tmp_path / "results/config").glob("*/reports/fixture-summary.json")))
-        == 2
-    )
+    reports = list((tmp_path / "results/config").glob("*/reports/fixture-summary.json"))
+    assert len(reports) == 2
+    for report in reports:
+        assert json.loads(report.read_bytes())["result"]["version"] == 1
+        run_cli(
+            tmp_path,
+            env,
+            "results",
+            "--results-dir",
+            str(report.parents[1]),
+            "--processor",
+            "render_device",
+            "--output",
+            "all.json",
+        )
+        assert json.loads(report.with_name("all.json").read_bytes()) == {
+            "targets": 1,
+            "state": "completed_success",
+        }
 
 
 def test_cloudtrail_post_run(tmp_path: Path, folders: dict[str, str]) -> None:

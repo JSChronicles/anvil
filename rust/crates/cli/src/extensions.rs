@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::standalone::{BRIDGE, Result};
 
+mod audit;
 mod aws_reports;
 mod build;
 mod html;
@@ -16,9 +17,15 @@ mod runtime;
 mod sarif;
 pub const REPORTS: &[&str] = &[
     "html_report",
+    "iam_roles_report",
+    "iam_users_report",
     "inactive_account_html_report",
     "non_org_cloudtrail_html_report",
+    "r53_domain_billing_report",
+    "s3_storage_report",
     "sarif_report",
+    "sso_permissions_report",
+    "waf_dashboard",
 ];
 pub use runtime::{process_existing, run_all};
 

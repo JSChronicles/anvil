@@ -95,11 +95,17 @@ fn payload(rows: Vec<Value>, generated_at: &str) -> Value {
     let multi = rows
         .first()
         .is_some_and(|first| rows.iter().any(|row| row["target"] != first["target"]));
-    json!({"rows":rows,"generated_at":generated_at,"multi_target":multi,
-        "rendered_at":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros,false)})
+    let mut output = json!({"rows":null,"generated_at":generated_at,"multi_target":multi,
+        "rendered_at":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros,false)});
+    output["rows"] = Value::Array(rows);
+    output
 }
 
-pub(super) fn inactive(targets: &[Value], metadata: &Value) -> Result<String> {
+pub(super) fn inactive(
+    writer: &mut impl std::io::Write,
+    targets: &[Value],
+    metadata: &Value,
+) -> Result<()> {
     let mut accounts = Vec::new();
     let mut generated = None;
     for target in targets {
@@ -137,6 +143,7 @@ pub(super) fn inactive(targets: &[Value], metadata: &Value) -> Result<String> {
         ""
     });
     document(
+        writer,
         include_str!("../../../../../src/anvil/processors/inactive_account_html_report.html"),
         "AWS Inactive Accounts Report",
         metadata,
@@ -183,7 +190,11 @@ fn trail_summary(trails: &[Value], month: &str, failed: usize) -> Value {
         "trails_without_cost":missing,"cost_month":month,"failed_tasks":failed})
 }
 
-pub(super) fn cloudtrail(targets: &[Value], metadata: &Value) -> Result<String> {
+pub(super) fn cloudtrail(
+    writer: &mut impl std::io::Write,
+    targets: &[Value],
+    metadata: &Value,
+) -> Result<()> {
     let mut trails = Vec::new();
     let mut month = "";
     let mut generated = "";
@@ -229,6 +240,7 @@ pub(super) fn cloudtrail(targets: &[Value], metadata: &Value) -> Result<String> 
     let mut data = payload(trails, generated);
     data["summary"] = summary;
     document(
+        writer,
         include_str!("../../../../../src/anvil/processors/non_org_cloudtrail_html_report.html"),
         "AWS Non-Organization CloudTrail Report",
         metadata,

@@ -277,7 +277,7 @@ Rust AWS workers receive session settings in `call.aws_session` and can use
 their own SDK. Check `call.dry_run` before any mutation. Workers must reserve
 stdout for the protocol and send diagnostics to stderr.
 
-Provider and processor modules expose
+Provider modules expose
 `pub fn run(request: &serde_json::Value) -> anvil_task_contract::ProtocolResult<serde_json::Value>`.
 Each invocation is a separate process. A provider receives the configured
 `target` and an `operation` of `auth` or `resolve`. Check the provider mode and
@@ -286,12 +286,40 @@ return `{"targets":[{"id":"device-1"}]}`. IDs must be unique. Optional entity
 fields are `name`, `type`, `regions` and `metadata`. Configure explicit regions
 for compatibility with both runtimes. Anvil applies include and exclude filters.
 
-Use the existing YAML form `post_run: [{processor: render_device, output: summary.json}]`.
-The processor receives `summary`, `run_dir`, `target_results`, `target_name`,
-`target_metadata`, `metadata` and `output`. Return the report as text or a JSON
-value. Anvil writes it under `reports/` when an output is specified and prints
-it otherwise. Use `run_on_failure: true` to include failed targets. To process
-completed results, use `anvil results --results-dir RUN_DIR --processor render_device --output summary.json`.
+### Write a Rust processor
+
+Save this example as `processors/render_device.rs` under the component root.
+Anvil infers the input type from `run`. Existing processors that accept
+`&serde_json::Value` continue to work.
+
+```rust
+use anvil_task_contract::{ProcessorRunContext, ProtocolResult};
+use serde_json::{Value, json};
+
+pub fn run(context: &ProcessorRunContext) -> ProtocolResult<Value> {
+    Ok(json!({
+        "state": context.summary.get("state"),
+        "selected_target": context.target_name,
+        "target_file": context.target_result_path(),
+        "targets_in_report": context.target_results.len(),
+    }))
+}
+```
+
+Use `post_run: [{processor: render_device, output: summary.json}]` on a target.
+The processor receives that target's results and `target_metadata`. Use
+`target_result()` for its JSON object and `target_result_path()` for the
+actual filename. Set `run_on_failure: true` to include failed targets.
+
+For a whole-run report, use
+`anvil results --results-dir RUN_DIR --processor render_device --output summary.json`.
+Here `target_results` includes every target. Both selection helpers and
+`target_name` return `None` even if the run contains only one target.
+
+Both modes provide `run_dir`, `summary_path`, `summary`, and the run's
+`target_result_paths` keyed by target name. Processor settings are in
+`metadata`. Return the report as text or JSON. Anvil writes it to the
+resolved `output` under `reports/` or prints it when no output is specified.
 
 See [the offline integration examples](tests/test_folder_components.py) for
 complete provider, task, processor and YAML examples.
@@ -331,7 +359,7 @@ errors do not trigger a second attempt on a different engine.
 When only a processor needs Python, Rust checks its entry point before
 execution and invokes it against the completed artifacts. Native processors
 and Python processors share YAML ordering and `run_on_failure` behavior.
-The standalone CLI supports four built-in processors in YAML `post_run` and
+The standalone CLI supports all ten built-in processors in YAML `post_run` and
 against saved results. For example, `anvil results --results-dir PATH --processor
 html_report` writes a self-contained viewer under `reports/`.
 
@@ -341,6 +369,20 @@ html_report` writes a self-contained viewer under `reports/`.
 | `sarif_report` | Any run | `anvil.sarif` |
 | `inactive_account_html_report` | Target task with record type `inactive_account_report` | `inactive-account-status-report.html` |
 | `non_org_cloudtrail_html_report` | Entity task named `list_non_org_cloudtrail` | `non-org-cloudtrail-report.html` |
+| `iam_roles_report` | `list_iam_role` | `iam-roles.html` |
+| `iam_users_report` | `list_iam_user` | `iam-users.html` |
+| `r53_domain_billing_report` | `list_route53_domain` | `r53-domain-billing.html` |
+| `s3_storage_report` | `list_storage_lens_usage` | `s3-storage.html` |
+| `sso_permissions_report` | `list_sso_permission_assignment` | `sso-permissions-explorer.html` |
+| `waf_dashboard` | `list_waf_regional_resource` or `list_waf_cloudfront_resource` | `waf-dashboard.html` |
+
+The IAM, Route 53, S3 and SSO reports also write a JSON file beside the HTML.
+Set `metadata.old_key_days` on the IAM users processor (default 75) or
+`metadata.expiring_days` on Route 53 billing (default 90) to change warning thresholds.
+The WAF dashboard writes `findings.json` and `findings.csv`. To join AWS and
+Cloudflare results across targets, run
+`anvil results --results-dir PATH --processor waf_dashboard` after both targets finish.
+Each `post_run` processor sees only its own target.
 
 Rust embeds the same HTML templates used by Python. Rendering saved results
 requires neither Python nor an AWS SDK. Collecting the data may still require

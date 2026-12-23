@@ -334,6 +334,67 @@ def test_remaining_aws_tasks(
     assert results[0] == results[1]
 
 
+def test_native_audit_post_run(
+    workflow_config: Path, aws_environment: dict[str, str], remaining_api: list[str]
+) -> None:
+    """Run the complete audit suite against the local SDK fixture without Python."""
+    processors = [
+        {"processor": "iam_roles_report"},
+        {
+            "processor": "iam_users_report",
+            "output": "users.html",
+            "metadata": {"old_key_days": 30, "title": "Users <test>"},
+        },
+        {"processor": "r53_domain_billing_report", "metadata": {"expiring_days": 60}},
+        {"processor": "s3_storage_report"},
+        {"processor": "sso_permissions_report"},
+        {"processor": "waf_dashboard"},
+    ]
+    aws.configure_aws(
+        workflow_config,
+        regions=["us-east-1"],
+        dry_run=True,
+        tasks=[
+            {"name": "list_iam_role"},
+            {"name": "list_iam_user"},
+            {"name": "list_route53_domain"},
+            {"name": "list_sso_permission_assignment"},
+            {
+                "name": "list_storage_lens_usage",
+                "metadata": {
+                    "bucket": "fixture-bucket",
+                    "bucket_account_id": ACCOUNT,
+                    "orgs": [{"org": "example", "prefix": "prefix"}],
+                },
+            },
+            {"name": "list_waf_cloudfront_resource"},
+            {"name": "list_waf_regional_resource"},
+        ],
+        post_run=processors,
+    )
+    result = aws.standalone_cli(
+        workflow_config, aws_environment, "run", "--config-file", workflow_config.name
+    )
+    assert result.returncode == 0, result.stderr
+    (run,) = (workflow_config.parent / "results" / workflow_config.stem).iterdir()
+    target = json.loads((run / "summary.json").read_bytes())["targets"][0]
+    assert target["processors"] == [
+        {"name": spec["processor"], "processor_engine": "rust", "status": "success"}
+        for spec in processors
+    ]
+    reports = run / "reports"
+    assert len(list(reports.glob("*.html"))) == 6
+    assert len(list(reports.glob("*.json"))) == 6
+    assert (reports / "findings.csv").is_file()
+    (users,) = reports.glob("*-users.html")
+    assert "Users &lt;test&gt;" in users.read_text(encoding="utf-8")
+    assert json.loads(users.with_suffix(".json").read_bytes())["old_key_days"] == 30
+    assert (
+        json.loads((reports / "r53-domain-billing.json").read_bytes())["expiring_days"]
+        == 60
+    )
+
+
 def test_waf_attachment_errors(
     workflow_config: Path, aws_environment: dict[str, str], remaining_api: list[str]
 ) -> None:
