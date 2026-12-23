@@ -26,6 +26,7 @@ version = "0.45.0"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
+    { name = "packaging" },
     { name = "pyyaml" },
     { name = "rich" },
 ]
@@ -160,6 +161,7 @@ requires-dist = [
     { name = "google-cloud-storage", marker = "extra == 'gcp'" },
     { name = "jsonschema", specifier = ">=4.26.0,<4.30.0" },
     { name = "onepassword-sdk", marker = "extra == '1password'", specifier = ">=0.5.0,<0.6.0" },
+    { name = "packaging", specifier = ">=24" },
     { name = "pagerduty", marker = "extra == 'pagerduty'", specifier = ">=7.0.0,<8.0.0" },
     { name = "pyartifactory2", marker = "extra == 'jfrog-artifactory'", specifier = ">=0.2.2,<0.3.0" },
     { name = "pygithub", marker = "extra == 'github'", specifier = ">=2.9.1,<3.0.0" },

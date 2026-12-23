@@ -25,6 +25,7 @@ classifiers = [
   "Topic :: Utilities",
 ]
 dependencies = [
+  "packaging>=24",
   "PyYAML>=6.0.3,<7.0.0",
   "jsonschema>=4.26.0,<4.30.0",
   "rich>=15.0.0,<16.0.0"
