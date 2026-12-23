@@ -1,7 +1,10 @@
-# AWS release benchmarks
+# AWS and report benchmarks
 
-Each successful release measurement adds one file to [data/](data/) on
-`main`, named `vMAJOR.MINOR.PATCH.json`. Files are append-only. The dashboard
+For offline Python and Rust comparisons, see [Local report benchmarks](reports/README.md).
+
+Each successful release measurement adds two append-only files on `main`.
+AWS medians go in `benchmarks/data/vMAJOR.MINOR.PATCH.json` and synthetic
+report medians in `benchmarks/data/reports/vMAJOR.MINOR.PATCH.json`. The dashboard
 shows the latest 30 measured versions by default and can show the full history.
 There is no separate data branch, bucket or external chart service.
 
@@ -69,9 +72,10 @@ deploying this stack. CloudFormation cannot create duplicate named roles.
    `BenchmarkAccountId`, and `BENCHMARK_ROLE_NAME` to its `BenchmarkRoleName`
    (defaults to `AnvilBenchmarkRole`). GitHub authenticates the payer profile
    once. Each timed CLI invocation assumes the member role.
-3. Run **AWS benchmarks** manually on main to verify access. Manual and
-   nightly runs (04:27 UTC) retain only the sanitized `aws-timings` artifact
-   for 30 days. A 10% increase in wall time, CPU time or either memory
+3. Run **AWS and report benchmarks** manually on main to verify access.
+   Manual runs keep both aggregate files in the `aws-timings` artifact for
+   30 days without writing history. Only releases and manual dispatches run
+   these benchmarks. For AWS, a 10% increase in wall time, CPU time or either memory
    metric generates a warning. CPU utilization is informational. The
    comparison uses the latest
    recorded release.
@@ -81,21 +85,35 @@ deploying this stack. CloudFormation cannot create duplicate named roles.
    on its default branch before enabling live measurements.
 
 After package publication, the release workflow benchmarks the release SHA.
-A separate job uses the existing release bot to commit the validated file
+The same runner benchmarks reports before AWS authentication using the
+same release build. See [report comparisons](reports/README.md#workflow-comparisons)
+for the workload and warning thresholds.
+A separate job uses the existing release bot to commit both validated files
 and sends `anvil_benchmarks_updated` to Ops Foundry, which reads the latest
 history from Anvil's main branch and builds the
 [performance dashboard](https://opsfoundry.dev/anvil/benchmarks/).
 The history commit skips normal CI. A benchmark
 failure can mark the workflow failed after publication. It does not undo a
 release. If branch rules reject the bot or main advances during the push,
-download the release's `aws-timings` artifact, extract `measurement.json`
+download the release's `aws-timings` artifact, extract `measurement.json` and `reports.json`
 and use the reviewed PR process with the matching release tag and SHA.
 
 ```sh
-python -m benchmarks.history --record measurement.json --tag "$TAG" --sha "$SHA"
+python -m benchmarks.history --record measurement.json --reports reports.json --tag "$TAG" --sha "$SHA"
 ```
 
 ## Verify without AWS
+
+To benchmark provider virtual environments, build the release binaries and set
+`ANVIL_DEPENDENCY_BENCHMARK` to a new JSON file. The following opt-in test
+uses a local SDK wheel and loopback AWS responses. It measures five cold
+installs and five warm reuses per engine.
+Each cold run has a fresh uv cache and Anvil cache. The test uses an existing
+uv installation and excludes tool download time.
+
+```sh
+uv run --locked --extra aws --with psutil==7.2.2 python -m pytest -o addopts= rust/tests/test_dependency_benchmark.py
+```
 
 For a manual history merge or a failed dispatch, run **Deploy GitHub Pages**
 on Ops Foundry's main branch. The site can be rebuilt without AWS credentials.

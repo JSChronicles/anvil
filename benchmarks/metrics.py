@@ -12,7 +12,9 @@ METRICS = ("seconds", "cpu_seconds", "cpu_percent", "peak_rss_mib", "avg_rss_mib
 INTERVAL = 0.025
 
 
-def summarize(samples: dict[str, dict[str, list[dict]]]) -> dict:
+def summarize(
+    samples: dict[str, dict[str, list[dict]]], *, metrics: tuple[str, ...] = METRICS
+) -> dict:
     """Reduce each metric independently after excluding warm-ups."""
     return {
         metric: {
@@ -22,7 +24,7 @@ def summarize(samples: dict[str, dict[str, list[dict]]]) -> dict:
             }
             for task, modes in samples.items()
         }
-        for metric in METRICS
+        for metric in metrics
     }
 
 

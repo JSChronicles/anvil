@@ -1,9 +1,7 @@
-name: AWS benchmarks
+name: AWS and report benchmarks
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "27 4 * * *"
   workflow_call:
     inputs:
       sha:
@@ -36,6 +34,10 @@ jobs:
           workspaces: rust
           shared-key: aws-benchmarks
       - run: cargo +stable build --locked --release --manifest-path rust/Cargo.toml
+      - name: Benchmark synthetic reports and verify Python and Rust output
+        run: |
+          uv run --locked --extra aws python -m benchmarks.reports.run \
+            --accounts 200 --runs 5 --workflow-output reports.json
       - run: uv run --locked --extra aws --with ./benchmarks/plugin --with psutil==7.2.2 python -m benchmarks.run --help
       - uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
@@ -58,10 +60,12 @@ jobs:
         run: |
           uv run --locked --extra aws --with ./benchmarks/plugin --with psutil==7.2.2 python -m benchmarks.run \
             --version "v$(uv version --short)" --output measurement.json
-          python3 -m benchmarks.history --compare measurement.json
+          python3 -m benchmarks.history --compare measurement.json --reports reports.json
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: aws-timings
-          path: measurement.json
+          path: |
+            measurement.json
+            reports.json
           if-no-files-found: error
           retention-days: 30

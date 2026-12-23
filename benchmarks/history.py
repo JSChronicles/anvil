@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from benchmarks.metrics import METRICS
+from benchmarks.reports import history as report_history
 from benchmarks.run import MODES, REGIONS, TASKS, VERSION
 
 HERE = Path(__file__).resolve().parent
@@ -57,13 +58,18 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--record", type=Path)
+    parser.add_argument("--reports", type=Path)
     parser.add_argument("--tag")
     parser.add_argument("--sha")
     args = parser.parse_args()
     data = HERE / "data"
     history = releases(data)
+    report_dir = data / "reports"
     if args.compare:
         current = read_report(args.compare)
+        if args.reports:
+            reports = report_history.read_measurement(args.reports, current["sha"])
+            report_history.compare(reports, report_dir, history)
         if not history:
             print("No published baseline yet.")
             return
@@ -85,9 +91,19 @@ def main() -> None:
         report = read_report(args.record)
         if report["version"] != args.tag or report["sha"] != args.sha:
             raise ValueError("Measurement does not match release")
+        if args.reports:
+            reports = report_history.read_measurement(args.reports, report["sha"])
+            report_dir.mkdir(exist_ok=True)
+            destination = report_dir / f"{args.tag}.json"
+            if destination.exists():
+                raise FileExistsError(destination)
         with (data / f"{args.tag}.json").open("x", encoding="utf-8") as out:
             json.dump(report, out, indent=2)
             out.write("\n")
+        if args.reports:
+            with destination.open("x", encoding="utf-8") as out:
+                json.dump(reports, out, indent=2)
+                out.write("\n")
 
 
 if __name__ == "__main__":
