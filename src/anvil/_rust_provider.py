@@ -325,6 +325,9 @@ def execute_prepared_provider(
     stream = current_target.get()
     streamed = {}
     environment = credential_environment(credentials_path) or dict(os.environ)
+    from anvil._cancellation import child_environment
+
+    environment.update(child_environment())
     environment["ANVIL_RESULT_EVENTS"] = "1" if stream is not None else "0"
     started = perf_counter()
     with (
@@ -401,6 +404,8 @@ def execute_prepared_provider(
                             )
                     case "result":
                         payload = message
+                        if message.get("cancelled"):
+                            context.cancel_event.set()
                     case kind:
                         raise ValueError(f"Unexpected Rust provider message {kind!r}")
             if child.wait() or payload is None:

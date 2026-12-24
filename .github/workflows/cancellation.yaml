@@ -1,0 +1,76 @@
+name: Cancellation probe
+
+on:
+  push:
+    branches: ['verify/cancellation-phase2']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      ANVIL_DEV_ROOT: ${{ github.workspace }}/rust/tests/cancellation
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "64"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Anvil
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --locked --workspace --manifest-path rust/Cargo.toml
+          echo "$GITHUB_WORKSPACE/rust/target/release" >> "$GITHUB_PATH"
+      - name: Prepare offline components
+        run: anvil build-components --output components
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Check interrupts and journal recovery
+        shell: bash
+        run: |
+          unset ANVIL_DEV_ROOT
+          uv run --locked --python 3.14 --all-extras pytest -o addopts= -q rust/tests/test_aws_workflow.py \
+            -k 'graceful_cancellation or crash_recovers_only_unfinished_accounts'
+      # A custom shell passes the temporary YAML file directly to Anvil.
+      # Cancel this disposable run once all three jobs are in this step.
+      - name: Await workflow cancellation
+        shell: anvil run --dry-run --config-file {0}
+        timeout-minutes: 32
+        run: |
+          schema_version: 2
+          targets:
+            - name: fixture
+              provider: {name: localdemo, mode: devices}
+              regions: [east]
+              include: [test-a]
+              tasks:
+                - {name: probe, id: active}
+                - {name: probe, id: queued, depends_on: [active]}
+                - {name: probe, id: cleanup, depends_on: [queued], always_run: true}
+      - name: Verify cancellation receipt
+        if: cancelled()
+        shell: python {0}
+        run: |
+          import json
+          from pathlib import Path
+          (run,) = Path("results").glob("*/*/cancel.ready")
+          run = run.parent
+          assert (run / "cancel.request").exists()
+          assert not (run / "cancel.timeout").exists()
+          assert json.loads((run / "summary.json").read_bytes())["state"] == "cancelled"
+          rows = [json.loads(line) for line in (run / "results.jsonl").read_bytes().splitlines()]
+          tasks = {row["task_id"]: row for row in rows if row["record_type"] == "task"}
+          assert tasks["active"]["status"] == tasks["cleanup"]["status"] == "success"
+          assert tasks["queued"]["skip_reason"] == "cancelled_before_start"
+          print("Verified active task, skipped dependency and cleanup after runner cancellation")

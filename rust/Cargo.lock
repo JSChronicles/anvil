@@ -64,6 +64,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
+name = "anvil-cancellation"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "anvil-noop-plugin"
 version = "0.1.0"
 dependencies = [
@@ -75,6 +83,7 @@ dependencies = [
 name = "anvil-rust-cli"
 version = "0.1.0"
 dependencies = [
+ "anvil-cancellation",
  "anvil-task-contract",
  "chrono",
  "csv",
@@ -96,6 +105,7 @@ dependencies = [
 name = "anvil-rust-engine"
 version = "0.1.0"
 dependencies = [
+ "anvil-cancellation",
  "anvil-task-contract",
  "aws-config",
  "aws-credential-types",

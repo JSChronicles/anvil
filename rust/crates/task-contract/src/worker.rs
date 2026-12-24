@@ -26,7 +26,13 @@ impl TaskWorker {
     }
 
     pub fn connect(executable: &str, args: &[String]) -> ProtocolResult<Self> {
-        let mut child = Command::new(executable)
+        // Let the scheduler finish the active request and send the normal stop frame.
+        let mut command = Command::new(executable);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0000_0200);
+        let mut child = command
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

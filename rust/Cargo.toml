@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cli", "crates/engine", "crates/task-contract", "examples/noop-plugin"]
+members = ["crates/cli", "crates/engine", "crates/task-contract", "crates/cancellation", "examples/noop-plugin"]
 default-members = ["crates/cli", "crates/engine"]
 resolver = "3"
 
@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+anvil-cancellation = { path = "crates/cancellation" }
 anvil-task-contract = { path = "crates/task-contract" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

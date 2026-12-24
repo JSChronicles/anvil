@@ -100,7 +100,13 @@ def main() -> None:
     try:
         if os.name == "posix":
             os.execve(frontend, command, environment)
-        raise SystemExit(subprocess.call(command, env=environment))
+        # The Windows console also notifies the front end. Let it drain workers
+        # and publish its journal instead of killing it on KeyboardInterrupt.
+        with subprocess.Popen(command, env=environment) as child:
+            try:
+                raise SystemExit(child.wait())
+            except KeyboardInterrupt:
+                raise SystemExit(child.wait()) from None
     except OSError as error:
         print(f"anvil: could not start the Rust CLI: {error}", file=sys.stderr)
         raise SystemExit(1) from error

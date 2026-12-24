@@ -33,7 +33,17 @@ fn expect_command(input: &mut impl BufRead, expected: &str) -> RunResult<()> {
 async fn main() -> RunResult<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if let [command, options @ ..] = args.as_slice() {
+        if matches!(command.as_str(), "run" | "run-prepared" | "run-extensions") {
+            anvil_cancellation::install()?;
+        }
         match command.as_str() {
+            "aws-task-names" if options.is_empty() => {
+                let names: Vec<_> = anvil_task_contract::aws_tasks()
+                    .chain(["noop", "noop_fail"])
+                    .collect();
+                serde_json::to_writer(io::stdout().lock(), &names)?;
+                return Ok(());
+            }
             "run" => return workflow::run(options, false).await,
             "validate" => return workflow::validate(options, false).await,
             "check-auth" => return workflow::validate(options, true).await,

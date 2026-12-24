@@ -484,7 +484,9 @@ impl ScopedExecution<'_> {
                 let instance = &topology.instances[index];
                 let account = targets[instance.account];
                 let coordinate = (account.id.as_str(), instance.region);
-                let needs_admission = !admitted[instance.account].get() && !self.stopped.get();
+                let needs_admission = !admitted[instance.account].get()
+                    && !self.stopped.get()
+                    && !anvil_cancellation::requested();
                 let account_count = active_accounts
                     .get(coordinate.0)
                     .copied()

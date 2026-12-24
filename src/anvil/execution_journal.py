@@ -12,6 +12,7 @@ from dataclasses import replace
 from time import perf_counter
 from typing import TYPE_CHECKING, BinaryIO
 
+from anvil._cancellation import cancellation_scope
 from anvil.result_query import iter_target_records
 from anvil.results import EntityResult, TargetResult
 
@@ -50,7 +51,7 @@ def recording(directory: Path, config: Path) -> Generator[RunJournal]:
 
             fcntl.flock(events, fcntl.LOCK_EX | fcntl.LOCK_NB)
         journal = RunJournal(directory, config, rows, events)
-        with current_run.set(journal):
+        with current_run.set(journal), cancellation_scope(directory / "cancel.request"):
             yield journal
     if journal.finalized and not journal.pending and not journal.failed:
         (directory / "execution.jsonl").unlink()

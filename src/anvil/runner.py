@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from queue import SimpleQueue
 from typing import cast
 
+from anvil import _cancellation
 from anvil.execution_journal import (
     EntityStream,
     JournalError,
@@ -2015,6 +2016,8 @@ def _run_prepared_target(
     started_perf = time.perf_counter()
     target: TargetDescriptor = prepared_target.effective_target
     context: ExecutionContext = prepared_target.context
+    if (cancellation := _cancellation.current.get()) is not None:
+        context = replace(context, cancel_event=cancellation)
     if prepared_target.preflight_error is not None:
         if context.progress is not None:
             context.progress.emit(
@@ -2128,10 +2131,10 @@ def _run_prepared_target(
     cancelled = context.cancel_event.is_set()
     if context.progress is not None:
         duration_seconds = time.perf_counter() - started_perf
-        if target_result.has_failures:
-            phase = ProgressPhase.FAILED
-        elif cancelled:
+        if cancelled and not target_result.has_errors:
             phase = ProgressPhase.CANCELLED
+        elif target_result.has_failures:
+            phase = ProgressPhase.FAILED
         else:
             phase = ProgressPhase.COMPLETED
         context.progress.emit(
@@ -2331,6 +2334,18 @@ def _run_target_pipeline(
             # - execution futures run prepared targets as soon as scheduler capacity
             #   and same-org exclusion rules allow
             while preflight_futures or ready_targets or execution_futures:
+                cancellation = _cancellation.current.get()
+                if cancellation is not None and cancellation.is_set():
+                    execution_state = _elevate_state(
+                        execution_state, EngineState.CANCELLED
+                    )
+                    while ready_targets:
+                        pending = ready_targets.popleft()
+                        if isinstance(pending, PreparedTarget):
+                            _close_provider(pending.provider)
+                    for future in list(preflight_futures):
+                        if future.cancel():
+                            del preflight_futures[future]
                 while len(execution_futures) < worker_limit:
                     next_target = _next_eligible_target(
                         pending=ready_targets,
@@ -2365,7 +2380,13 @@ def _run_target_pipeline(
                 if not waited_futures:
                     break
 
-                done, _ = wait(waited_futures, return_when=FIRST_COMPLETED)
+                # On Windows a blocking wait can defer Python signal callbacks
+                # until every task in a target has finished.
+                done, _ = wait(
+                    waited_futures,
+                    timeout=0.05 if cancellation is not None else None,
+                    return_when=FIRST_COMPLETED,
+                )
                 for future in done:
                     if future in preflight_futures:
                         prepared_result = future.result()
@@ -2410,13 +2431,13 @@ def _run_target_pipeline(
                         raise TypeError("target execution returned a prepared target")
                     target_results_by_index[outcome.index] = outcome.target_result
 
-                    if outcome.target_result.has_failures:
-                        execution_state = _elevate_state(
-                            execution_state, EngineState.COMPLETED_WITH_FAILURES
-                        )
-                    elif outcome.cancelled:
+                    if outcome.cancelled and not outcome.target_result.has_errors:
                         execution_state = _elevate_state(
                             execution_state, EngineState.CANCELLED
+                        )
+                    elif outcome.target_result.has_failures:
+                        execution_state = _elevate_state(
+                            execution_state, EngineState.COMPLETED_WITH_FAILURES
                         )
 
     auth_results = [

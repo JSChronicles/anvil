@@ -231,6 +231,15 @@ class TargetResult:
         return [result for result in self.entities if result.status.is_unsuccessful]
 
     @property
+    def has_errors(self) -> bool:
+        """Identify execution errors separately from interrupted work."""
+        return (
+            self.error is not None
+            or any(result.status.is_error for result in self.entities)
+            or any(result.status.is_error for result in self.tasks)
+        )
+
+    @property
     def has_failures(self) -> bool:
         return (
             self.error is not None

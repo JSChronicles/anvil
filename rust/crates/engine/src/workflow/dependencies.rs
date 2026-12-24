@@ -148,8 +148,9 @@ pub(super) fn eligibility<'a>(
     if stopped {
         return (Some("fail_fast"), chain_started);
     }
-    if task.always_run {
-        return (Some("cancelled_before_start"), false);
+    if task.always_run || anvil_cancellation::requested() {
+        // A skipped intermediate task still connects an activated parent to cleanup.
+        return (Some("cancelled_before_start"), chain_started);
     }
     if dependency_failed {
         return (Some("dependency_unsuccessful"), chain_started);

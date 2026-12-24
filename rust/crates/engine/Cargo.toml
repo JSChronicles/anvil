@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+anvil-cancellation.workspace = true
 anvil-task-contract.workspace = true
 aws-config = "1"
 aws-smithy-types = "1"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -49,6 +50,7 @@ class AwsResponses(BaseHTTPRequestHandler):
 
     calls: ClassVar[list[tuple[str, str]]] = []
     fail_region: ClassVar[str | None] = None
+    throttle_vpc_requests: ClassVar[int] = 0
     member_accounts: ClassVar[bool] = False
     organization_ids: ClassVar[list[str]] = []
     extra_account: ClassVar[bool] = False
@@ -243,6 +245,16 @@ class AwsResponses(BaseHTTPRequestHandler):
             region = authorization.split(",")[0].split("/")[-3]
             self.calls.append((action, region))
             self.ec2_accounts.append((caller, region))
+            if self.throttle_vpc_requests:
+                type(self).throttle_vpc_requests -= 1
+                self.respond(
+                    "<Response><Errors><Error><Code>RequestLimitExceeded</Code>"
+                    "<Message>Fixture rate limit</Message></Error></Errors>"
+                    "<RequestID>fixture</RequestID></Response>",
+                    "text/xml",
+                    status=503,
+                )
+                return
             if self.synchronize_failure:
                 if region == self.fail_region:
                     if not self.parallel_request_started.wait(timeout=5):
@@ -314,6 +326,7 @@ def aws_environment(tmp_path: Path) -> Iterator[dict[str, str]]:
     AwsResponses.calls.clear()
     AwsResponses.organization_ids.clear()
     AwsResponses.fail_region = None
+    AwsResponses.throttle_vpc_requests = 0
     AwsResponses.member_accounts = False
     AwsResponses.extra_account = False
     AwsResponses.denied_account = None
@@ -1377,6 +1390,267 @@ def test_assume_role_failure_is_concise_in_saved_results(
     )
 
 
+@pytest.mark.parametrize("engine", ["rust", "python"])
+@pytest.mark.parametrize("throttled", [1, 2])
+def test_throttled_read_respects_attempt_limit(
+    workflow_config: Path, aws_environment: dict[str, str], engine: str, throttled: int
+) -> None:
+    """Retry a transient throttle and stop at the SDK limit without replaying tasks."""
+    aws_environment.update(AWS_MAX_ATTEMPTS="2", AWS_RETRY_MODE="standard")
+    AwsResponses.throttle_vpc_requests = throttled
+    configure_aws(
+        workflow_config,
+        regions=[REGIONS[1]],
+        tasks=[{"name": "count_vpc"}, {"name": "noop", "depends_on": ["count_vpc"]}],
+    )
+    run = run_anvil_cli(workflow_config, aws_environment, engine=engine)
+    assert run.returncode == int(throttled == 2), run.stderr
+    assert AwsResponses.ec2_accounts == [(ACCOUNT, REGIONS[1])] * 2
+    (results,) = (workflow_config.parent / "results/mixed").glob("*/results.jsonl")
+    with results.open(encoding="utf-8") as stream:
+        read, dependent = (
+            row for row in map(json.loads, stream) if row["record_type"] == "task"
+        )
+    assert read["task_engine"] == engine
+    if throttled == 1:
+        assert read["status"] == dependent["status"] == "success"
+        assert dependent["task_engine"] == engine
+    else:
+        assert read["status"] == "error"
+        assert dependent["status"] == "skipped"
+        assert dependent["skip_reason"] == "dependency_unsuccessful"
+
+
+def install_python_tasks(tmp_path: Path, aws_environment: dict[str, str]) -> None:
+    """Expose two stock callables under extension names for worker tests."""
+    package = tmp_path / "fixture_tasks"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "custom_noop.py").write_text(
+        "from anvil.providers.tasks.noop import run as run\n", encoding="utf-8"
+    )
+    (package / "custom_read.py").write_text(
+        "from anvil.providers.aws.tasks.count_vpc import run as run\n", encoding="utf-8"
+    )
+    plugin = tmp_path / "fixture_tasks-1.dist-info"
+    plugin.mkdir()
+    (plugin / "METADATA").write_text(
+        "Name: fixture-tasks\nVersion: 1\n", encoding="utf-8"
+    )
+    (plugin / "entry_points.txt").write_text(
+        "[anvil.providers.aws.tasks]\nfixture = fixture_tasks\n", encoding="utf-8"
+    )
+    aws_environment["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(ROOT / "src")])
+
+
+def test_python_extension_alongside_native_task(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Resolve a Python extension while leaving the stock dependency in Rust."""
+    install_python_tasks(tmp_path, aws_environment)
+    configure_aws(
+        workflow_config,
+        regions=[REGIONS[0]],
+        tasks=[{"name": "noop"}, {"name": "custom_noop", "depends_on": ["noop"]}],
+    )
+    run = run_anvil_cli(workflow_config, aws_environment)
+    assert run.returncode == 0, run.stderr
+    (results,) = (tmp_path / "results/mixed").glob("*/results.jsonl")
+    with results.open(encoding="utf-8") as stream:
+        rows = [row for row in map(json.loads, stream) if row["record_type"] == "task"]
+    assert [(row["task_name"], row["task_engine"]) for row in rows] == [
+        ("noop", "rust"),
+        ("custom_noop", "python"),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["python", "rust", "mixed", "standalone", "scoped"])
+@pytest.mark.parametrize(
+    ("interrupt", "fail"),
+    [(False, False), (True, False), (True, True)]
+    + ([("term", False)] if os.name == "posix" else []),
+)
+def test_graceful_cancellation(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    tmp_path: Path,
+    mode: str,
+    interrupt: bool | str,
+    fail: bool,
+) -> None:
+    """Cancel during a read, drain it and finalize only its activated chain."""
+    if mode == "mixed":
+        install_python_tasks(tmp_path, aws_environment)
+    configure_aws(
+        workflow_config,
+        regions=[REGIONS[1]],
+        tasks=[
+            {"id": "read", "name": "custom_read" if mode == "mixed" else "count_vpc"},
+            {
+                "id": "queued",
+                "name": "get_aws_inline_policies",
+                "metadata": {"types": ["user"]},
+                "depends_on": ["read"],
+            }
+            if mode == "scoped"
+            else {"id": "queued", "name": "count_vpc", "depends_on": ["read"]},
+            {
+                "id": "cleanup",
+                "name": "noop",
+                "depends_on": ["queued"],
+                "always_run": True,
+            },
+            {"id": "idle", "name": "count_vpc"},
+            {
+                "id": "unused",
+                "name": "noop",
+                "depends_on": ["idle"],
+                "always_run": True,
+            },
+        ],
+    )
+    AwsResponses.ec2_delay = 0.5
+    if fail:
+        AwsResponses.fail_region = REGIONS[1]
+    later = workflow_config.with_name("later.yaml")
+    later.write_bytes(workflow_config.read_bytes())
+    command = (
+        [str(BINARY.with_name("anvil" + BINARY.suffix)), "run"]
+        if mode == "standalone"
+        else [
+            sys.executable,
+            "-m",
+            "anvil.cli",
+            "run",
+            "--engine",
+            "python" if mode == "python" else "rust",
+        ]
+    )
+    if interrupt == "term":
+        command = ["bash", "-c", 'exec "$@"', "anvil-step", *command]
+    with subprocess.Popen(
+        [
+            *command,
+            "--config-file",
+            workflow_config.name,
+            later.name,
+            "--progress",
+            "off",
+        ],
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+        if sys.platform == "win32"
+        else 0,
+        cwd=tmp_path,
+        env=aws_environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        try:
+            for _ in range(1000):
+                if AwsResponses.ec2_accounts or process.poll() is not None:
+                    break
+                sleep(0.01)
+            (directory,) = (tmp_path / "results/mixed").iterdir()
+            if not interrupt:
+                (directory / "cancel.request").touch()
+            elif sys.platform == "win32":
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                process.send_signal(
+                    signal.SIGTERM if interrupt == "term" else signal.SIGINT
+                )
+            _, stderr = process.communicate(timeout=20)
+        finally:
+            if process.poll() is None:
+                process.kill()
+    assert process.returncode == 130, stderr
+    assert AwsResponses.ec2_accounts == [(ACCOUNT, REGIONS[1])]
+    summary = json.loads((directory / "summary.json").read_bytes())
+    assert not (tmp_path / "results/later").exists()
+    assert summary["state"] == ("completed_with_failures" if fail else "cancelled")
+    assert summary["total_interrupted_entities"] == int(not fail)
+    assert summary["total_failed_tasks"] == int(fail)
+    with (directory / "results.jsonl").open(encoding="utf-8") as stream:
+        tasks = [row for row in map(json.loads, stream) if row["record_type"] == "task"]
+    assert len(tasks) == 5
+    rows = {row["task_id"]: row for row in tasks}
+    assert rows["read"]["status"] == ("error" if fail else "success")
+    assert rows["cleanup"]["status"] == "success"
+    assert rows["read"]["task_engine"] == (
+        "python" if mode in {"python", "mixed"} else "rust"
+    )
+    assert rows["cleanup"]["task_engine"] == ("python" if mode == "python" else "rust")
+    for name in ("queued", "idle", "unused"):
+        assert rows[name]["skip_reason"] == "cancelled_before_start"
+        assert rows[name]["status"] == "skipped"
+
+
+def test_native_inventory_needs_no_python_tasks(workflow_config: Path) -> None:
+    """Plan account, regional and configured tasks using the engine catalog."""
+    from anvil._rust_engine import plan_workflow
+
+    names = [
+        "list_iam_role",
+        "list_iam_user",
+        "list_waf_regional_resource",
+        "list_sso_permission_assignment",
+        "noop",
+        "noop_fail",
+    ]
+    set_tasks(workflow_config, [{"name": name} for name in names])
+    plan = plan_workflow(workflow_config)
+    assert plan.compatibility_reason is None
+    assert plan.python_tasks == ()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_native_dependency_join(
+    workflow_config: Path, aws_environment: dict[str, str], failed: bool
+) -> None:
+    """Verify both branches settle before the join, including a failed sibling."""
+    configure_aws(
+        workflow_config,
+        regions=[REGIONS[0]],
+        fail_fast=False,
+        tasks=[
+            {"id": "root", "name": "count_vpc"},
+            {
+                "id": "left",
+                "name": "noop_fail" if failed else "noop",
+                "depends_on": ["root"],
+            },
+            {"id": "right", "name": "noop", "depends_on": ["root"]},
+            {"id": "join", "name": "noop", "depends_on": ["left", "right"]},
+        ],
+    )
+    parent = workflow_config.parent / "results/mixed"
+    for engine in ("python", "rust"):
+        before = set(parent.glob("*"))
+        run = run_anvil_cli(workflow_config, aws_environment, engine=engine)
+        assert run.returncode == int(failed), run.stderr
+        (directory,) = set(parent.glob("*")) - before
+        with (directory / "results.jsonl").open(encoding="utf-8") as stream:
+            rows = [
+                row for row in map(json.loads, stream) if row["record_type"] == "task"
+            ]
+        assert len(rows) == 4
+        assert rows[0]["task_id"] == "root"
+        assert rows[-1]["task_id"] == "join"
+        assert {row["task_id"]: row["status"] for row in rows} == {
+            "root": "success",
+            "left": "error" if failed else "success",
+            "right": "success",
+            "join": "skipped" if failed else "success",
+        }
+        for row in rows:
+            if row["status"] == "skipped":
+                assert row["skip_reason"] == "dependency_unsuccessful"
+                assert row["task_engine"] is None
+            else:
+                assert row["task_engine"] == engine
+
+
 def test_aws_fail_fast_records_match_python(
     workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
 ) -> None:
@@ -2208,8 +2482,9 @@ def test_native_phase_metrics_are_opt_in(
 
 
 @pytest.mark.parametrize("engine", ["rust", "python"])
+@pytest.mark.parametrize("deadline", [False, True])
 def test_crash_recovers_only_unfinished_accounts(
-    workflow_config: Path, aws_environment: dict[str, str], engine: str
+    workflow_config: Path, aws_environment: dict[str, str], engine: str, deadline: bool
 ) -> None:
     """Interrupt the CLI while the second account is waiting for a local response."""
     AwsResponses.member_accounts = True
@@ -2231,6 +2506,8 @@ def test_crash_recovers_only_unfinished_accounts(
         else [sys.executable, "-m", "anvil.cli", "run", "--engine", "python"]
     )
     root = workflow_config.parent / "results/mixed"
+    if deadline:
+        aws_environment["ANVIL_CANCEL_TIMEOUT_MS"] = "100"
     with subprocess.Popen(
         [*executable, "--config-file", workflow_config.name],
         cwd=workflow_config.parent,
@@ -2243,9 +2520,15 @@ def test_crash_recovers_only_unfinished_accounts(
                     break
                 sleep(0.02)
             assert process.poll() is None and len(AwsResponses.ec2_accounts) == 2
+            if deadline:
+                (active,) = root.iterdir()
+                (active / "cancel.request").touch()
+                assert process.wait(timeout=5) == 130
+                assert (active / "cancel.timeout").exists()
+                assert not (active / "summary.json").exists()
         finally:
             if process.poll() is None:
-                process.terminate()
+                process.kill()
             process.wait(timeout=10)
     (run,) = root.iterdir()
     path = run / "results.jsonl"

@@ -11,6 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryFile
 from time import perf_counter
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from anvil import _cancellation
 from anvil._worker_logging import relay_diagnostic
 
 from anvil.execution_journal import EntityStream, current_run
@@ -60,6 +62,23 @@ PREPARED_PROVIDERS = frozenset({"azure", "datadog", "gcp"})
 RUST_PROVIDERS = PREPARED_PROVIDERS | {"aws"}
 
 
+@cache
+def _native_aws_tasks(executable: str) -> frozenset[str]:
+    """Use the selected engine's built-ins before resolving Python workers."""
+    result = subprocess.run(
+        [executable, "aws-task-names"], capture_output=True, timeout=10, check=False
+    )
+    if result.returncode:
+        raise RuntimeError(
+            "Unable to read native AWS tasks. Install or rebuild the matching "
+            f"anvil-rust-engine binary at {executable}."
+        )
+    names = json.loads(result.stdout)
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError("Invalid AWS task list from anvil-rust-engine")
+    return frozenset(names)
+
+
 def plan_workflow(config_file: Path) -> WorkflowPlan:
     """Select the execution path using the normal Anvil config and task catalog."""
     with config_file.open(encoding="utf-8") as handle:
@@ -79,24 +98,9 @@ def plan_workflow(config_file: Path) -> WorkflowPlan:
         for target in targets
         if target["provider"]["name"].strip().lower() == "aws"
         for task in target.get("tasks", [])
-    } - {
-        "count_vpc",
-        "count_subnets_with_timings",
-        "compare_asg_to_cluster_instances",
-        "detect_deprecated_lambda_runtimes",
-        "list_lambdas_by_runtime",
-        "remove_iam_role",
-        "remove_iam_user",
-        "set_iam_account_alias",
-        "remove_cloudformation_stack",
-        "remove_idc_user",
-        "remove_missing_group_assignments",
-        "remove_non_org_cloudtrail",
-        "get_aws_inline_policies",
-        "get_aws_sso_inline_policies",
-        "get_organization_structure",
-        "noop",
     }
+    if task_names:
+        task_names.difference_update(_native_aws_tasks(_find_executable()))
     python_tasks: list[tuple[str, str]] = []
     if task_names:
         from anvil.task_loader import (
@@ -237,8 +241,6 @@ def run_rust_workflow(
         "run",
         "--config-file",
         str(config_file) if config_file is not None else "-",
-        "--python",
-        str(provider_worker.get() or sys.executable),
     ]
     if benchmark:
         command.append("--benchmark")
@@ -256,6 +258,8 @@ def run_rust_workflow(
             for item in inventory()
             if item.kind == "task" and item.provider in {"", "aws"}
         }
+        if any(name not in native for name, _ in python_tasks):
+            command.extend(("--python", str(provider_worker.get() or sys.executable)))
         for name, scope in python_tasks:
             if name in native:
                 command.extend(("--task-component", f"{name}={prepare(native[name])}"))
@@ -351,6 +355,8 @@ def run_rust_workflow(
         targets.append(_target_result(target, completed.get(target["target"])))
     if any(auth.is_error for auth in auth_results):
         state = EngineState.AUTH_FAILED
+    elif payload.get("cancelled") and not any(target.has_errors for target in targets):
+        state = EngineState.CANCELLED
     elif process.returncode or any(target.has_failures for target in targets):
         state = EngineState.COMPLETED_WITH_FAILURES
     else:
@@ -395,6 +401,7 @@ def _run_with_diagnostics(
                 command,
                 env={
                     **os.environ,
+                    **_cancellation.child_environment(),
                     "ANVIL_RESULT_EVENTS": "1" if receive is not None else "0",
                     "ANVIL_LOG_EVENTS": "1",
                     "ANVIL_LOG_THRESHOLD": str(logging.getLogger().getEffectiveLevel()),

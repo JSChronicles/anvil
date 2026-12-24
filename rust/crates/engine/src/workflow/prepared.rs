@@ -222,6 +222,7 @@ pub async fn run() -> ProtocolResult<()> {
     write_message(
         &json!({
             "type": "result",
+            "cancelled": anvil_cancellation::requested(),
             "target": plan.name,
             "provider": plan.provider,
             "generated_at": timestamp(),

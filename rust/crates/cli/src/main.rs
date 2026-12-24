@@ -93,6 +93,12 @@ fn main() {
             }
             Ok(Parsed::Dispatch(handler, values)) => {
                 let request = serde_json::Value::Object(values);
+                if (handler == arguments::Command::Run || request["rerun"] == true)
+                    && let Err(error) = anvil_cancellation::install()
+                {
+                    eprintln!("Could not install interrupt handler: {error}");
+                    process::exit(1);
+                }
                 let native = standalone::can_plan(handler, &request);
                 if bridge.is_none()
                     && (!native
@@ -118,6 +124,9 @@ fn main() {
                         Err(_) => (),
                     }
                     drop(terminal);
+                    if anvil_cancellation::requested() {
+                        process::exit(130);
+                    }
                     process::exit(1);
                 }
             }

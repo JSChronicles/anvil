@@ -708,7 +708,16 @@ impl Execution<'_> {
         if self.target.fail_fast && !succeeded {
             self.stopped.set(true);
         }
-        let status = if succeeded { "success" } else { "error" };
+        let status = if !succeeded {
+            "error"
+        } else if tasks
+            .iter()
+            .any(|task| task.skip_reason.as_deref() == Some("cancelled_before_start"))
+        {
+            "interrupted"
+        } else {
+            "success"
+        };
         Some((
             succeeded,
             entity_result(
@@ -1073,7 +1082,7 @@ async fn execute(
                     let plan = &plan;
                     let events = events.as_ref();
                     async move {
-                        if execution.stopped.get() {
+                        if execution.stopped.get() || anvil_cancellation::requested() {
                             return Ok(None);
                         }
                         if let Some(events) = events {
@@ -1194,6 +1203,10 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
                 let organizations = &organizations;
                 let discovery = &discovery;
                 async move {
+                    if anvil_cancellation::requested() {
+                        progress.emit("cancelled", None);
+                        return Ok(None);
+                    }
                     let started = Instant::now();
                     let mut target = target;
                     let mut phases = std::mem::take(&mut target.phases);
@@ -1216,17 +1229,26 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
                         future.await?
                     };
                     progress.emit(
-                        if result.0 { "completed" } else { "failed" },
+                        if anvil_cancellation::requested() {
+                            "cancelled"
+                        } else if result.0 {
+                            "completed"
+                        } else {
+                            "failed"
+                        },
                         Some(started.elapsed().as_secs_f64()),
                     );
-                    Ok(result)
+                    Ok(Some(result))
                 }
             }),
         config.max_parallel_targets,
     )
     .await
     .into_iter()
-    .collect::<ProtocolResult<Vec<_>>>()?;
+    .collect::<ProtocolResult<Vec<_>>>()?
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     let success = runs.iter().all(|(success, _, _)| *success);
     let mut output = if measured {
         let mut tasks = Vec::new();
@@ -1262,9 +1284,17 @@ pub async fn run(args: &[String], measured: bool) -> ProtocolResult<()> {
     if options.benchmark && !measured {
         output["benchmark"]["max_parallel_targets"] = json!(config.max_parallel_targets);
     }
+    let cancelled = anvil_cancellation::requested();
+    if cancelled {
+        output["cancelled"] = json!(true);
+    }
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &output)?;
     writeln!(stdout)?;
+    if cancelled {
+        stdout.flush()?;
+        std::process::exit(130);
+    }
     if !success {
         // The public CLI consumes stdout and writes the result files itself.
         if std::env::var_os("ANVIL_LOG_EVENTS").is_some() {

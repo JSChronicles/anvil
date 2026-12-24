@@ -30,6 +30,7 @@ from anvil._cli_launcher import package_version as _package_version
 from anvil._components import DiscoveryIssue as DiscoveryIssue
 from anvil._rust_catalog import select_tasks as select_native_tasks
 from anvil._rust_catalog import task_listing as native_task_listing
+from anvil import _cancellation
 from anvil.execution_journal import current_run, recording
 from anvil.descriptors import LoadedConfig, TargetDescriptor
 from anvil.filename_utils import safe_filename_component
@@ -511,7 +512,11 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
                 else "python",
                 target_engines=target_engines,
             )
-        if loaded_config is not None:
+        cancellation = _cancellation.current.get()
+        cancelled = engine_result.state is EngineState.CANCELLED or (
+            cancellation is not None and cancellation.is_set()
+        )
+        if loaded_config is not None and not cancelled:
             run_configured_post_processors(
                 targets=loaded_config.targets,
                 target_results=engine_result.target_results,
@@ -527,6 +532,8 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
     if _summary_has_queryable_failures(written_results.summary):
         _print_failure_followups(results_file=written_results.jsonl_path)
 
+    if cancelled:
+        return 130
     return 0 if engine_result.state is EngineState.COMPLETED_SUCCESS else 1
 
 
@@ -601,6 +608,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     for config_file in args.config_file:
         run_exit_code = _run_single_config_file(config_file=config_file, args=args)
+        if run_exit_code == 130:
+            return 130
         if run_exit_code != 0:
             exit_code = 1
 
@@ -1554,6 +1563,8 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
             )
         if _summary_has_queryable_failures(written_results.summary):
             _print_failure_followups(results_file=written_results.jsonl_path)
+        if engine_result.state is EngineState.CANCELLED:
+            return 130
         if engine_result.state is not EngineState.COMPLETED_SUCCESS:
             exit_code = 1
 

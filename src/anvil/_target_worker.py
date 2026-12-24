@@ -3,8 +3,10 @@
 import json
 import os
 import sys
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
+from pathlib import Path
 
+from anvil._cancellation import cancellation_scope
 from anvil._worker_logging import configure_worker_logging
 from anvil.execution_journal import ForwardJournal, forward_run
 from anvil.runner import run_auth_checks, run_multiple_targets
@@ -71,7 +73,12 @@ def main() -> None:
         if os.environ.get("ANVIL_RESULT_EVENTS") == "1"
         else None
     )
-    with forward_run.set(journal), redirect_stdout(sys.stderr):
+    marker = os.environ.get("ANVIL_CANCEL_FILE")
+    with (
+        forward_run.set(journal),
+        redirect_stdout(sys.stderr),
+        cancellation_scope(Path(marker)) if marker else nullcontext(),
+    ):
         response = _dispatch(json.load(sys.stdin.buffer))
     print(json.dumps(response))
 

@@ -33,11 +33,13 @@ pub(crate) fn write_run(
     let mut counts = [0_u64; 5];
     let mut record_count = 0;
     for (index, mut target) in targets.into_iter().enumerate() {
-        if let Some(check) = target
-            .as_object_mut()
-            .ok_or("invalid engine target")?
-            .shift_remove("auth")
-        {
+        let fields = target.as_object_mut().ok_or("invalid engine target")?;
+        let index = fields
+            .shift_remove("_journal_index")
+            .and_then(|value| value.as_u64())
+            .map_or(index, |i| i as usize);
+        fields.shift_remove("cancelled");
+        if let Some(check) = fields.shift_remove("auth") {
             auth_failed |= check["status"] == "error";
             let auth_fields = [
                 "target",
@@ -177,6 +179,11 @@ pub(crate) fn write_run(
     }
     let state = if auth_failed {
         "auth_failed"
+    } else if anvil_cancellation::requested()
+        && counts[0] + counts[2] == 0
+        && summaries.iter().all(|target| target["error"].is_null())
+    {
+        "cancelled"
     } else if succeeded {
         "completed_success"
     } else {

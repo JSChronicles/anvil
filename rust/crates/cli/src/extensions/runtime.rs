@@ -1,4 +1,5 @@
 use crate::artifacts::journal::Journal;
+use anvil_cancellation as cancellation;
 use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -44,8 +45,12 @@ fn exchange_with_results(
     engine: bool,
     journal: Option<&Journal<'_>>,
 ) -> Result<(bool, Value)> {
-    if journal.is_some() {
+    if let Some(journal) = journal {
         command.env("ANVIL_RESULT_EVENTS", "1");
+        command.env(
+            "ANVIL_CANCEL_FILE",
+            std::path::absolute(journal.directory.join("cancel.request"))?,
+        );
     }
     let input = serde_json::to_vec(request)?;
     command.env("ANVIL_LOG_EVENTS", "1").stderr(Stdio::piped());
@@ -234,6 +239,44 @@ fn adapter(
     Ok(reply)
 }
 
+// A signal sent only to the front end must also reach engines blocked on SDK
+// calls. Keep filesystem work out of the signal handler and the result pipes.
+fn with_cancellation<T>(journal: &Journal<'_>, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    let marker = journal.directory.join("cancel.request");
+    let timeout = cancellation::timeout()?;
+    std::thread::scope(|scope| {
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let watcher = scope.spawn(move || {
+            while !cancellation::requested() {
+                if marker.exists() {
+                    cancellation::request();
+                    break;
+                }
+                if wait.recv_timeout(std::time::Duration::from_millis(20))
+                    != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    return Ok(());
+                }
+            }
+            if let Err(error) = fs::File::create_new(&marker)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error);
+            }
+            if let Some(limit) = timeout
+                && wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                cancellation::expired(&marker);
+            }
+            Ok(())
+        });
+        let outcome = run();
+        drop(done);
+        watcher.join().expect("cancellation watcher")?;
+        outcome
+    })
+}
+
 fn run_config(
     journal: &Journal<'_>,
     engine: &Path,
@@ -393,6 +436,9 @@ fn run_config(
                         break;
                     };
                     for &(index, target) in group {
+                        if cancellation::requested() {
+                            return;
+                        }
                         let result = run_one(index, target).map_err(|error| error.to_string());
                         if tx.send((index, result)).is_err() {
                             return;
@@ -407,8 +453,19 @@ fn run_config(
     completed.sort_unstable_by_key(|(target_index, _)| *target_index);
     let mut success = true;
     let mut results = Vec::new();
-    for (_, result) in completed {
-        let (ok, payload) = result?;
+    for (index, result) in completed {
+        let (ok, mut payload) = result?;
+        if payload["cancelled"] == true {
+            cancellation::request();
+            // No target was admitted in this engine process.
+            if payload["targets"].as_array().is_some_and(Vec::is_empty) {
+                continue;
+            }
+        }
+        // Separate provider groups can leave holes in the original plan.
+        if index != results.len() {
+            payload["_journal_index"] = json!(index);
+        }
         success &= ok;
         results.push(payload);
     }
@@ -591,6 +648,9 @@ pub fn run_all(
     }
     let mut ok = true;
     for ((path, config), programs) in jobs.into_iter().zip(prepared) {
+        if cancellation::requested() {
+            return Ok(false);
+        }
         if args["command"] == "validate" {
             if args["auth"] == true {
                 let mut report = check(&engine, &config, args, true)?;
@@ -649,8 +709,13 @@ pub fn run_all(
         let journal = Journal::create(&path, &programs)?;
         let mut live = Live::start(&config, args);
         let started = Instant::now();
-        let (success, payload) =
-            run_config(&journal, &engine, &config, &programs, args, live.as_ref())?;
+        let (success, payload) = with_cancellation(&journal, || {
+            run_config(&journal, &engine, &config, &programs, args, live.as_ref())
+        })?;
+        if payload["cancelled"] == true || journal.directory.join("cancel.request").exists() {
+            cancellation::request();
+        }
+        let cancelled = cancellation::requested();
         let elapsed = (args["benchmark"] == true).then(|| {
             (
                 started.elapsed().as_secs_f64(),
@@ -658,15 +723,18 @@ pub fn run_all(
             )
         });
         if let Some(display) = &mut live {
-            display.finish(if success {
+            display.finish(if cancelled {
+                Phase::Cancelled
+            } else if success {
                 Phase::Completed
             } else {
                 Phase::Failed
             });
         }
         let (directory, mut summary) = write_run(&journal, payload, &programs, success, elapsed)?;
-        ok &= success;
-        if args["rerun"] != true
+        ok &= success && !cancelled;
+        if !cancelled
+            && args["rerun"] != true
             && config["targets"]
                 .as_array()
                 .is_some_and(|targets| targets.iter().any(|target| target["post_run"].is_array()))
