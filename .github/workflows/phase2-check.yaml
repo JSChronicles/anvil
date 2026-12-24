@@ -1,0 +1,29 @@
+name: Phase 2 offline verification
+on:
+  push:
+    branches: ['verify/phase2-retries']
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "64"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Build from locked sources
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --locked --workspace --manifest-path rust/Cargo.toml
+          uv sync --locked --python 3.14 --all-extras
+      - name: Test offline AWS writes, retries and cancellation
+        run: |
+          .venv/bin/python -m pytest -o addopts= -q --tb=short rust/tests/test_native_aws_tasks.py rust/tests/test_remaining_aws_tasks.py
+          .venv/bin/python -m pytest -o addopts= -q --tb=short rust/tests/test_aws_workflow.py -k 'throttled_read or graceful_cancellation or crash_recovers_only_unfinished_accounts'

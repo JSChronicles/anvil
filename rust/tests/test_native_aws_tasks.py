@@ -19,6 +19,38 @@ USER = "22222222-2222-3333-4444-555555555555"
 TOPIC = f"arn:aws:sns:us-east-1:{ACCOUNT}:trail"
 
 
+class ApiCalls(list[str]):
+    """Expose committed changes to subsequent reads only in lost-response tests."""
+
+    lose_response: str | None = None
+    drop_first_read: str | None = None
+
+    def interrupt_read(self, server: aws.AwsResponses, operation: str) -> bool:
+        """Drop the first read in one region and count any subsequent attempts."""
+        if (
+            self.drop_first_read != operation
+            or server.headers["Authorization"].split("/")[2] != "us-east-1"
+        ):
+            return False
+        key = f"{operation}:us-east-1"
+        self.append(key)
+        if self.count(key) != 1:
+            return False
+        server.close_connection = True
+        return True
+
+    def committed(self, operation: str) -> bool:
+        return self.lose_response is not None and operation in self
+
+    def record(self, server: aws.AwsResponses, operation: str) -> bool:
+        """Apply the write, dropping every reply for the selected operation."""
+        self.append(operation)
+        if operation == self.lose_response:
+            server.close_connection = True
+            return False
+        return True
+
+
 def invoke(
     config: Path, env: dict[str, str], engine: str, failed: bool = False
 ) -> dict:
@@ -67,10 +99,10 @@ def invoke(
 
 
 @pytest.fixture
-def operations(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def operations(monkeypatch: pytest.MonkeyPatch) -> ApiCalls:
     """Supply fixture-only AWS credentials and capture SDK calls including writes."""
     original = aws.AwsResponses.do_POST
-    calls: list[str] = []
+    calls = ApiCalls()
 
     def get(server: aws.AwsResponses) -> None:
         assert server.path.startswith("/2015-03-31/functions")
@@ -116,7 +148,14 @@ def operations(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         raw = server.rfile.read(int(server.headers["Content-Length"])).decode()
         if action:
             data = json.loads(raw)
-            calls.append(action)
+            if not calls.record(server, action):
+                return
+            if (
+                action == "DescribeTrails"
+                and data.get("includeShadowTrails")
+                and calls.interrupt_read(server, action)
+            ):
+                return
             if (
                 action == "DescribeTrails"
                 and data.get("includeShadowTrails")
@@ -219,6 +258,12 @@ def operations(monkeypatch: pytest.MonkeyPatch) -> list[str]:
                 },
                 "DeleteTrail": {},
             }
+            if calls.committed("DeleteUser"):
+                replies["ListUsers"] = {"Users": []}
+            if calls.committed("DeleteAccountAssignment"):
+                replies["ListAccountAssignments"] = {"AccountAssignments": []}
+            if calls.committed("DeleteTrail"):
+                replies["DescribeTrails"] = {"trailList": []}
             if action == "DescribeTrails" and "linked" in calls:
                 server.respond_json(
                     {
@@ -241,7 +286,18 @@ def operations(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             return
         query = parse_qs(raw)
         action = query["Action"][0]
-        calls.append(action)
+        if not calls.record(server, action):
+            return
+        if action in {"GetUser", "GetRole", "GetLoginProfile"} and calls.committed(
+            action.replace("Get", "Delete")
+        ):
+            server.respond(
+                "<ErrorResponse><Error><Type>Sender</Type><Code>NoSuchEntity</Code>"
+                "<Message>already deleted</Message></Error></ErrorResponse>",
+                "text/xml",
+                status=404,
+            )
+            return
         body = ""
         if action == "DescribeAutoScalingGroups":
             body = "<AutoScalingGroups><member><AutoScalingGroupName>demo-asg</AutoScalingGroupName><Instances><member><InstanceId>i-asg</InstanceId></member></Instances></member></AutoScalingGroups>"
@@ -268,8 +324,18 @@ def operations(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             body = "<LoginProfile><UserName>fixture</UserName><CreateDate>2025-01-01T00:00:00Z</CreateDate></LoginProfile>"
         elif action in {"ListUserPolicies", "ListRolePolicies"}:
             body = "<PolicyNames><member>inline</member></PolicyNames>"
+            if calls.committed(
+                "DeleteUserPolicy"
+                if action == "ListUserPolicies"
+                else "DeleteRolePolicy"
+            ):
+                body = "<PolicyNames/>"
         elif action == "ListAccountAliases":
-            body = "<AccountAliases/>"
+            body = (
+                "<AccountAliases><member>fixture</member></AccountAliases>"
+                if calls.committed("CreateAccountAlias")
+                else "<AccountAliases/>"
+            )
         elif action == "CreateAccountAlias":
             assert query["AccountAlias"] == ["fixture"]
         elif action == "ListGroupsForUser":
@@ -341,6 +407,69 @@ def test_inventories(
         )
         results.append(rows)
     assert results[0] == results[1]
+
+
+CLEANUP_CASES = {
+    "remove_iam_user": (
+        {"users": ["fixture"]},
+        ("DeleteUserPolicy", "DeleteLoginProfile", "DeleteUser"),
+    ),
+    "remove_iam_role": ({"roles": ["fixture"]}, ("DeleteRolePolicy", "DeleteRole")),
+    "set_iam_account_alias": ({}, ("CreateAccountAlias",)),
+    "remove_cloudformation_stack": (
+        {"stack_ids_by_account": {ACCOUNT: ["fixture"]}},
+        ("DeleteStack",),
+    ),
+    "remove_idc_user": (
+        {"users": ["fixture@example.com"], "status": False},
+        ("DeleteUser",),
+    ),
+    "remove_missing_group_assignments": ({}, ("DeleteAccountAssignment",)),
+    "remove_non_org_cloudtrail": ({"trails": ["trail-a"]}, ("DeleteTrail",)),
+}
+
+
+@pytest.mark.parametrize("first,second", [("rust", "python"), ("python", "rust")])
+@pytest.mark.parametrize("attempts", [1, 2])
+@pytest.mark.parametrize(
+    "name,operation",
+    [(name, op) for name, (_, chain) in CLEANUP_CASES.items() for op in chain],
+)
+def test_lost_cleanup_response(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    operations: ApiCalls,
+    name: str,
+    operation: str,
+    attempts: int,
+    first: str,
+    second: str,
+) -> None:
+    """After a lost reply, rediscover resources before continuing cleanup."""
+    metadata, chain = CLEANUP_CASES[name]
+    aws.configure_aws(
+        workflow_config,
+        regions=["us-east-1"],
+        dry_run=False,
+        tasks=[{"name": name, "metadata": metadata}],
+    )
+    aws_environment.update(AWS_MAX_ATTEMPTS=str(attempts), AWS_RETRY_MODE="standard")
+    operations.lose_response = operation
+    failed = invoke(workflow_config, aws_environment, first, failed=True)[name]
+    assert failed["status"] == "error"
+    index = chain.index(operation)
+    assert [op for op in operations if op.startswith(("Delete", "Create"))] == [
+        *chain[:index],
+        *([operation] * attempts),
+    ]
+    boundary = len(operations)
+    recovered = invoke(workflow_config, aws_environment, second)[name]
+    assert recovered["status"] == "success"
+    fresh = operations[boundary:]
+    assert fresh and fresh[0].startswith(("Get", "List", "Describe"))
+    assert [op for op in fresh if op.startswith(("Delete", "Create"))] == list(
+        chain[index + 1 :]
+    )
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -502,6 +631,38 @@ def test_unknown_ownership_fails_closed(
     assert not any(op.startswith("Delete") for op in operations)
     if mode == "fail_snapshot":
         assert row["result"]["trails_kept"][0]["trail_name"] == "trail-a"
+
+
+@pytest.mark.parametrize("engine", ["rust", "python"])
+def test_cloudtrail_snapshot_retry_policy(
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    operations: ApiCalls,
+    engine: str,
+) -> None:
+    """The Python snapshot client overrides the default attempt limit for reads."""
+    operations.drop_first_read = "DescribeTrails"
+    aws_environment.update(AWS_MAX_ATTEMPTS="1", AWS_RETRY_MODE="standard")
+    name = "remove_non_org_cloudtrail"
+    aws.configure_aws(
+        workflow_config,
+        dry_run=True,
+        regions=["us-east-1"],
+        tasks=[
+            {
+                "name": name,
+                "metadata": {"trails": ["trail-a"], "delete_sns_topic": True},
+            }
+        ],
+    )
+    row = invoke(workflow_config, aws_environment, engine, failed=engine == "rust")[
+        name
+    ]
+    assert operations.count("DescribeTrails:us-east-1") == (
+        1 if engine == "rust" else 2
+    )
+    assert row["status"] == ("error" if engine == "rust" else "success")
+    assert not any(op.startswith("Delete") for op in operations)
 
 
 def test_stack_recovery_and_partial_role_failure(
