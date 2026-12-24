@@ -276,7 +276,7 @@ jobs:
           DESCRIPTION: Provider-aware cloud task runner
           DIGEST_DIRECTORY: ${{ runner.temp }}/container-digests
           IMAGE: ${{ needs.prepare.outputs.image }}
-          LICENSES: MIT
+          LICENSES: MIT OR Apache-2.0
           SOURCE: https://github.com/${{ github.repository }}
           TAGS_JSON: ${{ steps.metadata.outputs.json }}
         shell: bash
@@ -318,7 +318,7 @@ jobs:
           DESCRIPTION: Provider-aware cloud task runner
           DIGEST: ${{ steps.published.outputs.digest }}
           IMAGE: ${{ needs.prepare.outputs.image }}
-          LICENSES: MIT
+          LICENSES: MIT OR Apache-2.0
           SOURCE: https://github.com/${{ github.repository }}
         shell: bash
         run: |
