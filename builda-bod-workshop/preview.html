@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>builda-bod-workshop • Training log</title>
+<style>
+*{box-sizing:border-box}
+body{--bg:#101316;--card:#1a1e22;--line:#34393e;--ink:#fafaf7;--sub:#abb2ba;--lime:#cefa66;--accent:var(--lime);color-scheme:dark;background:var(--bg);color:var(--ink);margin:0;font:16px system-ui;font-variant-numeric:tabular-nums}
+body.light{--bg:#f0f2ec;--card:white;--line:#d6dbd3;--ink:#18211a;--sub:#535f55;--accent:#447214;color-scheme:light}
+main{max-width:520px;margin:auto;padding:20px 16px 48px}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{margin-bottom:22px;font:italic 1000 clamp(15px,4.7vw,22px) Arial;letter-spacing:-1px}
+b{color:var(--accent)}
+button,select,input{color:inherit;background:var(--card);border:1px solid var(--line);border-radius:14px;font:600 16px system-ui;padding:11px;min-height:46px;min-width:0}
+button,select{cursor:pointer;touch-action:manipulation}
+button:active{transform:scale(.96)}
+button:disabled{opacity:.45}
+select{width:100%;font-size:20px}
+small,label{font:700 11px system-ui;letter-spacing:1.4px;text-transform:uppercase;color:var(--sub)}
+section{background:var(--card);border:1px solid var(--line);border-radius:24px;margin:14px 0;padding:18px}
+.center{text-align:center}
+input{text-align:center;width:100%}
+#weight{font:bold 62px Arial;letter-spacing:-3px;padding:0;width:145px;border:0}
+.step{width:55px;font-size:19px}
+#bar{display:block;width:110%;margin:0 -5%;background:radial-gradient(ellipse,#89958c1c,transparent 68%)}
+#plates{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:10px 0}
+#plates span{padding:7px 10px;border-radius:9px;background:var(--bg);border-left:4px solid;font-weight:700}
+p,#note{font-size:14px;color:var(--sub);margin:8px 0}
+.primary{background:var(--lime);color:#182007;border:none;flex:1;font-size:18px}
+#reps{width:64px}
+h2{font-size:21px;letter-spacing:-.6px;margin:0}
+#graph{width:100%;display:block}
+.entry{border-top:1px solid var(--line);padding:9px 0}
+#order{font-size:14px;background:transparent;border:none;color:var(--accent)}
+#notice{color:var(--accent)}
+</style>
+<main>
+<p id="startup" role="alert">Controls inactive? Save builda-bod-workshop.html to your phone and open it in Chrome with JavaScript enabled. File previews may block interaction.</p>
+<header><div><b>///</b> builda-bod-workshop</div><button id="theme" aria-label="Switch theme"></button></header>
+<select id="lift" aria-label="Exercise"><option>Bench press</option><option>Back squat</option><option>Deadlift</option><option>Overhead press</option><option>Barbell row</option><option>Front squat</option><option>Romanian deadlift</option><option>Hip thrust</option></select>
+<section class="center">
+<label for="weight">Total weight · lb</label>
+<div class="row"><button class="step" id="minus">−5</button><input id="weight" inputmode="numeric" maxlength="3" value="225"><button class="step" id="plus">+5</button></div>
+<svg id="bar" viewBox="0 0 440 158" role="img" aria-label="Loaded barbell">
+<defs>
+<linearGradient id="metal" x2="0" y2="1"><stop stop-color="#6d7883"/><stop offset=".27" stop-color="#fafcff"/><stop offset=".58" stop-color="#a2aeb8"/><stop offset="1" stop-color="#505b67"/></linearGradient>
+<linearGradient id="shine" x2="1" y2="0"><stop stop-opacity=".45"/><stop offset=".21" stop-color="white" stop-opacity=".26"/><stop offset=".48" stop-opacity="0"/><stop offset="1" stop-opacity=".37"/></linearGradient>
+</defs><g id="art">
+<path d="M6 72 Q220 56 434 72" stroke="#929fae" stroke-width="7" fill="none"/>
+<path d="M6 72 L90 68 M350 68 L434 72" stroke="#abb7c3" stroke-width="13"/>
+<path d="M69 22v98 M79 21v98 M361 21v98 M371 22v98" stroke="#93b6ff" stroke-width="9"/>
+</g></svg>
+<small>Load each side</small>
+<div aria-live="polite" id="plates">2 × 45 lb</div>
+<div id="note">Includes a 45 lb bar</div>
+<button hidden id="order">Reverse plate order</button>
+</section>
+<div class="row"><label for="reps">Reps</label><input id="reps" type="number" min="1" max="999" value="5"><button class="primary" id="log">Log set ＋</button></div>
+<p id="notice" role="status"></p>
+<section><div class="row"><h2>Progress</h2><button id="share">Share ↗</button></div>
+<p id="trend"></p><svg viewBox="0 0 340 120" id="graph" hidden></svg>
+<div id="history"></div>
+<textarea id="copy" readonly hidden aria-label="Copy summary" style="width:100%;height:110px"></textarea>
+</section>
+<p class="center">Saved on this device · No account required</p>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const sizes=[45,35,25,10,5,2.5], colors=['#93b6ff','#ffc761','#91dcb8','#fa8774','#c3b0ff','#a9b3bd']
+// Keep the calculator usable in mobile viewers that restrict WebAssembly.
+function browserEngine(){
+ const count=new Uint8Array(145).fill(9), plans=new Int32Array(145).fill(-1)
+ count[0]=plans[0]=0
+ for(let i=1;i<count.length;i++){
+  sizes.forEach((lb,id)=>{
+   const prev=i-lb*2/5
+   if(prev>=0 && count[prev]+1<count[i]){
+    count[i]=count[prev]+1
+    plans[i]=(plans[prev]<<4)|(id+1)
+   }
+  })
+ }
+ return {
+  iron_load(total){return plans[(total-45)/5]??-1},
+  iron_drop(x,pos,mass){
+   const shaft=Math.min(x,.66),arm=pos-.32,beyond=Math.max(0,shaft-.32)
+   return mass*(arm*shaft**2/2-beyond**3/6+(x-shaft)*(arm*shaft-beyond**2/2))
+  }
+ }
+}
+function engine(){
+ try{
+  const bytes=Uint8Array.from(atob('WASM_DATA'),c=>c.charCodeAt(0))
+  return new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports
+ }catch{return browserEngine()}
+}
+const wasm=engine()
+let sets=[], light=matchMedia('(prefers-color-scheme: light)').matches
+function warn(){ $('notice').textContent='Storage unavailable. Changes last only until you close this page.' }
+try{sets=JSON.parse(localStorage.ironlineSets||'[]');light=JSON.parse(localStorage.ironlineLight??JSON.stringify(light))}catch{warn()}
+function save(){try{localStorage.ironlineSets=JSON.stringify(sets);localStorage.ironlineLight=light}catch{warn()}}
+function theme(){document.body.classList.toggle('light',light);$('theme').textContent=light?'☾ Dark':'☀ Light'}
+theme()
+$('theme').onclick=()=>{light=!light;theme();save()}
+let current=[],reverse=false,frame,firstDraw=true
+function draw(load){
+ const drop=x=>load.reduce((sum,p)=>sum+wasm.iron_drop(x/195,(p.x)/195,p.mass),0)
+ const scale=16*Math.tanh(drop(214)/28)/(drop(214)||1)
+ const y=x=>64+scale*drop(Math.abs(x))
+ const slope=(y(214)-y(130))/84
+ let shaft=''
+ for(let x=-130;x<=130;x+=5)shaft+=(x===-130?'M':'L')+x+' '+y(x)
+ let side='<g transform="translate(130 '+y(130)+') rotate('+Math.atan(slope)*180/Math.PI+')"><rect width="84" y="-6" height="12" rx="2" fill="url(#metal)"/><rect y="-12" width="6" height="24" rx="2" fill="url(#metal)"/>'
+ for(const p of load){
+  const h=[99,91,81,62,50,41][p.id]
+  side+='<g transform="translate('+(p.x-130+p.offset)+' 0)" opacity="'+p.opacity+'"><rect x="-4.5" y="'+(-h/2)+'" width="9" height="'+h+'" rx="3" fill="'+colors[p.id]+'"/><rect x="-4.5" y="'+(-h/2)+'" width="9" height="'+h+'" rx="3" fill="url(#shine)"/></g>'
+ }
+ side+='</g>'
+ $('art').innerHTML='<g transform="translate(220 0)"><ellipse cy="139" rx="175" ry="4" opacity=".12"/><path d="'+shaft+'" fill="none" stroke="#818e9e" stroke-width="6"/><path d="'+shaft+'" transform="translate(0 -1)" fill="none" stroke="#e5ebf0" stroke-width="2"/>'+[1,-1].map(sign=>'<g transform="scale('+sign+' 1)">'+side+'<path d="M76 '+y(76)+'h4" stroke="#434b55" stroke-width="6"/></g>').join('')+'</g>'
+}
+function animate(next){
+ cancelAnimationFrame(frame)
+ const prev=current,start=performance.now()
+ const still=matchMedia('(prefers-reduced-motion: reduce)').matches
+ function tick(now){
+  const t=still?1:Math.min(1,(now-start)/420)
+  const ease=1-(1-t)**3
+  const load=[]
+  for(let i=0;i<Math.max(prev.length,next.length);i++){
+   const add=(id,f)=>{if(id!==undefined&&f>0)load.push({id,x:141+i*9.5,mass:sizes[id]*f,opacity:f,offset:65*(1-f)})}
+   if(prev[i]===next[i])add(next[i],1)
+   else {add(prev[i],1-ease);add(next[i],ease)}
+  }
+  draw(load)
+  if(t<1)frame=requestAnimationFrame(tick)
+ }
+ current=next;tick(firstDraw?start+420:start);firstDraw=false
+}
+function update(){
+ const total=Number($('weight').value)
+ let plan=Number.isInteger(total)?wasm.iron_load(total):-1
+ const ids=[]
+ while(plan>0){ids.push((plan&15)-1);plan>>=4}
+ if(reverse)ids.reverse()
+ $('order').hidden=new Set(ids).size<2
+ $('log').disabled=plan<0
+ $('plates').innerHTML=plan<0?'No matching load':ids.length?[...new Set(ids)].map(id=>'<span style="border-color:'+colors[id]+'">'+ids.filter(i=>i===id).length+' × '+sizes[id]+' lb</span>').join(''):'Empty bar'
+ $('note').textContent=plan<0?'Use 5 lb steps from 45 to 765 lb, up to 8 plates per side.':'45 lb bar · '+((total-45)/2)+' lb per side'
+ animate(ids)
+}
+$('order').onclick=()=>{reverse=!reverse;update()}
+$('weight').oninput=()=>{reverse=false;update()}
+$('weight').onfocus=e=>e.target.select()
+for(const sign of [-1,1])$(sign===1?'plus':'minus').onclick=()=>{
+ let w=Number($('weight').value)||45
+ w=(sign===1?Math.floor(w/5):Math.ceil(w/5))*5+5*sign
+ w=Math.min(765,Math.max(45,w))
+ while(w>45&&w<765&&wasm.iron_load(w)<0)w+=5*sign
+ $('weight').value=w;update()
+}
+update()
+$('startup').hidden=true
+<!--LOGIC-->
+</script></html>
+
