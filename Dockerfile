@@ -35,7 +35,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --no-install-project
 
 # Install Anvil itself after copying the source.
-COPY README.md LICENSE ./
+COPY README.md LICENSE-MIT LICENSE-APACHE ./
 COPY src ./src
 
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -57,7 +57,7 @@ LABEL org.opencontainers.image.title="Anvil" \
       org.opencontainers.image.source="https://github.com/JSChronicles/anvil" \
       org.opencontainers.image.url="https://github.com/JSChronicles/anvil" \
       org.opencontainers.image.documentation="https://opsfoundry.dev/anvil/" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}"
