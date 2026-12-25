@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from dataclasses import replace
 from pathlib import Path
+from typing import TypedDict
 
+from anvil._cli_launcher import native_operations_enabled, run_native_operation
 from anvil.descriptors import LoadedConfig, TargetDescriptor
 from anvil.results import EntityResult, TargetResult, TaskResult
 
@@ -31,6 +33,7 @@ AVAILABLE_FIELDS = [
     "config_file",
     "config_file_resolved",
     "dry_run",
+    "engine",
     "duration_seconds",
     "ended_at",
     "entity_id",
@@ -41,6 +44,8 @@ AVAILABLE_FIELDS = [
     "generated_at",
     "record_type",
     "provider",
+    "provider_engine",
+    "task_engine",
     "region",
     "result",
     "skip_reason",
@@ -72,7 +77,13 @@ def build_jsonl_records_for_target(
     target_result: TargetResult, *, config_file: Path | None = None
 ) -> list[dict[str, object]]:
     """Build flattened entity and task records for a target result."""
-    records: list[dict[str, object]] = []
+    return list(iter_target_records(target_result, config_file=config_file))
+
+
+def iter_target_records(
+    target_result: TargetResult, *, config_file: Path | None = None
+) -> Iterator[dict[str, object]]:
+    """Yield one JSONL row at a time without duplicating the target collection."""
 
     for entity_result in target_result.entities:
         entity_record = _base_entity_record(
@@ -80,7 +91,7 @@ def build_jsonl_records_for_target(
             entity_result=entity_result,
             config_file=config_file,
         )
-        records.append(
+        yield (
             {
                 **entity_record,
                 "record_type": "entity",
@@ -90,12 +101,13 @@ def build_jsonl_records_for_target(
         )
 
         for task_result in entity_result.tasks:
-            records.append(
+            yield (
                 {
                     **entity_record,
                     "record_type": "task",
                     "task_id": task_result.task_id,
                     "task_name": task_result.task_name,
+                    "task_engine": task_result.task_engine,
                     "region": task_result.region,
                     **_timed_status_record(task_result),
                     "result": task_result.result,
@@ -109,12 +121,13 @@ def build_jsonl_records_for_target(
         target_result=target_result, config_file=config_file
     )
     for task_result in target_result.tasks:
-        records.append(
+        yield (
             {
                 **configured_record,
                 "record_type": "task",
                 "task_id": task_result.task_id,
                 "task_name": task_result.task_name,
+                "task_engine": task_result.task_engine,
                 "region": task_result.region,
                 **_timed_status_record(task_result),
                 "result": task_result.result,
@@ -124,19 +137,27 @@ def build_jsonl_records_for_target(
             }
         )
 
-    return records
-
 
 def write_jsonl_records(
-    *, path: Path, target_results: list[TargetResult], config_file: Path | None = None
+    *,
+    path: Path,
+    target_results: list[TargetResult],
+    config_file: Path | None = None,
+    engine: str | None = None,
+    target_engines: dict[str, str] | None = None,
 ) -> int:
     """Write flattened result records and return the number of records written."""
     record_count = 0
     with path.open("w", encoding="utf-8") as handle:
         for target_result in target_results:
-            for record in build_jsonl_records_for_target(
-                target_result, config_file=config_file
-            ):
+            target_engine = (
+                target_engines.get(target_result.target_name)
+                if target_engines is not None
+                else engine
+            )
+            for record in iter_target_records(target_result, config_file=config_file):
+                if target_engine is not None:
+                    record["engine"] = target_engine
                 handle.write(json.dumps(record, separators=(",", ":")))
                 handle.write("\n")
                 record_count += 1
@@ -152,12 +173,17 @@ def load_result_records(
 
 
 def iter_result_records(
-    *, results_dir: Path, files: list[Path] | None
+    *, results_dir: Path, files: list[Path] | None, rerun: bool = False
 ) -> Iterator[dict[str, object]]:
     """Yield result records from explicit files or the default results directory."""
-    paths = files if files else sorted(results_dir.glob(f"**/{JSONL_FILENAME}"))
+    paths = _result_paths(results_dir=results_dir, files=files)
 
     for path in paths:
+        if path.name == JSONL_FILENAME and path.with_name("execution.jsonl").is_file():
+            from anvil.recovery import recover
+
+            yield from recover(path, rerun=rerun)
+            continue
         with path.open("r", encoding="utf-8") as handle:
             for line_number, line in enumerate(handle, start=1):
                 stripped = line.strip()
@@ -178,6 +204,10 @@ def iter_result_records(
                     )
                     raise ValueError(message)
                 yield payload
+
+
+def _result_paths(*, results_dir: Path, files: list[Path] | None) -> list[Path]:
+    return files if files else sorted(results_dir.glob(f"**/{JSONL_FILENAME}"))
 
 
 def filter_records(
@@ -211,15 +241,37 @@ def query_result_records(
     files: list[Path] | None,
     filters: ResultFilters,
     limit: int | None = None,
+    native: bool = False,
+    failures_only: bool = False,
 ) -> list[dict[str, object]]:
     """Return filtered result records, stopping after limit matching records."""
     if limit is not None and limit <= 0:
         return []
 
+    if native and native_operations_enabled():
+        paths = _result_paths(results_dir=results_dir, files=files)
+        query = asdict(filters)
+        if filters.status is not None:
+            query["status"] = filters.status.strip().lower()
+        query.update(
+            paths=[str(path) for path in paths],
+            limit=limit,
+            failures_only=failures_only,
+        )
+        response = run_native_operation(
+            "--query-results", json.dumps(query).encode("ascii")
+        )
+        if response is not None:
+            return [json.loads(line) for line in response.splitlines()]
+
+    matching = iter_filtered_records(
+        iter_result_records(results_dir=results_dir, files=files, rerun=failures_only),
+        filters=filters,
+    )
+    if failures_only:
+        return limit_records(failure_records(list(matching)), limit=limit)
     records: list[dict[str, object]] = []
-    for record in iter_filtered_records(
-        iter_result_records(results_dir=results_dir, files=files), filters=filters
-    ):
+    for record in matching:
         records.append(record)
         if limit is not None and len(records) >= limit:
             break
@@ -229,12 +281,14 @@ def query_result_records(
 
 def failure_records(records: list[dict[str, object]]) -> list[dict[str, object]]:
     """Return entity and task records that represent unsuccessful work."""
-    return [
-        record
-        for record in records
-        if _record_is_unsuccessful(record)
-        and record.get("record_type") in {"entity", "task"}
-    ]
+    return [record for record in records if _is_failure_record(record)]
+
+
+def _is_failure_record(record: dict[str, object]) -> bool:
+    return _record_is_unsuccessful(record) and record.get("record_type") in {
+        "entity",
+        "task",
+    }
 
 
 def config_file_for_failure_records(
@@ -256,9 +310,16 @@ def config_file_for_failure_records(
 
 
 def build_rerun_targets(
-    *, loaded_config: LoadedConfig, failures: list[dict[str, object]]
+    *,
+    loaded_config: LoadedConfig,
+    failures: list[dict[str, object]],
+    native: bool = False,
 ) -> list[TargetDescriptor]:
     """Build narrowed targets from failure records and the original config."""
+    if native and native_operations_enabled():
+        targets = _build_rerun_targets_in_rust(loaded_config.targets, failures)
+        if targets is not None:
+            return targets
     failures_by_target: dict[str, list[dict[str, object]]] = defaultdict(list)
     for record in failures:
         target_name = record.get("target")
@@ -276,6 +337,89 @@ def build_rerun_targets(
         )
 
     return targets
+
+
+class _RerunScope(TypedDict):
+    target_index: int
+    entity_id: str | None
+    regions: list[str] | None
+    task_indices: list[int] | None
+    dry_run: bool
+
+
+def _rerun_task_input(task: dict[str, object]) -> dict[str, object]:
+    name = task.get("name", "")
+    dependencies = task.get("depends_on")
+    return {
+        "id": str(task.get("id", name)),
+        "usable": isinstance(name, str) and bool(name),
+        "depends_on": [dep for dep in dependencies if isinstance(dep, str)]
+        if isinstance(dependencies, list)
+        else [],
+    }
+
+
+def _build_rerun_targets_in_rust(
+    targets: list[TargetDescriptor], failures: list[dict[str, object]]
+) -> list[TargetDescriptor] | None:
+    payload = {
+        "targets": [
+            {
+                "name": target.name,
+                "regions": target.regions,
+                "tasks": [_rerun_task_input(task) for task in target.tasks],
+            }
+            for target in targets
+        ],
+        "failures": [
+            {
+                key: record.get(key)
+                for key in (
+                    "target",
+                    "entity_id",
+                    "entity_type",
+                    "region",
+                    "task_id",
+                    "record_type",
+                    "status",
+                    "dry_run",
+                )
+            }
+            for record in failures
+        ],
+    }
+    try:
+        encoded = json.dumps(payload, allow_nan=False).encode("ascii")
+    except TypeError, ValueError, RecursionError:
+        return None
+    response = run_native_operation("--plan-rerun", encoded)
+    if response is None:
+        return None
+
+    scopes: list[_RerunScope] = json.loads(response)
+    planned: list[TargetDescriptor] = []
+    for scope in scopes:
+        target = targets[scope["target_index"]]
+        entity_id = scope["entity_id"]
+        indices = scope["task_indices"]
+        include = target.include
+        exclude = target.exclude
+        if entity_id is not None:
+            include = None if target.provider == "datadog" else [entity_id]
+            exclude = None
+        planned.append(
+            replace(
+                target,
+                include=include,
+                exclude=exclude,
+                regions=scope["regions"] or target.regions,
+                tasks=target.tasks
+                if indices is None
+                else [target.tasks[index] for index in indices],
+                dry_run=target.dry_run or scope["dry_run"],
+            )
+        )
+    return planned
 
 
 def parse_fields(fields: str | None) -> list[str] | None:
@@ -338,6 +482,29 @@ def format_records_table(
     )
 
 
+def render_records_in_rust(
+    records: list[dict[str, object]], *, fields: list[str] | None, output_format: str
+) -> str | None:
+    """Render query output using the existing Python spelling of JSON scalars."""
+    if not native_operations_enabled():
+        return None
+    request = {
+        "records": records,
+        "fields": fields,
+        "format": output_format,
+        "columns": [
+            (field, FIELD_HEADERS.get(field, field))
+            for field in (fields or DEFAULT_TABLE_FIELDS)
+        ],
+    }
+    try:
+        payload = json.dumps(request, separators=(",", ":"), allow_nan=False)
+    except TypeError, ValueError, RecursionError:
+        return None
+    rendered = run_native_operation("--render-results", payload.encode("ascii"))
+    return None if rendered is None else rendered.decode("utf-8")
+
+
 def _timed_status_record(result: EntityResult | TaskResult) -> dict[str, object]:
     return {
         "status": result.status.value,
@@ -362,6 +529,7 @@ def _base_entity_record(
         "entity_name": entity_result.name,
         "entity_type": entity_result.type,
         "provider": entity_result.provider,
+        "provider_engine": target_result.provider_engine,
         "entity_metadata": dict(entity_result.metadata),
     }
     if config_file is not None:
@@ -489,7 +657,13 @@ def _narrow_target_for_failed_entity(
 
     failed_entity_id = sorted(failed_entity_ids)[0]
     return replace(
-        target, include=[failed_entity_id], exclude=None, regions=regions, tasks=tasks
+        target,
+        include=None if target.provider == "datadog" else [failed_entity_id],
+        exclude=None,
+        regions=regions,
+        tasks=tasks,
+        dry_run=target.dry_run
+        or any(record.get("dry_run") is True for record in records),
     )
 
 
@@ -513,7 +687,14 @@ def _narrow_target_for_failure_records(
         tasks = _expand_task_ids_with_dependencies(
             selected_ids=failed_task_ids, tasks=target.tasks
         )
-        return [replace(target, tasks=tasks or target.tasks)]
+        return [
+            replace(
+                target,
+                tasks=tasks or target.tasks,
+                dry_run=target.dry_run
+                or any(record.get("dry_run") is True for record in records),
+            )
+        ]
 
     records_by_entity: dict[str, list[dict[str, object]]] = defaultdict(list)
     for record in records:
@@ -558,6 +739,7 @@ def _base_configured_target_record(
         "entity_name": None,
         "entity_type": "configured_target",
         "provider": target_result.provider,
+        "provider_engine": target_result.provider_engine,
         "entity_metadata": {},
     }
     if config_file is not None:

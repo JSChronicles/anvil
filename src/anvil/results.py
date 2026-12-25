@@ -3,6 +3,19 @@ from __future__ import annotations
 import datetime
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Literal, NotRequired, TypedDict
+
+ComponentEngine = Literal["python", "rust", "external"]
+
+
+def component_engine(component: object) -> ComponentEngine:
+    """Identify native adapters explicitly marked by Anvil at load time."""
+    marker = getattr(component, "__anvil_engine__", None)
+    if marker == "rust":
+        return "rust"
+    if marker == "external":
+        return "external"
+    return "python"
 
 
 class ExecutionStatus(str, Enum):
@@ -64,6 +77,23 @@ class TimedResult:
     duration_seconds: float
 
 
+class WireTaskResult(TypedDict):
+    """Task result fields used when handing results across a process boundary."""
+
+    task_id: str
+    task_name: str
+    task_engine: NotRequired[ComponentEngine | None]
+    region: str
+    status: str
+    started_at: str
+    ended_at: str
+    duration_seconds: float
+    result: object
+    actions: list[str]
+    error: str | None
+    skip_reason: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class TaskResult(TimedResult):
     task_id: str
@@ -74,11 +104,31 @@ class TaskResult(TimedResult):
     error: str | None = None
     skip_reason: str | None = None
     actions: list[str] = field(default_factory=list)
+    task_engine: ComponentEngine | None = None
+
+    @classmethod
+    def from_wire(cls, payload: WireTaskResult) -> TaskResult:
+        """Restore a task result received from the Rust engine."""
+        return cls(
+            task_id=payload["task_id"],
+            task_name=payload["task_name"],
+            task_engine=payload.get("task_engine"),
+            region=payload["region"],
+            status=ExecutionStatus(payload["status"]),
+            started_at=payload["started_at"],
+            ended_at=payload["ended_at"],
+            duration_seconds=payload["duration_seconds"],
+            result=payload["result"],
+            actions=payload["actions"],
+            error=payload["error"],
+            skip_reason=payload["skip_reason"],
+        )
 
     def to_dict(self) -> dict[str, object]:
         return {
             "task_id": self.task_id,
             "task_name": self.task_name,
+            "task_engine": self.task_engine,
             "region": self.region,
             "status": self.status.value,
             "started_at": self.started_at,
@@ -162,6 +212,7 @@ class TargetResult:
     tasks: list[TaskResult] = field(default_factory=list)
     error: str | None = None
     benchmark: dict[str, object] | None = None
+    provider_engine: ComponentEngine | None = None
 
     @property
     def total_entities(self) -> int:
@@ -180,6 +231,15 @@ class TargetResult:
         return [result for result in self.entities if result.status.is_unsuccessful]
 
     @property
+    def has_errors(self) -> bool:
+        """Identify execution errors separately from interrupted work."""
+        return (
+            self.error is not None
+            or any(result.status.is_error for result in self.entities)
+            or any(result.status.is_error for result in self.tasks)
+        )
+
+    @property
     def has_failures(self) -> bool:
         return (
             self.error is not None
@@ -191,6 +251,7 @@ class TargetResult:
         payload: dict[str, object] = {
             "target": self.target_name,
             "provider": self.provider,
+            "provider_engine": self.provider_engine,
             "generated_at": self.generated_at,
             "dry_run": self.dry_run,
             "total_entities": self.total_entities,
@@ -321,6 +382,12 @@ class EngineResult:
                 *target_result.tasks,
                 *(task for entity_result in entities for task in entity_result.tasks),
             ]
+            invoked_engines = {task.task_engine for task in tasks}
+            task_engines = [
+                engine
+                for engine in ("rust", "python", "external")
+                if engine in invoked_engines
+            ]
             failed_tasks = sum(1 for task in tasks if task.status.is_error)
             interrupted_tasks = sum(1 for task in tasks if task.status.is_interrupted)
             skipped_tasks = sum(1 for task in tasks if task.status.is_skipped)
@@ -334,10 +401,13 @@ class EngineResult:
             target_summaries.append(
                 {
                     "target": target_result.target_name,
+                    "provider": target_result.provider,
+                    "provider_engine": target_result.provider_engine,
                     "total_entities": target_result.total_entities,
                     "failed_entities": len(failed_entities),
                     "interrupted_entities": len(interrupted_entities),
                     "total_tasks": len(tasks),
+                    "task_engines": task_engines,
                     "failed_tasks": failed_tasks,
                     "interrupted_tasks": interrupted_tasks,
                     "skipped_tasks": skipped_tasks,
