@@ -1,7 +1,8 @@
 **
 !.dockerignore
 !Dockerfile
-!LICENSE
+!LICENSE-MIT
+!LICENSE-APACHE
 !README.md
 !pyproject.toml
 !uv.lock
