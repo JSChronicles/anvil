@@ -1,0 +1,22 @@
+schema_version: 2
+targets:
+  - name: azure-waf
+    provider:
+      name: azure
+      mode: subscriptions
+      options: {}
+    regions: [eastus]
+    # Replace this example subscription ID. Discovery covers all its locations.
+    include: ["11111111-2222-3333-4444-555555555555"]
+    dry_run: true
+    tasks:
+      - name: list_waf_policy
+      - name: list_waf_frontdoor_resource
+      - name: list_waf_application_gateway_resource
+      - name: list_waf_web_resource
+      - name: list_waf_container_resource
+      - name: list_waf_network_resource
+    post_run:
+      - processor: waf_dashboard
+        output: waf-dashboard.html
+        run_on_failure: true
