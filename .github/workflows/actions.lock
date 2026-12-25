@@ -9,6 +9,9 @@ workflows:
         - 'astral-sh/setup-uv@v10.4.2'
         - 'aws-actions/configure-aws-credentials@v6.3.3'
         - 'swatinem/rust-cache@v2.9.3'
+    '.github/workflows/cancellation.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'astral-sh/setup-uv@v10.4.2'
     '.github/workflows/codeql.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.5'
