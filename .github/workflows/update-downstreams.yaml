@@ -20,8 +20,13 @@ permissions:
   contents: read
 
 jobs:
-  dispatch-setup-anvil:
+  dispatch:
+    name: Update ${{ matrix.repository }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        repository: [setup-anvil, anvil-pre-commit]
     steps:
       - name: Create downstream token
         id: app-token
@@ -30,11 +35,12 @@ jobs:
           client-id: ${{ secrets.DOWNSTREAM_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DOWNSTREAM_BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: setup-anvil
+          repositories: ${{ matrix.repository }}
           permission-contents: write
 
-      - name: Request setup-anvil update
+      - name: Request downstream update
         env:
+          DOWNSTREAM_REPO: ${{ matrix.repository }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
           OWNER: ${{ github.repository_owner }}
@@ -75,5 +81,5 @@ jobs:
 
           gh api \
             --method POST \
-            "repos/${OWNER}/setup-anvil/dispatches" \
+            "repos/${OWNER}/${DOWNSTREAM_REPO}/dispatches" \
             --input "$RUNNER_TEMP/anvil-release.json"
