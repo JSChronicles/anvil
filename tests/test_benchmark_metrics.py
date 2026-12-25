@@ -8,10 +8,13 @@ from benchmarks.metrics import METRICS, profile, summarize
 
 
 def test_separate_median_for_each_metric():
-    rows = [{key: n * i for i, key in enumerate(METRICS, 1)} for n in [1, 3, 5, 4, 2]]
+    rows = [
+        {key: sample * weight for weight, key in enumerate(METRICS, 1)}
+        for sample in [1, 3, 5, 4, 2]
+    ]
     report = summarize({"noop": {"python": rows}})
     assert report == {
-        key: {"noop": {"python": 3 * i}} for i, key in enumerate(METRICS, 1)
+        key: {"noop": {"python": 3 * weight}} for weight, key in enumerate(METRICS, 1)
     }
 
 
