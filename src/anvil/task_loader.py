@@ -231,7 +231,10 @@ def _iter_plugin_task_descriptors(
 
 @lru_cache(maxsize=1)
 def _universal_task_catalog() -> ComponentCatalog[Callable]:
+    from anvil._native_extensions import descriptors as native_descriptors, load_task
+
     descriptors: list[CatalogDescriptor[Callable]] = []
+    descriptors.extend(native_descriptors("task", None, load_task))
     issues: list[DiscoveryIssue] = []
 
     descriptors.extend(
@@ -253,7 +256,10 @@ def _universal_task_catalog() -> ComponentCatalog[Callable]:
 
 @lru_cache(maxsize=16)
 def _provider_specific_task_catalog(provider_name: str) -> ComponentCatalog[Callable]:
+    from anvil._native_extensions import descriptors as native_descriptors, load_task
+
     descriptors: list[CatalogDescriptor[Callable]] = []
+    descriptors.extend(native_descriptors("task", provider_name, load_task))
     issues: list[DiscoveryIssue] = []
 
     descriptors.extend(

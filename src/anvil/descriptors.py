@@ -47,8 +47,8 @@ class TargetDescriptor:
         normalized_post_run = self._normalize_post_run(self.post_run)
         object.__setattr__(self, "post_run", normalized_post_run)
 
-        if not 1 <= self.max_parallel_regions <= 4:
-            raise ValueError("max_parallel_regions must be between 1 and 4")
+        if not 1 <= self.max_parallel_regions <= 8:
+            raise ValueError("max_parallel_regions must be between 1 and 8")
 
         if self.regions == []:
             raise ValueError("regions must contain at least one region")
