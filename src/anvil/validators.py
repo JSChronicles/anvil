@@ -8,6 +8,7 @@ from functools import lru_cache
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
+from anvil._cli_launcher import native_operations_enabled, run_native_operation
 from anvil.descriptors import LoadedConfig, TargetDescriptor
 
 __LOGGER__ = logging.getLogger(__name__)
@@ -90,6 +91,29 @@ def _build_schema_registry() -> Registry:
     return registry
 
 
+def _rust_accepts_config(*, config: dict, schema: dict, registry: Registry) -> bool:
+    if not native_operations_enabled():
+        return False
+    common_schema = registry.contents(f"{SCHEMA_BASE_URI}{COMMON_SCHEMA_FILE}")
+    try:
+        payload = json.dumps(
+            {
+                "config": config,
+                "targets_schema": schema,
+                "common_schema": common_schema,
+            },
+            allow_nan=False,
+        )
+        # JSON can coerce YAML mapping keys. Keep those documents on the Python path.
+        if json.loads(payload)["config"] != config:
+            return False
+    except TypeError, ValueError, RecursionError:
+        return False
+    return (
+        run_native_operation("--validate-schema", payload.encode("ascii")) == b"valid\n"
+    )
+
+
 def validate_config_schema(*, config: dict) -> None:
     """
     Validate config against the packaged JSON Schema selected by top-level branch.
@@ -105,6 +129,8 @@ def validate_config_schema(*, config: dict) -> None:
     _validate_config_shape(config)
     schema = _load_targets_schema()
     registry = _build_schema_registry()
+    if _rust_accepts_config(config=config, schema=schema, registry=registry):
+        return
 
     validator = Draft202012Validator(schema, registry=registry)
     errors = sorted(validator.iter_errors(config), key=lambda error: error.path)
