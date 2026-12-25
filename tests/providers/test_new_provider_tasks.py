@@ -137,6 +137,41 @@ def test_user_selector_metadata_rejects_scalar() -> None:
         )
 
 
+def test_datadog_list_user_paginates_up_to_result_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datadog_api_client.v2.api import users_api
+
+    pages: list[tuple[int, int]] = []
+
+    class FakeUsersApi:
+        def __init__(self, client: object) -> None:
+            pass
+
+        def list_users(self, *, page_size: int, page_number: int):
+            pages.append((page_size, page_number))
+            offset = page_size * page_number
+            return SimpleNamespace(
+                data=[{"id": str(offset + index)} for index in range(page_size)]
+            )
+
+    monkeypatch.setattr(users_api, "UsersApi", FakeUsersApi)
+    result = list_user.run(
+        **_arguments(
+            provider="datadog",
+            target_type="organization",
+            session=SimpleNamespace(client=object()),
+            metadata={"max_results": 101, "users": ["100", "101", "0"]},
+        )
+    )
+    assert pages == [(100, 0), (100, 1)]
+    assert result == {
+        "user_count": 2,
+        "users": [{"id": "100"}, {"id": "0"}],
+        "unmatched_users": ["101"],
+    }
+
+
 class _CloudflareMembers:
     def __init__(self) -> None:
         self.deleted: list[tuple[str, str]] = []
