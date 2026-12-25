@@ -158,9 +158,9 @@ def test_max_parallel_regions_defaults_to_one():
 
 
 def test_max_parallel_regions_accepts_maximum_value():
-    descriptor = _aws_organization_target(max_parallel_regions=4)
+    descriptor = _aws_organization_target(max_parallel_regions=8)
 
-    assert descriptor.max_parallel_regions == 4
+    assert descriptor.max_parallel_regions == 8
 
 
 def test_organization_regions_accepts_all_selector():
@@ -256,7 +256,7 @@ def test_github_repository_regions_reject_selectors():
         GithubProvider().validate_target(descriptor)
 
 
-@pytest.mark.parametrize("max_parallel_regions", [0, 5])
+@pytest.mark.parametrize("max_parallel_regions", [0, 9])
 def test_max_parallel_regions_rejects_out_of_range_values(max_parallel_regions):
     with pytest.raises(ValueError, match="max_parallel_regions"):
         _aws_organization_target(max_parallel_regions=max_parallel_regions)

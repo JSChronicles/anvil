@@ -1,0 +1,10 @@
+usage: anvil cache [-h] [--days DAYS] [--dry-run] {clean,refresh,gc}
+
+positional arguments:
+  {clean,refresh,gc}  Remove inactive entries, refresh compatible entries, or
+                      collect stale entries
+
+options:
+  -h, --help          show this help message and exit
+  --days DAYS         Minimum unused days for gc (default: 30)
+  --dry-run           Preview affected cache entries without changing them

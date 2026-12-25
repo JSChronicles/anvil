@@ -1,0 +1,31 @@
+[package]
+name = "anvil-rust-cli"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "anvil"
+path = "src/main.rs"
+
+[dependencies]
+anvil-cancellation.workspace = true
+csv = "1"
+anvil-task-contract.workspace = true
+sha2 = "0.11"
+chrono = { version = "0.4", default-features = false, features = ["now"] }
+indexmap = { version = "2", features = ["serde"] }
+jsonschema = { version = "0.67", default-features = false }
+regex = "1"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+serde-saphyr = "3"
+unicode-general-category = "1"
+unicode-width = "0.2"
+toml = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_Console", "Win32_Foundation"] }

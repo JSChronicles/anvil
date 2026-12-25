@@ -8,16 +8,14 @@ import threading
 from dataclasses import dataclass
 from enum import StrEnum
 from types import TracebackType
-
-from rich.columns import Columns
-from rich.console import Console, ConsoleRenderable
-from rich.live import Live
-from rich.padding import Padding
-from rich.spinner import Spinner
-from rich.table import Table
-from rich.text import Text
+from typing import TYPE_CHECKING
 
 from anvil.progress import ProgressEvent, ProgressPhase, ProgressTarget
+
+if TYPE_CHECKING:
+    from rich.console import Console, ConsoleRenderable
+    from rich.live import Live
+    from rich.text import Text
 
 
 class ProgressMode(StrEnum):
@@ -105,6 +103,7 @@ def _duration_text(duration_seconds: float | None) -> str:
 
 def _progress_bar(*, completed: int, total: int, width: int = 12) -> Text:
     """Render a compact, fixed-width progress bar and counter."""
+    from rich.text import Text
 
     bounded_total = max(total, 0)
     bounded_completed = min(max(completed, 0), bounded_total)
@@ -119,6 +118,9 @@ def _progress_bar(*, completed: int, total: int, width: int = 12) -> Text:
 
 def _status_cell(state: _TargetProgressState) -> ConsoleRenderable:
     """Render the progress cell for one configured target."""
+    from rich.columns import Columns
+    from rich.spinner import Spinner
+    from rich.text import Text
 
     if state.phase is ProgressPhase.QUEUED:
         return Text("○ queued", style="dim")
@@ -166,6 +168,7 @@ class TerminalProgress:
 
     def __enter__(self) -> TerminalProgress:
         """Start the live progress display."""
+        from rich.live import Live
 
         with self._lock:
             self._states.clear()
@@ -208,6 +211,9 @@ class TerminalProgress:
 
     def _render(self) -> ConsoleRenderable:
         """Build the current progress table in configured target order."""
+        from rich.padding import Padding
+        from rich.table import Table
+        from rich.text import Text
 
         table = Table(
             box=None,

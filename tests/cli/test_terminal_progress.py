@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import subprocess
+import sys
 from io import StringIO
 
 import pytest
@@ -9,6 +11,24 @@ from rich.logging import RichHandler
 
 from anvil.progress import ProgressEvent, ProgressPhase, ProgressTarget
 from anvil.terminal import ProgressMode, TerminalProgress, interactive_progress_enabled
+
+
+def test_noninteractive_cli_skips_rich_imports() -> None:
+    """Exercise startup in a fresh interpreter without pytest's Rich imports."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from anvil import cli
+from anvil import _dependencies
+assert cli._configure_cli_logging(log_level="INFO", progress_mode=cli.ProgressMode.OFF) is None
+assert not {"rich.console", "rich.live", "rich.logging"}.intersection(sys.modules)
+""",
+        ],
+        check=True,
+    )
 
 
 @pytest.mark.parametrize(

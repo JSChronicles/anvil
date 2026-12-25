@@ -1,0 +1,36 @@
+usage: anvil validate [-h] [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                      [--dependencies {auto,check,off}] [--tasks [TASK ...]]
+                      [--processors [PROCESSOR ...]]
+                      [--providers [PROVIDER ...]] [--auth] [--quiet]
+                      [--config-file CONFIG_FILE [CONFIG_FILE ...]]
+                      [--include INCLUDE [INCLUDE ...] |
+                      --exclude EXCLUDE [EXCLUDE ...]]
+
+options:
+  -h, --help            show this help message and exit
+  --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
+                        Logging verbosity
+  --dependencies {auto,check,off}
+                        With --auth, install missing Python extras in a
+                        private cache, check only, or skip provider dependency
+                        preparation.
+  --tasks [TASK ...]    Validate all discovered tasks, or only the named tasks
+                        when provided
+  --processors [PROCESSOR ...]
+                        Validate all discovered processors, or only the named
+                        processors when provided
+  --providers [PROVIDER ...]
+                        Validate all discovered providers, or only the named
+                        providers when provided
+  --auth                Validate authentication for configured runnable
+                        targets
+  --quiet               Suppress validation output and rely on the exit code
+  --config-file CONFIG_FILE [CONFIG_FILE ...]
+                        Path(s) to YAML config file(s) to validate offline, or
+                        to use with --auth
+  --include INCLUDE [INCLUDE ...]
+                        Narrow authentication targets to specific provider
+                        target IDs; mutually exclusive with --exclude
+  --exclude EXCLUDE [EXCLUDE ...]
+                        Discovery-config only: exclude discovered provider
+                        target IDs; mutually exclusive with --include
