@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build>=0.13.4,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 
 [project]
@@ -25,6 +25,7 @@ classifiers = [
   "Topic :: Utilities",
 ]
 dependencies = [
+  "packaging>=24",
   "PyYAML>=6.0.3,<7.0.0",
   "jsonschema>=4.26.0,<4.30.0",
   "rich>=15.0.0,<16.0.0"
@@ -100,7 +101,7 @@ Issues = "https://github.com/JSChronicles/anvil/issues"
 Documentation = "https://opsfoundry.dev/anvil/"
 
 [project.scripts]
-anvil = "anvil.cli:main"
+anvil = "anvil._cli_launcher:main"
 
 [dependency-groups]
 dev = [
@@ -114,7 +115,7 @@ dev = [
 
 [[tool.prek.repos]]
 repo = "https://github.com/astral-sh/uv-pre-commit"
-rev = "0.13.12"
+rev = "0.14.0"
 hooks = [{ id = "uv-lock" }]
 
 [[tool.prek.repos]]
@@ -126,9 +127,47 @@ hooks = [
 ]
 
 [[tool.prek.repos]]
-repo = "https://github.com/astral-sh/ty-pre-commit"
-rev = "v1.0.0"
-hooks = [{ id = "ty" }]
+repo = "local"
+
+[[tool.prek.repos.hooks]]
+id = "ty"
+name = "Check Python types"
+language = "system"
+entry = "uv run --locked --all-extras ty check"
+pass_filenames = false
+always_run = true
+
+[[tool.prek.repos.hooks]]
+id = "cargo-fmt"
+name = "Format Rust workspace"
+language = "system"
+entry = "cargo +stable fmt --all --manifest-path rust/Cargo.toml"
+pass_filenames = false
+always_run = true
+
+[[tool.prek.repos.hooks]]
+id = "clippy"
+name = "Lint Rust workspace"
+language = "system"
+entry = "cargo +stable clippy --release --locked --workspace --all-targets --manifest-path rust/Cargo.toml -- -D warnings"
+pass_filenames = false
+always_run = true
+
+[[tool.prek.repos.hooks]]
+id = "cargo-test"
+name = "Run Rust unit and documentation tests"
+language = "system"
+entry = "cargo +stable test --release --locked --workspace --manifest-path rust/Cargo.toml"
+pass_filenames = false
+always_run = true
+
+[[tool.prek.repos.hooks]]
+id = "pytest"
+name = "Run Python tests"
+language = "system"
+entry = "uv run --locked --all-extras pytest"
+pass_filenames = false
+always_run = true
 
 [tool.pytest.ini_options]
 pythonpath = "."
@@ -209,5 +248,6 @@ not-subscriptable = "ignore"
 invalid-assignment = "ignore"
 
 [tool.uv]
+required-version = ">=0.14.0"
 exclude-newer = "1 week"
 exclude-newer-package = { uv-build = false, prek = false, ty = false }

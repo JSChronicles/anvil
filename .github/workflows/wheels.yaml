@@ -1,0 +1,227 @@
+name: Build and test wheels
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "rust/**"
+      - "examples/*-aws-inactive-account-report.yaml"
+      - "scripts/install-anvil.*"
+      - "scripts/bundle_rust_wheel.py"
+      - "scripts/smoke_test_wheel.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/wheels.yaml"
+      - ".github/workflows/publish.yaml"
+  workflow_dispatch:
+    inputs:
+      test-archives:
+        description: Run the full integration suite against the installed standalone archives
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      test-archives:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Build the portable wheel and source distribution
+        run: uv build --out-dir dist/portable
+      - name: Verify the installed portable wheel
+        run: |
+          wheels=(dist/portable/*.whl)
+          test "${#wheels[@]}" -eq 1
+          uv run --isolated --no-project --python 3.14 --with "${wheels[0]}" \
+            scripts/smoke_test_wheel.py portable
+          uv run --isolated --no-project --python 3.14 --with "${wheels[0]}[aws]" \
+            anvil validate --quiet --config-file yaml/noop.yaml
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: anvil-wheel-portable
+          path: dist/portable/*
+          if-no-files-found: error
+
+  native:
+    needs: portable
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: win_amd64
+            executable: anvil-rust-engine.exe
+          - runner: macos-15-intel
+            platform: macosx_13_0_x86_64
+            executable: anvil-rust-engine
+          - runner: macos-15
+            platform: macosx_13_0_arm64
+            executable: anvil-rust-engine
+          - runner: ubuntu-24.04
+            platform: linux_x86_64
+            executable: anvil-rust-engine
+            manylinux: manylinux_2_28_x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux_aarch64
+            executable: anvil-rust-engine
+            manylinux: manylinux_2_28_aarch64
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: anvil-wheel-portable
+          path: dist/portable
+      - name: Build the Rust workspace on Windows or macOS
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          rustup update stable --profile minimal
+          cargo +stable build --release --locked --workspace \
+            --manifest-path rust/Cargo.toml --target-dir dist/cargo
+      - name: Build the Rust engine in the manylinux environment
+        if: runner.os == 'Linux'
+        env:
+          MANYLINUX_IMAGE: quay.io/pypa/${{ matrix.manylinux }}
+        run: |
+          docker run --rm --volume "$PWD:/io" --workdir /io \
+            --env CARGO_BUILD_JOBS --env CARGO_PROFILE_RELEASE_STRIP \
+            "$MANYLINUX_IMAGE" bash -euo pipefail -c '
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --profile minimal
+            . "$HOME/.cargo/env"
+            cargo build --release --locked --workspace \
+              --manifest-path rust/Cargo.toml --target-dir dist/cargo
+          '
+      - name: Package the standalone CLI and engine
+        shell: bash
+        env:
+          ENGINE_NAME: ${{ matrix.executable }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          frontend="anvil${ENGINE_NAME#anvil-rust-engine}"
+          "dist/cargo/release/$frontend" --version
+          tar -czf "dist/anvil-$PLATFORM.tar.gz" -C dist/cargo/release "$frontend" "$ENGINE_NAME"
+          cd dist
+          archive="anvil-$PLATFORM.tar.gz"
+          if command -v sha256sum >/dev/null; then
+            digest=$(sha256sum "$archive")
+          else
+            digest=$(shasum -a 256 "$archive")
+          fi
+          # Match the Linux release manifest even when Git Bash emits a binary marker.
+          printf '%s  %s\n' "${digest%% *}" "$archive" > SHA256SUMS
+      - name: Install and verify without Python on PATH
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pwsh -NoProfile -File scripts/install-anvil.ps1 -ReleaseDir dist -InstallDir dist/installed
+          else
+            ANVIL_RELEASE_DIR=dist ANVIL_INSTALL_DIR=dist/installed sh scripts/install-anvil.sh
+          fi
+          cp examples/*-aws-inactive-account-report.yaml "$RUNNER_TEMP/anvil-config.yaml"
+          mv dist/installed "$RUNNER_TEMP/anvil-installed"
+          cd "$RUNNER_TEMP/anvil-installed"
+          unset VIRTUAL_ENV ANVIL_PYTHON ANVIL_RUST_ENGINE PYTHONPATH
+          cat > offline.yaml <<'EOF'
+          schema_version: 2
+          targets:
+            - name: offline
+              provider: {name: cloudflare, mode: accounts, options: {api_token_env: CF_FIXTURE}}
+              include: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]
+              tasks: [{name: noop}]
+              post_run: [{processor: html_report}]
+          EOF
+          mkdir empty
+          export PATH="$PWD/empty"
+          ./anvil --version
+          ./anvil validate --tasks --providers --processors
+          ./anvil validate --config-file ../anvil-config.yaml
+          CF_FIXTURE=offline ./anvil run --config-file offline.yaml --dry-run
+          reports=(results/offline/*/reports/html-report.html)
+          test -s "${reports[0]}"
+      - name: Run CLI integration and parity tests against the installed archive
+        if: inputs.test-archives
+        shell: bash
+        env:
+          ENGINE_NAME: ${{ matrix.executable }}
+        run: |
+          # Tests and Python launchers look here. Only the fixture plugin comes from Cargo.
+          suffix="${ENGINE_NAME#anvil-rust-engine}"
+          mkdir -p rust/target/release
+          cp "$RUNNER_TEMP/anvil-installed/anvil$suffix" \
+            "$RUNNER_TEMP/anvil-installed/$ENGINE_NAME" \
+            "dist/cargo/release/anvil-noop-plugin$suffix" rust/target/release/
+          bash rust/tests/run-integration.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: anvil-standalone-${{ matrix.platform }}
+          path: dist/anvil-*.tar.gz
+          if-no-files-found: error
+      - name: Bundle the CLI and engine in the wheel
+        shell: bash
+        env:
+          WHEEL_PLATFORM: ${{ matrix.platform }}
+          ENGINE_NAME: ${{ matrix.executable }}
+        run: |
+          wheels=(dist/portable/*.whl)
+          test "${#wheels[@]}" -eq 1
+          uv run --no-project --python 3.14 scripts/bundle_rust_wheel.py \
+            "${wheels[0]}" "dist/cargo/release/$ENGINE_NAME" "$WHEEL_PLATFORM" \
+            --out-dir dist/bundled
+      - name: Check Linux ABI compatibility and produce the manylinux wheel
+        if: runner.os == 'Linux'
+        env:
+          MANYLINUX_IMAGE: quay.io/pypa/${{ matrix.manylinux }}
+          MANYLINUX_PLATFORM: ${{ matrix.manylinux }}
+        run: |
+          mkdir -p dist/native
+          docker run --rm --volume "$PWD:/io" --workdir /io \
+            --env MANYLINUX_PLATFORM "$MANYLINUX_IMAGE" bash -euc '
+            auditwheel repair --plat "$MANYLINUX_PLATFORM" \
+              --wheel-dir dist/native dist/bundled/*.whl
+          '
+      - name: Stage the Windows or macOS wheel
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          mkdir -p dist/native
+          cp dist/bundled/*.whl dist/native/
+      - name: Verify the installed native wheel
+        shell: bash
+        run: |
+          wheels=(dist/native/*.whl)
+          test "${#wheels[@]}" -eq 1
+          for python in 3.14 3.15; do
+            uv run --isolated --no-project --python "$python" --with "${wheels[0]}" \
+              scripts/smoke_test_wheel.py native
+          done
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: anvil-wheel-${{ matrix.platform }}
+          path: dist/native/*.whl
+          if-no-files-found: error
