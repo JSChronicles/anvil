@@ -100,7 +100,7 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
-          rustup update stable --profile minimal
+          rustup toolchain install stable --profile minimal
           cargo +stable build --release --locked --workspace \
             --manifest-path rust/Cargo.toml --target-dir dist/cargo
       - name: Build the Rust engine in the manylinux environment
