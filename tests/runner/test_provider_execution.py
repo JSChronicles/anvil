@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -544,6 +544,33 @@ def test_unactivated_regional_finalizer_does_not_build_unused_sessions(
         ("cleanup", "region-b", ExecutionStatus.SKIPPED, skip_reason),
     ]
     assert calls.get("build_sessions", []) == []
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_regional_queue_wait_is_opt_in(workers: int, enabled: bool) -> None:
+    """Queued regions include the time spent waiting for a free regional slot."""
+
+    def scan(**kwargs):
+        time.sleep(0.02)
+        return {}
+
+    context = _context(tasks=[_task("scan", scan)], max_parallel_regions=workers)
+    regions = ["region-a", "region-b", "region-c"]
+    result = _execute_provider_execution_target(
+        provider=_BenchmarkProvider(calls={}),
+        target=_target(),
+        execution_target=_execution_target("target-a", regions=regions),
+        context=replace(context, benchmark_enabled=enabled),
+    )
+    assert result.status is ExecutionStatus.SUCCESS
+    assert result.benchmark is not None
+    metrics = result.benchmark["regions"]
+    for index, region in enumerate(regions):
+        if enabled:
+            assert metrics[region]["queue_wait_seconds"] >= (index // workers) * 0.02
+        else:
+            assert "queue_wait_seconds" not in metrics[region]
 
 
 def test_provider_execution_respects_max_parallel_regions() -> None:

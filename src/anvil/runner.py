@@ -13,8 +13,19 @@ from concurrent.futures import (
     ThreadPoolExecutor,
     wait,
 )
+from contextvars import copy_context
 from dataclasses import dataclass, replace
+from queue import SimpleQueue
 from typing import cast
+
+from anvil import _cancellation
+from anvil.execution_journal import (
+    EntityStream,
+    JournalError,
+    current_run,
+    current_target,
+    forward_run,
+)
 
 from anvil.benchmark import BenchmarkRecorder
 from anvil.actions import ActionRecorder
@@ -24,6 +35,7 @@ from anvil.provider_lifecycle import CoordinateLifecycleState
 from anvil.provider_loader import load_provider
 from anvil.progress import (
     ProgressCallback,
+    ProgressEvent,
     ProgressPhase,
     ProgressReporter,
     ProgressTarget,
@@ -38,6 +50,7 @@ from anvil.providers.base import (
     validate_resolved_regions,
 )
 from anvil.results import (
+    component_engine,
     AuthResult,
     EngineResult,
     EngineState,
@@ -88,6 +101,17 @@ def _load_provider(provider_name: str) -> Provider:
     return load_provider(provider_name)
 
 
+def _load_rust_provider(provider_name: str) -> Provider:
+    """Use native cloud API adapters where available for Rust workflows."""
+    if provider_name in {"datadog", "gcp"}:
+        from anvil._rust_cloud import RustDatadogProvider, RustGcpProvider
+
+        return (
+            RustDatadogProvider() if provider_name == "datadog" else RustGcpProvider()
+        )
+    return _load_provider(provider_name)
+
+
 def _close_provider(provider: Provider) -> None:
     """Close optional provider-wide resources after target execution."""
 
@@ -127,6 +151,21 @@ class TargetExecutionOutcome:
     index: int
     target_result: TargetResult
     cancelled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _NativeAwsTarget:
+    index: int
+    target: TargetDescriptor
+
+    @property
+    def exclusive_execution_keys(self) -> tuple[object, ...]:
+        # Separate Rust processes cannot share their organization locks.
+        return (
+            (("native-aws-organization",),)
+            if self.target.mode == "organization"
+            else ()
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,11 +395,14 @@ def prepare_target(
     auth_cache: AuthCheckCache,
     benchmark_enabled: bool = False,
     progress_callback: ProgressCallback | None = None,
+    rust_scheduler: bool = False,
 ) -> PreparedTarget:
     started_perf = time.perf_counter()
     recorder = BenchmarkRecorder(enabled=benchmark_enabled)
     with recorder.phase("prepare_target_seconds"):
-        provider = _load_provider(target.provider)
+        provider = (_load_rust_provider if rust_scheduler else _load_provider)(
+            target.provider
+        )
         progress = (
             ProgressReporter(
                 target=ProgressTarget(
@@ -501,6 +543,7 @@ class _ProviderRegionOutcome:
     interrupted: bool
     duration_seconds: float
     activated_task_ids: frozenset[str] = frozenset()
+    queue_wait_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,6 +572,7 @@ def _aggregate_task_result_status(task_results: list[TaskResult]) -> ExecutionSt
 def _provider_region_outcome(
     *,
     region: str,
+    queue_wait_seconds: float | None = None,
     task_results: list[TaskResult],
     duration_seconds: float,
     status_results: Collection[TaskResult] | None = None,
@@ -553,6 +597,7 @@ def _provider_region_outcome(
         ),
         duration_seconds=duration_seconds,
         activated_task_ids=activated_task_ids,
+        queue_wait_seconds=queue_wait_seconds,
     )
 
 
@@ -636,26 +681,26 @@ def _invoke_task(
     task_started_perf = time.perf_counter()
     task_started_at = datetime.datetime.now(datetime.UTC).isoformat()
     actions = ActionRecorder(actions=[])
+    task_engine = None
     try:
-        result = task.run(
-            **TaskCallContext(
-                provider=execution_target.provider,
-                execution_target_id=execution_target.id,
-                execution_target_name=execution_target.name,
-                execution_target_type=execution_target.type,
-                region=region,
-                session=session,
-                dry_run=context.dry_run,
-                metadata=merge_task_metadata(
-                    target_metadata=context.metadata, task_metadata=task.metadata
-                ),
-                dependency_data=resolve_dependency_data(
-                    references=task.dependency_data,
-                    dependency_results=dependency_results,
-                ),
-                actions=actions,
-            ).to_kwargs()
-        )
+        arguments = TaskCallContext(
+            provider=execution_target.provider,
+            execution_target_id=execution_target.id,
+            execution_target_name=execution_target.name,
+            execution_target_type=execution_target.type,
+            region=region,
+            session=session,
+            dry_run=context.dry_run,
+            metadata=merge_task_metadata(
+                target_metadata=context.metadata, task_metadata=task.metadata
+            ),
+            dependency_data=resolve_dependency_data(
+                references=task.dependency_data, dependency_results=dependency_results
+            ),
+            actions=actions,
+        ).to_kwargs()
+        task_engine = component_engine(task.run)
+        result = task.run(**arguments)
         status = ExecutionStatus.SUCCESS
         error_message = None
         task_data = result
@@ -677,6 +722,7 @@ def _invoke_task(
         ended_at=datetime.datetime.now(datetime.UTC).isoformat(),
         duration_seconds=time.perf_counter() - task_started_perf,
         result=task_data,
+        task_engine=task_engine,
         error=error_message,
         actions=list(actions.actions),
     )
@@ -757,6 +803,7 @@ def _execute_provider_region(
     dependency_activated_task_ids: frozenset[str] | None = None,
     initial_stop_reason: str | None = None,
     lazy_session: bool = False,
+    queued_at: float | None = None,
 ) -> _ProviderRegionOutcome:
     region_started = time.perf_counter()
     session = (
@@ -841,6 +888,9 @@ def _execute_provider_region(
             interrupted=interrupted,
             duration_seconds=duration_seconds,
             activated_task_ids=frozenset(activated_task_ids),
+            queue_wait_seconds=region_started - queued_at
+            if queued_at is not None
+            else None,
         )
     finally:
         # Some runtimes reuse a session across target and region phases.
@@ -1095,6 +1145,11 @@ def _augment_provider_runtime_benchmark(
     benchmark["regions"] = {
         outcome.region: {
             "duration_seconds": outcome.duration_seconds,
+            **(
+                {"queue_wait_seconds": outcome.queue_wait_seconds}
+                if outcome.queue_wait_seconds is not None
+                else {}
+            ),
             "task_count": len(outcome.task_results),
             "interrupted": outcome.interrupted,
             "failed": outcome.failed,
@@ -1196,8 +1251,10 @@ def _execute_provider_regions_sequential(
     initial_stop_reason: str | None = None,
 ) -> list[_ProviderRegionOutcome]:
     region_outcomes: list[_ProviderRegionOutcome] = []
+    queued_at = time.perf_counter() if context.benchmark_enabled else None
     for region in regions:
         outcome = _execute_provider_region(
+            queued_at=queued_at,
             execution_target=execution_target,
             runtime=runtime,
             context=context,
@@ -1232,6 +1289,7 @@ def _execute_provider_regions_parallel(
     dependency_activated_task_ids: frozenset[str] | None = None,
     initial_stop_reason: str | None = None,
 ) -> list[_ProviderRegionOutcome]:
+    queued_at = time.perf_counter() if context.benchmark_enabled else None
     pending_regions: deque[str] = deque(regions)
     active_futures: set[Future[_ProviderRegionOutcome]] = set()
     region_outcomes: list[_ProviderRegionOutcome] = []
@@ -1257,6 +1315,7 @@ def _execute_provider_regions_parallel(
                 region = pending_regions.popleft()
                 future = executor.submit(
                     _execute_provider_region,
+                    queued_at=queued_at,
                     execution_target=execution_target,
                     runtime=runtime,
                     context=context,
@@ -1312,6 +1371,7 @@ def _execute_provider_task_graph(
 ) -> TargetResult:
     """Execute a task graph using provider-owned runtime identities."""
 
+    stream = current_target.get()
     plan = plan_task_instances(
         tasks=context.tasks,
         execution_targets=execution_targets,
@@ -1454,6 +1514,11 @@ def _execute_provider_task_graph(
     def execute_instance(
         instance: TaskInstance, dependency_results: DependencyResults
     ) -> TaskResult:
+        if (
+            stream is not None
+            and instance.task.scope is not TaskScope.CONFIGURED_TARGET
+        ):
+            stream.start(instance.execution_target.id)
         return _run_task_instance(
             instance=instance,
             dependency_results=dependency_results,
@@ -1461,145 +1526,14 @@ def _execute_provider_task_graph(
             context=context,
         )
 
-    def record_settled_instance(instance: TaskInstance, result: TaskResult) -> None:
-        key = lifecycle_key(instance)
-        runtime_outcome: (
-            tuple[ProviderExecutionRuntime, str, float, bool, bool] | None
-        ) = None
-        settled_session: object | None = None
-        completed_target_count: int | None = None
-        with lifecycle_lock:
-            lifecycle_state = lifecycle_states[key]
-            settled = lifecycle_state.record_settlement(
-                result=result,
-                region_scoped=instance.task.scope is TaskScope.REGION,
-                ended_perf=time.perf_counter(),
-            )
-            if settled and key in created_sessions:
-                is_configured, execution_target_id, region = key
-                runtime = created_runtimes[(is_configured, execution_target_id)]
-                started_perf = lifecycle_state.started_perf
-                if started_perf is None:
-                    raise RuntimeError("Created session has no lifecycle start time")
-                runtime_outcome = (
-                    runtime,
-                    region,
-                    started_perf,
-                    lifecycle_state.failed,
-                    lifecycle_state.interrupted,
-                )
-                settled_session = session_cache.pop(key)
-                created_sessions.remove(key)
-
-            if instance.task.scope is not TaskScope.CONFIGURED_TARGET:
-                execution_target_id = instance.execution_target.id
-                remaining = remaining_progress_instances[execution_target_id] - 1
-                remaining_progress_instances[execution_target_id] = remaining
-                if remaining == 0:
-                    completed_progress_targets.add(execution_target_id)
-                    completed_target_count = len(completed_progress_targets)
-
-        try:
-            if runtime_outcome is not None:
-                runtime, region, started_perf, failed, interrupted = runtime_outcome
-                runtime.record_region_outcome(
-                    region=region,
-                    duration_seconds=time.perf_counter() - started_perf,
-                    failed=failed,
-                    interrupted=interrupted,
-                )
-        finally:
-            if settled_session is not None:
-                close = getattr(settled_session, "close", None)
-                if callable(close):
-                    close()
-        if completed_target_count is not None and context.progress is not None:
-            context.progress.emit(
-                ProgressPhase.EXECUTING,
-                completed=completed_target_count,
-                total=len(execution_targets),
-            )
-
-    recorder = BenchmarkRecorder(data=benchmark_data)
-    try:
-        with recorder.phase("entity_execution_seconds"):
-            schedule = execute_task_instance_plan(
-                plan=plan,
-                execute=execute_instance,
-                max_workers=max(1, target.max_workers * context.max_parallel_regions),
-                max_active_execution_targets=target.max_workers,
-                max_active_coordinates_per_execution_target=(
-                    context.max_parallel_regions
-                ),
-                cancel_event=context.cancel_event,
-                fail_fast=context.fail_fast,
-                external_fail_fast_event=context.fail_fast_event,
-                on_instance_settled=record_settled_instance,
-            )
-        for runtime_key, runtime in created_runtimes.items():
-            benchmark = getattr(runtime, "benchmark", None)
-            if callable(benchmark):
-                benchmark = benchmark()
-            if isinstance(benchmark, dict):
-                runtime_benchmarks[runtime_key] = benchmark
-    finally:
-        cleanup_errors: list[Exception] = []
-        for session_key in list(created_sessions):
-            try:
-                session = session_cache.pop(session_key)
-                close = getattr(session, "close", None)
-                if callable(close):
-                    close()
-            except Exception as error:
-                is_configured, execution_target_id, region = session_key
-                session_type = "configured-target" if is_configured else "target"
-                error.add_note(
-                    f"Failed to close {session_type} session "
-                    f"'{execution_target_id}' in region '{region}'"
-                )
-                cleanup_errors.append(error)
-            finally:
-                created_sessions.discard(session_key)
-        for runtime_key, runtime in list(created_runtimes.items()):
-            try:
-                runtime.close()
-            except Exception as error:
-                is_configured, execution_target_id = runtime_key
-                runtime_type = "configured-target" if is_configured else "target"
-                error.add_note(
-                    f"Failed to close {runtime_type} runtime '{execution_target_id}'"
-                )
-                cleanup_errors.append(error)
-            finally:
-                runtime_ended_at[runtime_key] = datetime.datetime.now(
-                    datetime.UTC
-                ).isoformat()
-                runtime_duration_seconds[runtime_key] = (
-                    time.perf_counter() - runtime_started_perf[runtime_key]
-                )
-        if cleanup_errors:
-            raise ExceptionGroup(
-                "Provider execution runtime cleanup failed", cleanup_errors
-            )
-
-    task_results_by_execution_target: dict[str, list[ScheduledTaskResult]] = {}
-    configured_results: list[TaskResult] = []
-    for scheduled_result in schedule.results:
-        if scheduled_result.key.scope is TaskScope.CONFIGURED_TARGET:
-            configured_results.append(scheduled_result.result)
-            continue
-        task_results_by_execution_target.setdefault(
-            scheduled_result.key.execution_target_id, []
-        ).append(scheduled_result)
-
     entity_results: list[EntityResult] = []
-    for execution_target in execution_targets:
-        target_task_results = task_results_by_execution_target.get(
-            execution_target.id, []
-        )
-        if not target_task_results:
-            continue
+    streamed_ids: set[str] = set()
+    settled_tasks: dict[str, list[ScheduledTaskResult]] = {}
 
+    def build_entity(
+        execution_target: ExecutionTarget,
+        target_task_results: list[ScheduledTaskResult],
+    ) -> EntityResult:
         region_order = {
             region: index for index, region in enumerate(execution_target.regions)
         }
@@ -1703,29 +1637,194 @@ def _execute_provider_task_graph(
             if runtime_key in runtime_ended_at
             else max(result.ended_at for result in results)
         )
-        entity_results.append(
-            EntityResult(
-                id=execution_target.id,
-                name=execution_target.name,
-                type=execution_target.type,
-                provider=execution_target.provider,
-                metadata=dict(execution_target.metadata),
-                status=status,
-                started_at=started_at,
-                ended_at=ended_at,
-                duration_seconds=(
-                    runtime_duration_seconds[runtime_key]
-                    if runtime_key in runtime_duration_seconds
-                    else (
-                        datetime.datetime.fromisoformat(ended_at)
-                        - datetime.datetime.fromisoformat(started_at)
-                    ).total_seconds()
-                ),
-                tasks=results,
-                benchmark=runtime_benchmark,
-            )
+        return EntityResult(
+            id=execution_target.id,
+            name=execution_target.name,
+            type=execution_target.type,
+            provider=execution_target.provider,
+            metadata=dict(execution_target.metadata),
+            status=status,
+            started_at=started_at,
+            ended_at=ended_at,
+            duration_seconds=(
+                runtime_duration_seconds[runtime_key]
+                if runtime_key in runtime_duration_seconds
+                else (
+                    datetime.datetime.fromisoformat(ended_at)
+                    - datetime.datetime.fromisoformat(started_at)
+                ).total_seconds()
+            ),
+            tasks=results,
+            benchmark=runtime_benchmark,
         )
 
+    def record_settled_instance(instance: TaskInstance, result: TaskResult) -> None:
+        key = lifecycle_key(instance)
+        runtime_outcome: (
+            tuple[ProviderExecutionRuntime, str, float, bool, bool] | None
+        ) = None
+        settled_session: object | None = None
+        completed_target_count: int | None = None
+        with lifecycle_lock:
+            lifecycle_state = lifecycle_states[key]
+            settled = lifecycle_state.record_settlement(
+                result=result,
+                region_scoped=instance.task.scope is TaskScope.REGION,
+                ended_perf=time.perf_counter(),
+            )
+            if settled and key in created_sessions:
+                is_configured, execution_target_id, region = key
+                runtime = created_runtimes[(is_configured, execution_target_id)]
+                started_perf = lifecycle_state.started_perf
+                if started_perf is None:
+                    raise RuntimeError("Created session has no lifecycle start time")
+                runtime_outcome = (
+                    runtime,
+                    region,
+                    started_perf,
+                    lifecycle_state.failed,
+                    lifecycle_state.interrupted,
+                )
+                settled_session = session_cache.pop(key)
+                created_sessions.remove(key)
+
+            if instance.task.scope is not TaskScope.CONFIGURED_TARGET:
+                execution_target_id = instance.execution_target.id
+                remaining = remaining_progress_instances[execution_target_id] - 1
+                remaining_progress_instances[execution_target_id] = remaining
+                if remaining == 0:
+                    completed_progress_targets.add(execution_target_id)
+                    completed_target_count = len(completed_progress_targets)
+
+        try:
+            if runtime_outcome is not None:
+                runtime, region, started_perf, failed, interrupted = runtime_outcome
+                runtime.record_region_outcome(
+                    region=region,
+                    duration_seconds=time.perf_counter() - started_perf,
+                    failed=failed,
+                    interrupted=interrupted,
+                )
+        finally:
+            if settled_session is not None:
+                close = getattr(settled_session, "close", None)
+                if callable(close):
+                    close()
+        if (
+            stream is not None
+            and instance.task.scope is not TaskScope.CONFIGURED_TARGET
+        ):
+            entity_id = instance.execution_target.id
+            settled_tasks.setdefault(entity_id, []).append(
+                ScheduledTaskResult(key=instance.key, result=result)
+            )
+            if completed_target_count is not None:
+                runtime_key = (False, entity_id)
+                runtime = created_runtimes.get(runtime_key)
+                if runtime is not None:
+                    benchmark = getattr(runtime, "benchmark", None)
+                    if callable(benchmark):
+                        benchmark = benchmark()
+                    if isinstance(benchmark, dict):
+                        runtime_benchmarks[runtime_key] = benchmark
+                    created_runtimes.pop(runtime_key)
+                    runtime.close()
+                    runtime_ended_at[runtime_key] = datetime.datetime.now(
+                        datetime.UTC
+                    ).isoformat()
+                    runtime_duration_seconds[runtime_key] = (
+                        time.perf_counter() - runtime_started_perf[runtime_key]
+                    )
+                entity = build_entity(
+                    instance.execution_target, settled_tasks.pop(entity_id)
+                )
+                entity_results.append(stream.complete(entity))
+                streamed_ids.add(entity_id)
+        if completed_target_count is not None and context.progress is not None:
+            context.progress.emit(
+                ProgressPhase.EXECUTING,
+                completed=completed_target_count,
+                total=len(execution_targets),
+            )
+
+    recorder = BenchmarkRecorder(data=benchmark_data)
+    try:
+        with recorder.phase("entity_execution_seconds"):
+            schedule = execute_task_instance_plan(
+                plan=plan,
+                execute=execute_instance,
+                max_workers=max(1, target.max_workers * context.max_parallel_regions),
+                max_active_execution_targets=target.max_workers,
+                max_active_coordinates_per_execution_target=(
+                    context.max_parallel_regions
+                ),
+                cancel_event=context.cancel_event,
+                fail_fast=context.fail_fast,
+                external_fail_fast_event=context.fail_fast_event,
+                on_instance_settled=record_settled_instance,
+            )
+        for runtime_key, runtime in created_runtimes.items():
+            benchmark = getattr(runtime, "benchmark", None)
+            if callable(benchmark):
+                benchmark = benchmark()
+            if isinstance(benchmark, dict):
+                runtime_benchmarks[runtime_key] = benchmark
+    finally:
+        cleanup_errors: list[Exception] = []
+        for session_key in list(created_sessions):
+            try:
+                session = session_cache.pop(session_key)
+                close = getattr(session, "close", None)
+                if callable(close):
+                    close()
+            except Exception as error:
+                is_configured, execution_target_id, region = session_key
+                session_type = "configured-target" if is_configured else "target"
+                error.add_note(
+                    f"Failed to close {session_type} session "
+                    f"'{execution_target_id}' in region '{region}'"
+                )
+                cleanup_errors.append(error)
+            finally:
+                created_sessions.discard(session_key)
+        for runtime_key, runtime in list(created_runtimes.items()):
+            try:
+                runtime.close()
+            except Exception as error:
+                is_configured, execution_target_id = runtime_key
+                runtime_type = "configured-target" if is_configured else "target"
+                error.add_note(
+                    f"Failed to close {runtime_type} runtime '{execution_target_id}'"
+                )
+                cleanup_errors.append(error)
+            finally:
+                runtime_ended_at[runtime_key] = datetime.datetime.now(
+                    datetime.UTC
+                ).isoformat()
+                runtime_duration_seconds[runtime_key] = (
+                    time.perf_counter() - runtime_started_perf[runtime_key]
+                )
+        if cleanup_errors:
+            raise ExceptionGroup(
+                "Provider execution runtime cleanup failed", cleanup_errors
+            )
+
+    task_results_by_execution_target: dict[str, list[ScheduledTaskResult]] = {}
+    configured_results: list[TaskResult] = []
+    for scheduled_result in schedule.results:
+        if scheduled_result.key.scope is TaskScope.CONFIGURED_TARGET:
+            configured_results.append(scheduled_result.result)
+            continue
+        if scheduled_result.key.execution_target_id in streamed_ids:
+            continue
+        task_results_by_execution_target.setdefault(
+            scheduled_result.key.execution_target_id, []
+        ).append(scheduled_result)
+
+    for execution_target in execution_targets:
+        remaining_results = task_results_by_execution_target.get(execution_target.id)
+        if remaining_results and execution_target.id not in streamed_ids:
+            entity_results.append(build_entity(execution_target, remaining_results))
     entity_results.sort(key=lambda result: (result.name.lower(), result.id))
     _record_entity_execution_metrics(
         recorder=recorder,
@@ -1783,9 +1882,11 @@ def _execute_provider_targets(
     recorder = BenchmarkRecorder(data=benchmark_data)
 
     with recorder.phase("entity_execution_seconds"):
+        stream = current_target.get()
         pending_targets = deque(execution_targets)
         with ThreadPoolExecutor(max_workers=target.max_workers) as executor:
             active_futures: dict[Future[EntityResult], ExecutionTarget] = {}
+            finished: SimpleQueue[Future[EntityResult]] = SimpleQueue()
 
             try:
                 while pending_targets or active_futures:
@@ -1796,6 +1897,8 @@ def _execute_provider_targets(
                         and len(active_futures) < target.max_workers
                     ):
                         execution_target = pending_targets.popleft()
+                        if stream is not None:
+                            stream.start(execution_target.id)
                         future = executor.submit(
                             _execute_provider_execution_target,
                             provider=provider,
@@ -1804,11 +1907,14 @@ def _execute_provider_targets(
                             context=context,
                         )
                         active_futures[future] = execution_target
+                        future.add_done_callback(finished.put)
 
                     if not active_futures:
                         break
 
-                    completed, _ = wait(active_futures, return_when=FIRST_COMPLETED)
+                    completed = [finished.get()]
+                    while not finished.empty():
+                        completed.append(finished.get())
                     for future in completed:
                         active_futures.pop(future)
                         if future.cancelled():
@@ -1819,6 +1925,8 @@ def _execute_provider_targets(
                         except CancelledError:
                             continue
 
+                        if stream is not None:
+                            entity_result = stream.complete(entity_result)
                         entity_results.append(entity_result)
                         if context.progress is not None:
                             context.progress.emit(
@@ -1915,13 +2023,17 @@ def _record_entity_execution_metrics(
     )
 
 
-def _run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionOutcome:
+def _run_prepared_target(
+    *, prepared_target: PreparedTarget, rust_scheduler: bool = False
+) -> TargetExecutionOutcome:
     if prepared_target.context is None:
         raise ValueError("Prepared target is not runnable.")
 
     started_perf = time.perf_counter()
     target: TargetDescriptor = prepared_target.effective_target
     context: ExecutionContext = prepared_target.context
+    if (cancellation := _cancellation.current.get()) is not None:
+        context = replace(context, cancel_event=cancellation)
     if prepared_target.preflight_error is not None:
         if context.progress is not None:
             context.progress.emit(
@@ -1972,14 +2084,56 @@ def _run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionO
             context.progress.emit(
                 ProgressPhase.EXECUTING, total=len(execution_plan.execution_targets)
             )
-        target_result = _execute_provider_targets(
-            provider=provider,
-            target=target,
-            execution_targets=execution_plan.execution_targets,
-            configured_execution_target=execution_plan.configured_target,
-            benchmark_data=benchmark_data,
-            context=context,
-        )
+        journal = current_run.get() or forward_run.get()
+        stream = None
+        if journal is not None:
+            descriptor = replace(
+                TargetResult.create(
+                    target_name=target.name,
+                    provider=target.provider,
+                    dry_run=context.dry_run,
+                    entities=[],
+                ),
+                provider_engine=component_engine(provider),
+            )
+            ordinary = any(
+                task.scope is not TaskScope.CONFIGURED_TARGET for task in context.tasks
+            )
+            stream = EntityStream(
+                journal,
+                prepared_target.index,
+                descriptor,
+                execution_plan.execution_targets if ordinary else [],
+                "rust" if rust_scheduler else "python",
+                bool(target.post_run),
+            )
+        with current_target.set(stream):
+            if rust_scheduler:
+                from anvil._rust_provider import execute_prepared_provider
+
+                target_result = execute_prepared_provider(
+                    provider=provider,
+                    target=target,
+                    execution_targets=execution_plan.execution_targets,
+                    configured_target=execution_plan.configured_target,
+                    benchmark_data=benchmark_data,
+                    context=context,
+                )
+            else:
+                target_result = _execute_provider_targets(
+                    provider=provider,
+                    target=target,
+                    execution_targets=execution_plan.execution_targets,
+                    configured_execution_target=execution_plan.configured_target,
+                    benchmark_data=benchmark_data,
+                    context=context,
+                )
+        if stream is not None:
+            target_result = replace(
+                target_result, generated_at=stream.target.generated_at
+            )
+    except JournalError:
+        raise
     except Exception as error:
         target_result = TargetResult.create(
             target_name=target.name,
@@ -1989,13 +2143,14 @@ def _run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionO
             error=str(error),
         )
 
+    target_result = replace(target_result, provider_engine=component_engine(provider))
     cancelled = context.cancel_event.is_set()
     if context.progress is not None:
         duration_seconds = time.perf_counter() - started_perf
-        if target_result.has_failures:
-            phase = ProgressPhase.FAILED
-        elif cancelled:
+        if cancelled and not target_result.has_errors:
             phase = ProgressPhase.CANCELLED
+        elif target_result.has_failures:
+            phase = ProgressPhase.FAILED
         else:
             phase = ProgressPhase.COMPLETED
         context.progress.emit(
@@ -2010,18 +2165,24 @@ def _run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionO
     )
 
 
-def run_prepared_target(*, prepared_target: PreparedTarget) -> TargetExecutionOutcome:
+def run_prepared_target(
+    *, prepared_target: PreparedTarget, rust_scheduler: bool = False
+) -> TargetExecutionOutcome:
     """Execute one prepared target and release provider-wide resources."""
 
     try:
-        return _run_prepared_target(prepared_target=prepared_target)
+        return _run_prepared_target(
+            prepared_target=prepared_target, rust_scheduler=rust_scheduler
+        )
     finally:
         _close_provider(prepared_target.provider)
 
 
 def _next_eligible_target(
-    *, pending: deque[PreparedTarget], active_execution_keys: set[object]
-) -> PreparedTarget | None:
+    *,
+    pending: deque[PreparedTarget | _NativeAwsTarget],
+    active_execution_keys: set[object],
+) -> PreparedTarget | _NativeAwsTarget | None:
 
     # Providers may allow matching targets in one YAML but require exclusive
     # execution. We enforce that only at execution admission so preparation can
@@ -2038,7 +2199,7 @@ def _next_eligible_target(
 
 
 def _prepared_target_execution_keys(
-    prepared_target: PreparedTarget,
+    prepared_target: PreparedTarget | _NativeAwsTarget,
 ) -> tuple[object, ...]:
     return prepared_target.exclusive_execution_keys
 
@@ -2083,6 +2244,9 @@ def _run_target_pipeline(
     cli_exclude: list[str] | None,
     benchmark_enabled: bool = False,
     progress_callback: ProgressCallback | None = None,
+    rust_scheduler: bool = False,
+    mixed_rust_targets: frozenset[str] = frozenset(),
+    rust_aws_tasks: tuple[tuple[str, str], ...] = (),
 ) -> tuple[list[AuthResult], list[TargetResult], EngineState]:
 
     # Preparation and execution complete out of order, but final EngineResult
@@ -2093,7 +2257,7 @@ def _run_target_pipeline(
 
     # Prepared targets wait here until an execution slot is free and any
     # same-organization exclusion has cleared.
-    ready_targets: deque[PreparedTarget] = deque()
+    ready_targets: deque[PreparedTarget | _NativeAwsTarget] = deque()
     active_execution_keys: set[object] = set()
     preparation_cache = SingleFlightCache[object, object]()
     auth_cache = AuthCheckCache()
@@ -2101,6 +2265,42 @@ def _run_target_pipeline(
     if targets:
         worker_limit = max(1, min(max_parallel_targets, len(targets)))
         scheduled_targets = list(enumerate(targets))
+        native_aws = {
+            index
+            for index, target in scheduled_targets
+            if target.provider == "aws" and target.name in mixed_rust_targets
+        }
+        ready_targets.extend(
+            _NativeAwsTarget(index, target)
+            for index, target in scheduled_targets
+            if index in native_aws
+        )
+
+        def scheduler_options(index: int) -> dict[str, bool]:
+            if rust_scheduler or targets[index].name in mixed_rust_targets:
+                return {"rust_scheduler": True}
+            return {}
+
+        def execute_aws(job: _NativeAwsTarget) -> EngineResult:
+            from anvil._rust_engine import run_rust_aws_target
+
+            def report(event: ProgressEvent) -> None:
+                assert progress_callback is not None
+                progress_callback(
+                    replace(event, target=replace(event.target, index=job.index))
+                )
+
+            return run_rust_aws_target(
+                target=job.target,
+                target_offset=job.index,
+                include=cli_include,
+                exclude=cli_exclude,
+                dry_run=cli_dry_run,
+                benchmark=benchmark_enabled,
+                python_tasks=rust_aws_tasks,
+                progress_callback=report if progress_callback is not None else None,
+            )
+
         if progress_callback is not None:
             for index, target in scheduled_targets:
                 ProgressReporter(
@@ -2135,11 +2335,14 @@ def _run_target_pipeline(
                     auth_cache=auth_cache,
                     benchmark_enabled=benchmark_enabled,
                     progress_callback=progress_callback,
+                    **scheduler_options(index),
                 ): index
                 for index, target in scheduled_targets
+                if index not in native_aws
             }
             execution_futures: dict[
-                Future[PreparedTarget | TargetExecutionOutcome], PreparedTarget
+                Future[TargetExecutionOutcome | EngineResult],
+                PreparedTarget | _NativeAwsTarget,
             ] = {}
 
             # This loop coordinates two concurrent flows:
@@ -2147,6 +2350,18 @@ def _run_target_pipeline(
             # - execution futures run prepared targets as soon as scheduler capacity
             #   and same-org exclusion rules allow
             while preflight_futures or ready_targets or execution_futures:
+                cancellation = _cancellation.current.get()
+                if cancellation is not None and cancellation.is_set():
+                    execution_state = _elevate_state(
+                        execution_state, EngineState.CANCELLED
+                    )
+                    while ready_targets:
+                        pending = ready_targets.popleft()
+                        if isinstance(pending, PreparedTarget):
+                            _close_provider(pending.provider)
+                    for future in list(preflight_futures):
+                        if future.cancel():
+                            del preflight_futures[future]
                 while len(execution_futures) < worker_limit:
                     next_target = _next_eligible_target(
                         pending=ready_targets,
@@ -2155,13 +2370,23 @@ def _run_target_pipeline(
                     if next_target is None:
                         break
 
-                    future = cast(
-                        Future[PreparedTarget | TargetExecutionOutcome],
-                        execute_executor.submit(
-                            run_prepared_target, prepared_target=next_target
-                        ),
-                    )
-                    execution_futures[future] = next_target
+                    if isinstance(next_target, _NativeAwsTarget):
+                        execution_future = execute_executor.submit(
+                            copy_context().run, execute_aws, next_target
+                        )
+                    else:
+                        execution_future = execute_executor.submit(
+                            copy_context().run,
+                            run_prepared_target,
+                            prepared_target=next_target,
+                            **scheduler_options(next_target.index),
+                        )
+                    execution_futures[
+                        cast(
+                            Future[TargetExecutionOutcome | EngineResult],
+                            execution_future,
+                        )
+                    ] = next_target
 
                     active_execution_keys.update(
                         _prepared_target_execution_keys(next_target)
@@ -2171,7 +2396,13 @@ def _run_target_pipeline(
                 if not waited_futures:
                     break
 
-                done, _ = wait(waited_futures, return_when=FIRST_COMPLETED)
+                # On Windows a blocking wait can defer Python signal callbacks
+                # until every task in a target has finished.
+                done, _ = wait(
+                    waited_futures,
+                    timeout=0.05 if cancellation is not None else None,
+                    return_when=FIRST_COMPLETED,
+                )
                 for future in done:
                     if future in preflight_futures:
                         prepared_result = future.result()
@@ -2204,17 +2435,25 @@ def _run_target_pipeline(
                     )
 
                     outcome = future.result()
+                    if isinstance(outcome, EngineResult):
+                        index = prepared_target.index
+                        if outcome.auth_results:
+                            auth_results_by_index[index] = outcome.auth_results[0]
+                        if outcome.target_results:
+                            target_results_by_index[index] = outcome.target_results[0]
+                        execution_state = _elevate_state(execution_state, outcome.state)
+                        continue
                     if not isinstance(outcome, TargetExecutionOutcome):
                         raise TypeError("target execution returned a prepared target")
                     target_results_by_index[outcome.index] = outcome.target_result
 
-                    if outcome.target_result.has_failures:
-                        execution_state = _elevate_state(
-                            execution_state, EngineState.COMPLETED_WITH_FAILURES
-                        )
-                    elif outcome.cancelled:
+                    if outcome.cancelled and not outcome.target_result.has_errors:
                         execution_state = _elevate_state(
                             execution_state, EngineState.CANCELLED
+                        )
+                    elif outcome.target_result.has_failures:
+                        execution_state = _elevate_state(
+                            execution_state, EngineState.COMPLETED_WITH_FAILURES
                         )
 
     auth_results = [
@@ -2243,6 +2482,9 @@ def run_multiple_targets(
     cli_exclude: list[str] | None,
     benchmark_enabled: bool = False,
     progress_callback: ProgressCallback | None = None,
+    rust_scheduler: bool = False,
+    mixed_rust_targets: frozenset[str] = frozenset(),
+    rust_aws_tasks: tuple[tuple[str, str], ...] = (),
 ) -> EngineResult:
     """Prepare and execute configured targets.
 
@@ -2254,6 +2496,9 @@ def run_multiple_targets(
         cli_exclude: Optional CLI exclude override.
         benchmark_enabled: Whether to record diagnostic benchmark data.
         progress_callback: Optional observer for provider-neutral progress events.
+        rust_scheduler: Use Rust to schedule tasks for supported provider targets.
+        mixed_rust_targets: Configured names routed to Rust in a mixed workflow.
+        rust_aws_tasks: Python task names and scopes for the native AWS runner.
 
     Returns:
         Aggregated authentication and target execution results.
@@ -2269,6 +2514,9 @@ def run_multiple_targets(
             cli_exclude=cli_exclude,
             benchmark_enabled=benchmark_enabled,
             progress_callback=progress_callback,
+            rust_scheduler=rust_scheduler,
+            mixed_rust_targets=mixed_rust_targets,
+            rust_aws_tasks=rust_aws_tasks,
         )
     recorder.update(
         {"max_parallel_targets": max_parallel_targets, "target_count": len(targets)}

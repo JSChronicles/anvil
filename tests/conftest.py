@@ -32,7 +32,7 @@ def patch_boto3_success(monkeypatch):
     import boto3
 
     client = DummySTSClient()
-    monkeypatch.setattr(boto3, "Session", lambda *a, **k: DummySession(client))
+    monkeypatch.setattr(boto3, "Session", lambda *args, **kwargs: DummySession(client))
     return client
 
 
@@ -42,7 +42,7 @@ def patch_boto3_failure(monkeypatch):
     from botocore.exceptions import NoCredentialsError
 
     class FailingSession:
-        def __init__(self, *a, **k):
+        def __init__(self, *args, **kwargs):
             raise NoCredentialsError()
 
     monkeypatch.setattr(boto3, "Session", FailingSession)
