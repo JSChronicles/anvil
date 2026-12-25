@@ -85,7 +85,10 @@ def _entry_point_source(entry_point: EntryPoint) -> ComponentSource:
 def _provider_catalog_for_entry_points(
     package_entry_points: tuple[EntryPoint, ...],
 ) -> ComponentCatalog[Provider]:
-    descriptors = []
+    from anvil._native_extensions import descriptors as native_descriptors
+    from anvil._native_provider import load_native_provider
+
+    descriptors = native_descriptors("provider", None, load_native_provider)
     issues: list[CatalogDiscoveryIssue] = []
 
     stock_source = ComponentSource(
