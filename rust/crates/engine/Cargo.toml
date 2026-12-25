@@ -1,0 +1,61 @@
+[package]
+name = "anvil-rust-engine"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anvil-cancellation.workspace = true
+anvil-task-contract.workspace = true
+aws-config = "1"
+aws-smithy-types = "1"
+aws-smithy-runtime = { version = "1.17.1", features = ["default-https-client"] }
+aws-smithy-runtime-api = "1"
+azure_identity = "1"
+azure_core = "1"
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
+aws-sdk-cloudtrail = "1"
+aws-sdk-autoscaling = "1"
+aws-sdk-cloudformation = "1"
+aws-sdk-identitystore = "1"
+aws-sdk-s3 = "1"
+aws-sdk-kms = "1"
+aws-sdk-sns = "1"
+aws-sdk-cloudwatchlogs = "1"
+aws-sdk-costexplorer = "1"
+aws-sdk-athena = "1"
+aws-sdk-rds = "1"
+aws-sdk-lambda = "1"
+aws-sdk-ecs = "1"
+aws-sdk-eks = "1"
+aws-sdk-elasticloadbalancingv2 = "1"
+aws-sdk-resourcegroupstagging = "1"
+aws-credential-types = "1"
+aws-sdk-account = "1"
+aws-sdk-iam = "1"
+aws-sdk-ssoadmin = "1"
+aws-sdk-controltower = "1"
+percent-encoding = "2"
+aws-sdk-ec2 = "1"
+aws-sdk-organizations = "1"
+aws-sdk-sts = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+octocrab = { version = "0.55.6", default-features = false, features = ["default-client", "rustls", "rustls-aws-lc-rs", "rustls-webpki-tokio", "timeout"] }
+globset = "0.4"
+google-cloud-auth = "1"
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr = "3"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
+aws-sdk-route53domains = "1"
+aws-sdk-cloudfront = "1"
+aws-sdk-wafv2 = "1"
+aws-sdk-apigateway = "1"
+aws-sdk-appsync = "1"
+aws-sdk-cognitoidentityprovider = "1"
+aws-sdk-apprunner = "1"
+aws-sdk-bedrockagentcorecontrol = "1"
+aws-sdk-amplify = "1"
+csv = "1"
