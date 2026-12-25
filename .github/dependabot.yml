@@ -37,11 +37,31 @@ updates:
       - "python"
       - "uv"
 
+  - package-ecosystem: "cargo"
+    directory: "/rust"
+    schedule:
+      interval: "monthly"
+      time: "08:30"
+      timezone: "America/Chicago"
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-dependencies:
+        applies-to: version-updates
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(cargo)"
+    labels:
+      - "dependencies"
+      - "rust"
+      - "cargo"
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
-      time: "08:20"
+      time: "08:50"
       timezone: "America/Chicago"
     cooldown:
       default-days: 7

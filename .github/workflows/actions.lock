@@ -39,6 +39,9 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/ruff-action@v4.1.0'
         - 'astral-sh/setup-uv@v10.4.0'
+    '.github/workflows/rust.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/update-downstreams.yaml':
         - 'actions/create-github-app-token@v3.4.0'
     '.github/workflows/yaml-validation.yaml':
@@ -125,3 +128,8 @@ dependencies:
         commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
         owner_id: 9919
         repo_id: 259445878
+    'swatinem/rust-cache@v2.9.3':
+        ref: 'v2.9.3'
+        commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
+        owner_id: 580492
+        repo_id: 298565987
