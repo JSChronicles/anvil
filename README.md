@@ -31,7 +31,7 @@
 
 ## Introduction
 
-Anvil is a declarative provider-aware execution engine for running Python tasks across cloud and service target fleets. Describe the work in YAML, keep task logic in plain Python modules, and let the engine handle authentication, target resolution, dependency ordering, bounded concurrency, and structured results. The current runtime supports 1Password, AWS, Azure, Cloudflare, Datadog, GCP, GitHub, GitLab, JFrog Artifactory, and PagerDuty through the same provider-neutral contracts.
+Anvil runs YAML workflows across cloud and service fleets. The standalone CLI and native wheels start in Rust. Native workflows can run without Python. Keep task logic in Rust or plain Python modules, and let the engine handle authentication, target resolution, dependency ordering, bounded concurrency, and structured results. The current runtime supports 1Password, AWS, Azure, Cloudflare, Datadog, GCP, GitHub, GitLab, JFrog Artifactory, and PagerDuty through the same provider-neutral contracts.
 
 For complete Anvil documentation, see the
 [Anvil documentation hub](https://opsfoundry.dev/anvil/).
@@ -85,6 +85,8 @@ Anvil is built for teams that need repeatable cloud workflows, such as inventory
 > If you do not need/want the full Anvil framework and only want a simple starting point for small AWS Organization tasks, see: [`templates/aws_multi_account_template.py`](https://opsfoundry.dev/anvil/examples/#standalone-aws-multi-account-template)
 
 
+For a standalone installation, use the [Unix installer](scripts/install-anvil.sh) or [Windows installer](scripts/install-anvil.ps1) with a release that includes native archives. For Python extensions, use the same YAML and install the SDKs and plugins in a virtual environment.
+
 1. Install Anvil with the provider SDKs you need:
    1. The base install includes the Anvil CLI without optional provider SDKs:
       `uv pip install anvil`
@@ -104,8 +106,98 @@ Anvil is built for teams that need repeatable cloud workflows, such as inventory
    1. Note that if you use uv run in a project, i.e. a directory with a pyproject.toml, it will install the current project before running the script.
 
 
+See [Azure WAF inventory](examples/azure-waf-inventory.yaml) for the six subscription tasks and combined AWS, Azure and Cloudflare report.
+
+### Python provider dependencies
+
+Anvil checks Python dependencies once per provider set before running tasks.
+Use an interpreter with Anvil installed and enable automatic setup to let
+Anvil install missing SDKs.
+
+```console
+anvil run --config-file ./yaml/orgs.yaml --dependencies auto --progress bar --benchmark
+```
+
+| Mode | Behavior |
+| --- | --- |
+| `check` | Use installed packages or a matching private cache. Stop before execution if a requirement is missing. |
+| `auto` | Also let uv install missing requirements together in a private directory. |
+| `off` | Skip preparation and rely on your Python environment. |
+
+The flag overrides `ANVIL_DEPENDENCIES`. The default is `check` unless you set
+`ANVIL_DEPENDENCY_DIR`, which selects a managed cache and defaults to `auto`.
+The standard cache location is `~/.cache/anvil/dependencies`. Use a directory
+only you can write to. Installing SDKs leaves the interpreter's packages unchanged.
+
+Anvil reads provider extras from installed Anvil and provider plugin metadata.
+Workflow YAML selects providers and cannot supply package specifications. Only
+enable installation for trusted plugins and package indexes. Anvil checks declared
+package versions. Authentication and SDK imports can still fail separately.
+
+The same modes apply to `validate --auth` and `results --rerun`.
+Native-only Rust workflows skip Python setup entirely.
+
+### Provider virtual environments
+
+With `--dependencies auto`, uv creates a reusable virtual environment for
+missing SDKs. If the installed packages already meet all provider requirements,
+Anvil skips environment creation.
+
+The Rust CLI starts Python workers with the virtual environment's interpreter.
+The Python CLI keeps its current interpreter and places the environment's
+packages first on the import path. Workers can still access the host's Anvil
+installation, plugins and existing packages.
+
+### Finding uv
+
+When installation or refresh is needed, Anvil looks for uv 0.14.0 or newer
+on PATH, then a private copy under `<dependency directory>/.tools/`. If
+neither is usable, Anvil downloads the pinned uv 0.14.0 wheel directly from
+PyPI's file host, verifies its SHA-256 against the bundled platform digest
+and installs only the uv binary. This leaves system PATH unchanged.
+
+Set `ANVIL_UV_DOWNLOADS=never` to require an existing uv installation.
+`UV_OFFLINE=1` and `UV_NO_INDEX=1` also disable the uv download. For a
+private mirror, provision uv on PATH or disable the download. Cache hits,
+check-only runs, cleanup and dry-run previews never download uv.
+
+### Maintaining the Python provider cache
+
+Preview which private installations are eligible before making changes.
+
+```console
+anvil cache gc --dry-run
+anvil cache gc --days 60 --dry-run
+anvil cache clean --dry-run
+anvil cache refresh --dry-run
+```
+
+- `anvil cache gc` removes inactive provider environments unused for at least
+  30 days. Use `--days` with a positive whole number to change the cutoff.
+  Anvil measures elapsed 24-hour periods since it last created, refreshed or
+  reused the environment. Each of these actions updates the ownership marker's
+  modification time. Previewing or collecting entries leaves this time unchanged.
+- `anvil cache clean` deletes all recognized inactive entries under the configured
+  provider cache, including older runtime versions. Subsequent runs may need
+  `--dependencies auto` to reinstall missing SDKs.
+- `anvil cache refresh` rebuilds compatible inactive entries using uv and the
+  requirements declared by the installed Anvil and provider plugins. The
+  selected interpreter, Anvil version and requirements must match the entry.
+  Versions can change within the declared ranges. Each replacement is staged
+  and verified before switching. With `UV_OFFLINE=1`, uv uses local sources
+  and its existing cache. A failed installation leaves that entry intact.
+
+All three commands require Python with Anvil installed. They skip entries used by
+live Anvil processes on the same machine. Use a private local directory for
+`ANVIL_DEPENDENCY_DIR`. These commands skip unmarked directories and leave
+unrelated files, the host Python environment, the private uv binary and uv's
+global cache in place. Cache maintenance runs only when requested.
+
+### Commands
+
 There are multiple global commands:
 ```console
+anvil cache     # Collect stale environments, clean or refresh the provider cache
 anvil --version  # Print the installed Anvil version
 anvil list      # List available tasks, processors, and providers
 anvil validate  # Inspect environment health or run focused validation checks
@@ -450,6 +542,33 @@ against a completed results directory. When a run has failures, Anvil prints
 ready-to-use `anvil results` commands that point at the affected run's
 `results.jsonl` file so you can inspect or rerun the failed execution targets.
 
+Anvil appends each completed account or other entity to `results.jsonl`,
+followed by its tasks. The final target reports retain their usual order.
+During a run, `execution.jsonl` tracks planned entities, starts and completed
+blocks. Anvil removes it after all planned entities have results and the
+reports are saved, even when some tasks failed.
+
+If a run stops early, keep both JSONL files together. Inspect the failed
+and unfinished work, then preview a rerun in a new run directory.
+
+```console
+anvil results --status failed --results-file results/inventory/<run-id>/results.jsonl
+anvil results --status failed --results-file results/inventory/<run-id>/results.jsonl --rerun --dry-run
+```
+
+Unfinished entities appear as `interrupted`. Use `--jsonl` to see whether
+`recovery_state` is `not_started` or `unconfirmed`. An unconfirmed operation
+may already have changed resources. Anvil blocks a live retry of that work.
+Verify the actual state before running a separately scoped command. Reruns
+are also blocked while the writer is active or if the interrupted run's
+configuration file changed.
+
+Recovery covers entities recorded after discovery. It cannot infer accounts
+that discovery never returned or recover individual tasks within an unfinished
+account. Standalone configured-target tasks are saved with the target. The
+journal handles process interruptions and does not guarantee recovery from
+power loss or storage failure.
+
 See more at [Common result queries](https://opsfoundry.dev/anvil/cli/#results)
 and [Rerun failures](https://opsfoundry.dev/anvil/cli/#rerun-failures).
 
@@ -563,6 +682,9 @@ To build a custom processor, see
 
 
 ## Example Benchmarks
+
+Compare Python, Rust and mixed execution on the
+[AWS performance dashboard](https://opsfoundry.dev/anvil/benchmarks/).
 
 To measure concurrency behavior, the engine was tested across 3 organizations with a combined 260 accounts using the `count_vpc` task. The comparison below shows the same kind of work moving from sequential execution to organization-level parallelism and then to account-level parallelism.
 
