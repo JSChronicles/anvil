@@ -1,0 +1,34 @@
+{
+  "name": "anvil",
+  "interface": {
+    "displayName": "Anvil"
+  },
+  "plugins": [
+    {
+      "name": "anvil-task-builder",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/JSChronicles/anvil-task-builder.git",
+        "ref": "main"
+      },
+      "policy": {
+        "installation": "INSTALLED_BY_DEFAULT",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "coding-best-practices",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/JSChronicles/coding-best-practices.git",
+        "ref": "main"
+      },
+      "policy": {
+        "installation": "INSTALLED_BY_DEFAULT",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

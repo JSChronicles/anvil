@@ -167,5 +167,7 @@ cython_debug/
 results/*
 !results/.gitkeep
 
-#macOS
+# Operating systems
 .DS_Store
+Thumbs.db
+Desktop.ini

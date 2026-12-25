@@ -1,0 +1,5 @@
+[plugins."anvil-task-builder@anvil"]
+enabled = true
+
+[plugins."coding-best-practices@anvil"]
+enabled = true
