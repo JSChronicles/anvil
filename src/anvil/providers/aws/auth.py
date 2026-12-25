@@ -83,23 +83,30 @@ def _map_exception(
 
     if isinstance(exc, ClientError):
         error = exc.response.get("Error", {})
-        code = error.get("Code")
-        message = error.get("Message", str(exc))
-
-        if code in {"ExpiredToken", "ExpiredTokenException"}:
-            return (
-                "AWS credentials have expired.",
-                f"aws sso login --profile {profile}"
-                if auth_source is AuthSource.SSO and profile
-                else None,
-            )
-
-        if code in {"AccessDenied", "AccessDeniedException"}:
-            return "Access denied when calling AWS.", "Verify IAM permissions."
-
-        return message, None
+        return describe_auth_service_error(
+            code=error.get("Code"),
+            message=error.get("Message", str(exc)),
+            auth_source=auth_source,
+            profile=profile,
+        )
 
     return "Unexpected error during authentication.", None
+
+
+def describe_auth_service_error(
+    *, code: str | None, message: str, auth_source: AuthSource, profile: str | None
+) -> tuple[str, str | None]:
+    """Return the operator-facing message and remediation for an AWS service error."""
+    if code in {"ExpiredToken", "ExpiredTokenException"}:
+        return (
+            "AWS credentials have expired.",
+            f"aws sso login --profile {profile}"
+            if auth_source is AuthSource.SSO and profile
+            else None,
+        )
+    if code in {"AccessDenied", "AccessDeniedException"}:
+        return "Access denied when calling AWS.", "Verify IAM permissions."
+    return message, None
 
 
 def auth_check(
