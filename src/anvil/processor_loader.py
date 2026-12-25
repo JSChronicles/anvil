@@ -22,7 +22,7 @@ from anvil._components import (
 )
 from anvil.descriptors import TargetDescriptor
 from anvil.filename_utils import safe_filename_component
-from anvil.results import TargetResult
+from anvil.results import TargetResult, component_engine
 
 __LOGGER__ = logging.getLogger(__name__)
 
@@ -69,6 +69,10 @@ class ProcessorRunContext:
     target_name: str | None = None
     target_metadata: dict[str, object] = field(default_factory=dict)
     target_results: tuple[dict[str, object], ...] = ()
+    # Only configured post-run processors record outcomes in the original run.
+    processor_records: list[dict[str, object]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Snapshot mutable inputs and validate target-selection invariants."""
@@ -255,23 +259,17 @@ def run_configured_post_processors(
         if not specs:
             continue
 
-        if target_result.has_failures:
-            specs = [spec for spec in specs if spec.run_on_failure]
-            if not specs:
-                continue
-
-        context = ProcessorRunContext(
-            run_dir=run_dir,
-            summary_path=summary_path,
-            summary=summary,
-            target_result_paths=target_result_paths,
-            target_name=target_result.target_name,
-            target_metadata=dict(target.metadata),
-            target_results=(target_result.to_dict(),),
-        )
-
+        records: list[dict[str, object]] = [
+            {"name": spec.processor, "processor_engine": None, "status": "skipped"}
+            for spec in specs
+        ]
+        selected = [
+            (spec, record)
+            for spec, record in zip(specs, records, strict=True)
+            if not target_result.has_failures or spec.run_on_failure
+        ]
         resolved_specs: list[ProcessorSpec] = []
-        for spec in specs:
+        for spec, _ in selected:
             output = (
                 str(
                     resolve_processor_output_path(
@@ -293,7 +291,32 @@ def run_configured_post_processors(
                 )
             )
 
-        run_processors(specs=resolved_specs, context=context)
+        try:
+            if resolved_specs:
+                context = ProcessorRunContext(
+                    processor_records=[record for _, record in selected],
+                    run_dir=run_dir,
+                    summary_path=summary_path,
+                    summary=summary,
+                    target_result_paths=target_result_paths,
+                    target_name=target_result.target_name,
+                    target_metadata=dict(target.metadata),
+                    target_results=(target_result.to_dict(),),
+                )
+
+                run_processors(specs=resolved_specs, context=context)
+        finally:
+            summaries = summary.get("targets")
+            if isinstance(summaries, list):
+                for entry in summaries:
+                    if entry["target"] == target_result.target_name:
+                        entry["processors"] = records
+                        staged = summary_path.with_suffix(".tmp")
+                        staged.write_text(
+                            json.dumps(summary, indent=2), encoding="utf-8"
+                        )
+                        staged.replace(summary_path)
+                        break
 
 
 def _load_processor_from_package(
@@ -322,7 +345,12 @@ def _load_processor_from_package(
 def _processor_catalog_for_entry_points(
     plugin_entry_points: tuple[EntryPoint, ...],
 ) -> ComponentCatalog[Callable]:
-    descriptors = []
+    from anvil._native_extensions import (
+        descriptors as native_descriptors,
+        load_processor,
+    )
+
+    descriptors = native_descriptors("processor", None, load_processor)
     issues: list[CatalogDiscoveryIssue] = []
     stock_source = ComponentSource(
         origin=ComponentOrigin.STOCK, package="anvil.processors", label="stock"
@@ -401,9 +429,18 @@ def run_processors(
     """Run configured processors sequentially in declaration order."""
     results: list[object] = []
 
-    for spec in specs:
+    for index, spec in enumerate(specs):
+        record = (
+            context.processor_records[index]
+            if context.processor_records is not None
+            else None
+        )
+        if record is not None:
+            record["status"] = "error"
         run = load_processor_callable(spec.processor)
-        invocation_context = replace(context)
+        invocation_context = replace(context, processor_records=None)
+        if record is not None:
+            record["processor_engine"] = component_engine(run)
         __LOGGER__.info(
             f"Running processor '{spec.processor}' for target "
             f"'{context.target_name or 'run'}'"
@@ -416,6 +453,8 @@ def run_processors(
             )
         )
 
+        if record is not None:
+            record["status"] = "success"
     return results
 
 
