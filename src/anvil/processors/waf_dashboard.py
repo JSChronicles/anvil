@@ -1,4 +1,4 @@
-"""Join AWS WAF attachments and Cloudflare WAF coverage into per-resource findings."""
+"""Join Azure and AWS WAF attachments and Cloudflare WAF coverage into per-resource findings."""
 
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from anvil.processors import _azure_waf
+from anvil.processors._output import report_files
+
 if TYPE_CHECKING:
     from anvil.processor_loader import ProcessorRunContext
 
@@ -19,6 +22,24 @@ __LOGGER__ = logging.getLogger(__name__)
 DEFAULT_TITLE = "WAF Coverage Audit"
 DEFAULT_REPORT = "waf-dashboard.html"
 AWS_TASKS = frozenset({"list_waf_regional_resource", "list_waf_cloudfront_resource"})
+AZURE_TASKS = frozenset(
+    [
+        "list_waf_policy",
+        "list_waf_frontdoor_resource",
+        "list_waf_application_gateway_resource",
+        "list_waf_web_resource",
+        "list_waf_container_resource",
+        "list_waf_network_resource",
+    ]
+)
+AZURE_COLUMNS = (
+    "resource_id",
+    "azure_waf_policy",
+    "azure_scope",
+    "azure_origins",
+    "azure_detail",
+    "azure_via_waf",
+)
 WAF_PHASES = frozenset(
     {"http_request_firewall_managed", "http_request_firewall_custom"}
 )
@@ -49,13 +70,11 @@ def run(
     ``waf-dashboard.html`` is a self-contained page with checkbox filters,
     animated stacked bars, a resource table and CSV export.
 
-    Reads the results of the AWS tasks ``list_waf_regional_resource`` and
-    ``list_waf_cloudfront_resource`` plus the Cloudflare tasks ``list_zone``,
-    ``list_dns_record``, ``list_zone_waf_ruleset`` and
-    ``list_account_waf_ruleset`` from every target in the completed run, then
-    emits one row per public AWS resource. Run it against a results directory
-    that contains both the AWS organization targets and the Cloudflare targets
-    so the join can see both sides.
+    Reads AWS WAF inventory, Azure subscription WAF inventory and optional
+    Cloudflare DNS and ruleset results. Run against the completed run directory
+    to correlate targets. Azure routes and listeners can have multiple scopes.
+    Status reflects configured associations. Policy mode and origin access
+    observations appear separately in Azure details.
 
     Metadata:
         title: Optional report title. Defaults to ``WAF Coverage Audit``.
@@ -71,7 +90,7 @@ def run(
         A payload with the written paths and status counts.
 
     Raises:
-        RuntimeError: If no AWS WAF task results are present.
+        RuntimeError: If no Azure or AWS WAF task results are present.
     """
     title = metadata.get("title")
     title = title.strip() if isinstance(title, str) and title.strip() else DEFAULT_TITLE
@@ -79,7 +98,7 @@ def run(
     aws_resources, cloudflare, errors, found = collect(context.target_results)
     if not found:
         raise RuntimeError(
-            "waf_dashboard requires 'list_waf_regional_resource' or "
+            "waf_dashboard requires Azure WAF inventory, 'list_waf_regional_resource' or "
             "'list_waf_cloudfront_resource' task results in the run"
         )
 
@@ -96,19 +115,17 @@ def run(
     report_path = (
         Path(output) if output else context.run_dir / "reports" / DEFAULT_REPORT
     )
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path = report_path.parent / "findings.json"
-    csv_path = report_path.parent / "findings.csv"
-    json_path.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    csv_path.write_text(rows_to_csv(rows), encoding="utf-8", newline="")
-    report_path.write_text(
-        render_dashboard(
-            title=title, rows=rows, generated_at=str(payload["generated_at"])
-        ),
-        encoding="utf-8",
-    )
+    with report_files(report_path, findings=True) as (report, findings, spreadsheet):
+        json.dump(payload, findings, indent=2, ensure_ascii=False)
+        spreadsheet.write(rows_to_csv(rows))
+        report.write(
+            render_dashboard(
+                title=title, rows=rows, generated_at=str(payload["generated_at"])
+            )
+        )
+        report_path = Path(report.name)
+        json_path = Path(findings.name)
+        csv_path = Path(spreadsheet.name)
     __LOGGER__.info(
         f"Wrote WAF coverage dashboard for {len(rows)} resource(s) to {report_path}"
     )
@@ -128,11 +145,11 @@ def run(
 def collect(
     target_results: tuple[dict[str, object], ...],
 ) -> tuple[list[dict[str, object]], dict[str, object], list[dict[str, str]], bool]:
-    """Flatten engine target results into AWS resources, Cloudflare data and errors.
+    """Flatten engine target results into AWS and Azure resources, Cloudflare data and errors.
 
     Returns:
-        Tuple of AWS resource dicts (with org/account context), Cloudflare data,
-        collection errors, and whether any AWS WAF task result was found.
+        Tuple of AWS and Azure resource dicts (with org/account context), Cloudflare data,
+        collection errors, and whether any AWS or Azure WAF task result was found.
     """
     resources: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
@@ -142,6 +159,8 @@ def collect(
     account_rulesets: dict[str, list[dict[str, object]]] = {}
     found = False
 
+    azure: list[dict[str, Any]] = []
+    incomplete = False
     for target_result in target_results:
         org = _text(target_result.get("target"))
         for entity in _dicts(target_result.get("entities")):
@@ -166,7 +185,36 @@ def collect(
                 result = result if isinstance(result, dict) else {}
                 failed = task.get("status") != "success"
 
-                if task_name in AWS_TASKS:
+                if task_name in AZURE_TASKS:
+                    found = True
+                    incomplete |= failed or bool(result.get("errors"))
+                    if failed:
+                        errors.append(
+                            _error(org, entity_name, entity_id, region, task_name, task)
+                        )
+                        continue
+                    for issue in _dicts(result.get("errors")):
+                        errors.append(
+                            {
+                                "org": org,
+                                "account": entity_name,
+                                "account_id": entity_id,
+                                "region": region,
+                                "source": _text(issue.get("service")) or task_name,
+                                "error": _text(issue.get("error")),
+                            }
+                        )
+                    azure.extend(
+                        {
+                            **record,
+                            "org": org,
+                            "account_name": entity_name,
+                            "account_id": entity_id,
+                        }
+                        for record in _dicts(result.get("resources"))
+                        if record.get("service")
+                    )
+                elif task_name in AWS_TASKS:
                     found = True
                     if failed:
                         errors.append(
@@ -238,6 +286,7 @@ def collect(
         "zone_rulesets": zone_rulesets,
         "account_rulesets": account_rulesets,
     }
+    resources.extend(_azure_waf.findings(azure, incomplete))
     return resources, cloudflare, errors, found
 
 
@@ -323,7 +372,7 @@ def zone_protection(cloudflare: dict[str, Any]) -> dict[str, dict[str, object]]:
 def build_rows(
     *, aws_resources: list[dict[str, object]], cloudflare: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """Normalize AWS resources into one finding row each and join Cloudflare/CloudFront."""
+    """Join each finding with Cloudflare and CloudFront data."""
     protection = zone_protection(cloudflare)
     records: list[dict[str, str]] = cloudflare["records"]
     by_host: dict[str, list[dict[str, str]]] = {}
@@ -406,6 +455,8 @@ def build_rows(
             "cloudflare_waf": cloudflare_waf,
             "errors": _strings(resource.get("errors")),
         }
+        if resource.get("provider") == "azure":
+            row.update({key: resource[key] for key in AZURE_COLUMNS})
         row["status"] = status_of(row, include_via=True)
         rows.append(row)
 
@@ -422,11 +473,14 @@ def build_rows(
 
 
 def status_of(row: dict[str, object], *, include_via: bool) -> str:
-    """Return ``AWS WAF``, ``Cloudflare WAF``, ``Both`` or ``No WAF`` for a row."""
+    """Classify by attached WAFs. Azure policy mode is reported separately."""
     aws = bool(row["aws_waf_acl"]) or (include_via and bool(row["via_has_waf"]))
     cloudflare = bool(row["cloudflare_waf"])
-    if aws and cloudflare:
+    azure = bool(row.get("azure_waf_policy") or row.get("azure_via_waf"))
+    if (aws or azure) and cloudflare:
         return "Both"
+    if azure:
+        return "Azure WAF"
     if aws:
         return "AWS WAF"
     if cloudflare:
@@ -444,7 +498,8 @@ def summarize(rows: list[dict[str, object]]) -> dict[str, int]:
         "No WAF": 0,
     }
     for row in rows:
-        counts[str(row["status"])] += 1
+        key = str(row["status"])
+        counts[key] = counts.get(key, 0) + 1
     return counts
 
 
@@ -452,7 +507,8 @@ def rows_to_csv(rows: list[dict[str, Any]]) -> str:
     """Render finding rows as CSV with list fields joined by ``; ``."""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(CSV_COLUMNS)
+    azure = any("resource_id" in row for row in rows)
+    writer.writerow(CSV_COLUMNS + (AZURE_COLUMNS if azure else ()))
     for row in rows:
         matches = row["cloudflare_matches"]
         via = row["aws_via_cloudfront"]
@@ -467,12 +523,27 @@ def rows_to_csv(rows: list[dict[str, Any]]) -> str:
                 row["arn"],
                 "; ".join(row["hostnames"]),
                 row["aws_waf_acl"],
-                "; ".join(f"{v['distribution']} ({v['acl'] or 'no WAF'})" for v in via),
-                "; ".join(sorted({m["zone"] for m in matches})),
-                "; ".join(m["record"] for m in matches),
+                "; ".join(
+                    f"{distribution_link['distribution']} ({distribution_link['acl'] or 'no WAF'})"
+                    for distribution_link in via
+                ),
+                "; ".join(sorted({record_match["zone"] for record_match in matches})),
+                "; ".join(record_match["record"] for record_match in matches),
                 "; ".join(row["cloudflare_rulesets"]),
                 row["status"],
                 "; ".join(row["errors"]),
+                *(
+                    [
+                        row.get("resource_id", ""),
+                        row.get("azure_waf_policy", ""),
+                        row.get("azure_scope", ""),
+                        "; ".join(row.get("azure_origins", [])),
+                        row.get("azure_detail", ""),
+                        row.get("azure_via_waf", ""),
+                    ]
+                    if azure
+                    else []
+                ),
             ]
         )
     return buffer.getvalue()
@@ -529,6 +600,14 @@ def flatten_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
                 "service": row["service"],
                 "name": row["name"],
                 "arn": row["arn"],
+                **(
+                    {
+                        "azure_status": row["status"],
+                        **{key: row[key] for key in AZURE_COLUMNS},
+                    }
+                    if "resource_id" in row
+                    else {}
+                ),
                 "host": hostnames[0] if hostnames else "",
                 "hostnames": "; ".join(hostnames),
                 "aws_waf_acl": row["aws_waf_acl"],
@@ -578,360 +657,4 @@ def render_dashboard(
     )
 
 
-_DASHBOARD_TEMPLATE = r"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>__TITLE__</title>
-<style>
-:root {
-  color-scheme: light;
-  --color-fg:#1d232b; --color-fg-muted:#667085; --color-bg:#f6f7f9; --color-panel:#fff; --color-border-line:#d8dde5;
-  --color-bad:#b42318; --c-aws:#3b82c4; --c-cf:#d98a2b; --c-both:#5aa469;
-  --font-anthropic-sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
-  --font-anthropic-serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
-  --cds-font-size-title:1.75rem; --cds-font-size-heading:1.05rem; --cds-font-size-body:.875rem; --cds-font-size-caption:.75rem;
-  --cds-font-weight-medium:600; --cds-gap-xs:4px; --cds-gap-sm:8px; --cds-gap-md:12px; --cds-gap-lg:20px;
-  --cds-pad-md:12px; --cds-pad-lg:16px; --cds-radius:8px; --cds-ease-out:cubic-bezier(.2,.7,.2,1);
-}
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  color-scheme: dark; --color-fg:#e6e9ee; --color-fg-muted:#98a2b3; --color-bg:#12161c; --color-panel:#1b212a; --color-border-line:#2c3541;
-  --color-bad:#f97066; --c-aws:#6aa7e0; --c-cf:#e8a04a; --c-both:#76c083; } }
-:root[data-theme="dark"] {
-  color-scheme: dark; --color-fg:#e6e9ee; --color-fg-muted:#98a2b3; --color-bg:#12161c; --color-panel:#1b212a; --color-border-line:#2c3541;
-  --color-bad:#f97066; --c-aws:#6aa7e0; --c-cf:#e8a04a; --c-both:#76c083; }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-anthropic-sans); font-size: var(--cds-font-size-body); line-height: 1.45; }
-.wa { --rowh: 36px; display: grid; gap: var(--cds-gap-lg); max-width: 1600px; margin: 0 auto; padding: 22px max(16px, env(safe-area-inset-right, 0px)) 40px max(16px, env(safe-area-inset-left, 0px)); }
-.top { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
-h1 { margin: 0; font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); letter-spacing: -0.01em; }
-h2 { margin: 0 0 var(--cds-gap-xs); font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); }
-.takeaway { margin: var(--cds-gap-xs) 0 0; font-size: var(--cds-font-size-heading); line-height: 1.4; max-width: 62ch; }
-.sub { margin: var(--cds-gap-xs) 0 0; color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
-button, input, select { font: inherit; }
-.btn { padding: 7px 12px; cursor: pointer; color: var(--color-fg); background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); }
-.btn:hover { border-color: var(--color-fg-muted); }
-.layout { display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); gap: var(--cds-gap-lg); align-items: start; }
-.filters { position: sticky; top: 12px; display: grid; gap: var(--cds-gap-md); padding: var(--cds-pad-md); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); background: var(--color-panel); max-height: calc(100vh - 2rem); overflow: auto; }
-fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; min-width: 0; }
-legend { padding: 0; font-size: var(--cds-font-size-caption); letter-spacing: .06em; text-transform: uppercase; color: var(--color-fg-muted); display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 2px; }
-.lnk { all: unset; cursor: pointer; font-size: var(--cds-font-size-caption); letter-spacing: 0; text-transform: none; color: var(--color-fg-muted); text-decoration: underline dotted; }
-.lnk:hover, .lnk:focus-visible { color: var(--color-fg); }
-.opt { display: flex; align-items: center; gap: 8px; padding: 3px 2px; cursor: pointer; min-width: 0; }
-.opt input { margin: 0; flex: none; width: 15px; height: 15px; }
-.opt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--dotc); }
-input[type=search] { width: 100%; padding: 7px 9px; color: var(--color-fg); background: var(--color-bg); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); }
-.opts-scroll { max-height: 11rem; overflow: auto; display: grid; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: var(--cds-gap-sm); }
-.card { all: unset; box-sizing: border-box; cursor: pointer; display: grid; gap: 2px; padding: var(--cds-pad-md); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); background: var(--color-panel); position: relative; overflow: hidden; }
-.card::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--dotc, var(--color-border-line)); }
-.card:hover { border-color: var(--color-fg-muted); }
-.card:focus-visible { outline: 2px solid var(--color-fg); outline-offset: 2px; }
-.card.on { border-color: var(--color-fg); box-shadow: inset 0 0 0 1px var(--color-fg); }
-.card .k { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); letter-spacing: .04em; text-transform: uppercase; }
-.card .v { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.card.none { background: color-mix(in srgb, var(--color-bad) 9%, var(--color-panel)); border-color: color-mix(in srgb, var(--color-bad) 45%, var(--color-border-line)); }
-.card.none .v { color: var(--color-bad); }
-.panel { padding: var(--cds-pad-lg); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); background: var(--color-panel); min-width: 0; }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 var(--cds-gap-sm); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
-.legend span { display: inline-flex; align-items: center; gap: 6px; }
-.legend i { width: 10px; height: 10px; border-radius: 2px; background: var(--dotc); display: inline-block; }
-.charts { display: grid; gap: var(--cds-gap-md); }
-.bars { position: relative; min-height: 3rem; }
-.bars .msg { position: absolute; margin: 0; color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
-.brow { position: absolute; left: 0; right: 0; top: 0; height: var(--rowh); display: grid; grid-template-columns: minmax(5rem, 9.5rem) minmax(0, 1fr) minmax(7rem, 11.5rem); gap: 10px; align-items: center; }
-.blabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.track { display: flex; height: 18px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--color-border-line) 55%, transparent); }
-.seg { display: block; height: 100%; width: 0; flex: none; }
-.seg-aws { background: var(--c-aws); } .seg-cf { background: var(--c-cf); } .seg-both { background: var(--c-both); } .seg-none { background: var(--color-bad); }
-.bnum { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bnum b { color: var(--color-fg); font-weight: var(--cds-font-weight-medium); }
-@media (prefers-reduced-motion: no-preference) {
-  .brow { transition: transform .6s var(--cds-ease-out), opacity .45s ease; }
-  .seg { transition: width .6s var(--cds-ease-out); }
-}
-.tablewrap { overflow: auto; max-height: 26rem; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); }
-table.res { border-collapse: collapse; width: 100%; font-size: var(--cds-font-size-caption); }
-table.res th { position: sticky; top: 0; z-index: 1; text-align: left; padding: 7px 10px; background: var(--color-panel); color: var(--color-fg-muted); font-weight: var(--cds-font-weight-medium); letter-spacing: .04em; text-transform: uppercase; border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
-table.res td { padding: 6px 10px; border-bottom: 1px solid var(--color-border-line); vertical-align: top; max-width: 22rem; overflow-wrap: anywhere; }
-.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; color: #fff; white-space: nowrap; background: var(--dotc); }
-.note { margin: var(--cds-gap-xs) 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
-.s-aws { --dotc: var(--c-aws); } .s-cf { --dotc: var(--c-cf); } .s-both { --dotc: var(--c-both); } .s-none { --dotc: var(--color-bad); }
-@media (max-width: 860px) {
-  .layout { grid-template-columns: minmax(0, 1fr); }
-  .filters { position: static; max-height: none; }
-  .wa { --rowh: 52px; }
-  .brow { grid-template-columns: minmax(4.5rem, 7rem) minmax(0, 1fr); row-gap: 2px; }
-  .brow .bnum { grid-column: 1 / -1; text-align: left; }
-}
-</style>
-</head>
-<body>
-<div class="wa" id="wa">
-  <header class="top">
-    <div>
-      <h1>__TITLE__</h1>
-      <p class="takeaway" id="takeaway">—</p>
-      <p class="sub" id="sub"></p>
-    </div>
-    <div style="display:flex; gap:8px;">
-      <button type="button" class="btn" id="export">Export CSV</button>
-      <button type="button" class="btn" id="theme" aria-label="Toggle light and dark mode">Theme</button>
-    </div>
-  </header>
-  <div class="layout">
-    <aside class="filters" aria-label="Filters">
-      <input type="search" id="q" placeholder="Search name, host, account, ARN" aria-label="Search resources">
-      <fieldset>
-        <legend>Status</legend>
-        <label class="opt s-aws"><input type="checkbox" data-filter="statuses" value="AWS WAF"><i class="dot"></i><span>AWS WAF</span></label>
-        <label class="opt s-cf"><input type="checkbox" data-filter="statuses" value="Cloudflare WAF"><i class="dot"></i><span>Cloudflare WAF</span></label>
-        <label class="opt s-both"><input type="checkbox" data-filter="statuses" value="Both"><i class="dot"></i><span>Both</span></label>
-        <label class="opt s-none"><input type="checkbox" data-filter="statuses" value="No WAF"><i class="dot"></i><span>No WAF</span></label>
-      </fieldset>
-      <fieldset>
-        <legend>Coverage</legend>
-        <label class="opt"><input type="checkbox" id="via" checked><span>Count WAF via CloudFront</span></label>
-      </fieldset>
-      <fieldset>
-        <legend><span>Organization</span><span><button type="button" class="lnk" data-all="orgs">all</button> · <button type="button" class="lnk" data-none="orgs">none</button></span></legend>
-        <div class="opts-scroll" id="org-filter"></div>
-      </fieldset>
-      <fieldset>
-        <legend><span>Service</span><span><button type="button" class="lnk" data-all="services">all</button> · <button type="button" class="lnk" data-none="services">none</button></span></legend>
-        <div class="opts-scroll" id="service-filter"></div>
-      </fieldset>
-      <button type="button" class="btn" id="reset">Reset filters</button>
-    </aside>
-    <main style="display:grid; gap: var(--cds-gap-lg); min-width:0;">
-      <section class="cards" aria-label="Summary">
-        <button type="button" class="card" data-card="total"><span class="k">Total</span><b class="v" id="card-total">—</b></button>
-        <button type="button" class="card s-aws" data-card="AWS WAF"><span class="k">AWS WAF</span><b class="v" id="card-aws">—</b></button>
-        <button type="button" class="card s-cf" data-card="Cloudflare WAF"><span class="k">Cloudflare WAF</span><b class="v" id="card-cloudflare">—</b></button>
-        <button type="button" class="card s-both" data-card="Both"><span class="k">Both</span><b class="v" id="card-both">—</b></button>
-        <button type="button" class="card none s-none" data-card="No WAF"><span class="k">No WAF</span><b class="v" id="card-none">—</b></button>
-      </section>
-      <section class="charts">
-        <div class="panel">
-          <h2>Coverage by service</h2>
-          <p class="legend"><span class="s-aws"><i></i>AWS WAF</span><span class="s-cf"><i></i>Cloudflare WAF</span><span class="s-both"><i></i>Both</span><span class="s-none"><i></i>No WAF</span></p>
-          <div class="bars" id="chart-service" role="img" aria-label="Stacked bars of resources by WAF status for each service"></div>
-        </div>
-        <div class="panel">
-          <h2>Coverage by organization</h2>
-          <div class="bars" id="chart-org" role="img" aria-label="Stacked bars of resources by WAF status for each organization"></div>
-        </div>
-        <div class="panel">
-          <h2>Accounts with the most unprotected resources</h2>
-          <div class="bars" id="chart-account" role="img" aria-label="Stacked bars for the twelve accounts with the most resources without a WAF"></div>
-        </div>
-      </section>
-      <section class="panel">
-        <h2>Resources in this view</h2>
-        <div class="tablewrap"><table class="res">
-          <thead><tr><th>Status</th><th>Service</th><th>Name</th><th>Org</th><th>Account</th><th>Region</th><th>Host</th></tr></thead>
-          <tbody id="resource-rows"></tbody>
-        </table></div>
-        <p class="note" id="table-note">—</p>
-      </section>
-    </main>
-  </div>
-</div>
-<script id="report-data" type="application/json">__DATA__</script>
-<script>
-const DATA = JSON.parse(document.getElementById("report-data").textContent);
-const ROWS = DATA.rows;
-const $ = id => document.getElementById(id);
-const STATUSES = ["AWS WAF", "Cloudflare WAF", "Both", "No WAF"];
-const fmt = n => Number(n).toLocaleString();
-const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const uniq = key => [...new Set(ROWS.map(r => r[key]))].sort();
-const ORGS = uniq("org"), SERVICES = uniq("service");
-const state = { statuses: new Set(STATUSES), orgs: new Set(ORGS), services: new Set(SERVICES), via: true, q: "" };
-
-function statusOf(r) {
-  const aws = !!r.aws_waf_acl || (state.via && Number(r.via_has_waf) === 1);
-  const cf = Number(r.cloudflare_waf) === 1;
-  return aws && cf ? "Both" : aws ? "AWS WAF" : cf ? "Cloudflare WAF" : "No WAF";
-}
-function group(view, keyOf, labelOf) {
-  const groups = new Map();
-  view.forEach(r => {
-    const k = keyOf(r);
-    let g = groups.get(k);
-    if (!g) { g = { key: k, label: labelOf(r), aws: 0, cloudflare: 0, both: 0, none: 0, total: 0 }; groups.set(k, g); }
-    g.total++;
-    if (r.status === "AWS WAF") g.aws++; else if (r.status === "Cloudflare WAF") g.cloudflare++;
-    else if (r.status === "Both") g.both++; else g.none++;
-  });
-  return [...groups.values()]
-    .map(g => ({ ...g, covered_pct: Math.round((g.total - g.none) / g.total * 100) }))
-    .sort((a, b) => b.none - a.none || b.total - a.total || a.label.localeCompare(b.label));
-}
-function compute() {
-  const q = state.q.trim().toLowerCase();
-  const view = [];
-  ROWS.forEach((r, i) => {
-    const status = statusOf(r);
-    if (!state.statuses.has(status) || !state.orgs.has(r.org) || !state.services.has(r.service)) return;
-    if (q && !r.search_text.includes(q)) return;
-    view.push({ ...r, rid: i, status });
-  });
-  const s = { total: view.length, aws: 0, cloudflare: 0, both: 0, none: 0 };
-  view.forEach(r => { if (r.status === "AWS WAF") s.aws++; else if (r.status === "Cloudflare WAF") s.cloudflare++; else if (r.status === "Both") s.both++; else s.none++; });
-  s.none_pct = s.total ? Math.round(s.none / s.total * 100) : 0;
-  const order = { "No WAF": 0, "AWS WAF": 1, "Cloudflare WAF": 2, "Both": 3 };
-  return {
-    view, summary: s,
-    byService: group(view, r => r.service, r => r.service),
-    byOrg: group(view, r => r.org, r => r.org),
-    byAccount: group(view, r => r.account_id, r => r.account).slice(0, 12),
-    resources: [...view].sort((a, b) => order[a.status] - order[b.status] || a.service.localeCompare(b.service) || a.name.localeCompare(b.name)),
-  };
-}
-
-// ---- filters ----
-function buildList(id, values, group) {
-  $(id).replaceChildren(...values.map(v => {
-    const label = document.createElement("label"); label.className = "opt";
-    const box = document.createElement("input"); box.type = "checkbox"; box.value = v; box.dataset.filter = group;
-    const text = document.createElement("span"); text.textContent = v; text.title = v;
-    label.append(box, text); return label;
-  }));
-}
-buildList("org-filter", ORGS, "orgs");
-buildList("service-filter", SERVICES, "services");
-function syncControls() {
-  document.querySelectorAll("input[data-filter]").forEach(i => { i.checked = state[i.dataset.filter].has(i.value); });
-  $("via").checked = state.via;
-  const only = state.statuses.size === 1 ? [...state.statuses][0] : null;
-  document.querySelectorAll("[data-card]").forEach(c => {
-    const on = c.dataset.card === "total" ? state.statuses.size === STATUSES.length : only === c.dataset.card;
-    c.classList.toggle("on", on); c.setAttribute("aria-pressed", String(on));
-  });
-}
-document.addEventListener("change", e => {
-  const t = e.target;
-  if (t.matches("input[data-filter]")) {
-    state[t.dataset.filter] = new Set([...document.querySelectorAll(`input[data-filter="${t.dataset.filter}"]:checked`)].map(i => i.value));
-  } else if (t.id === "via") state.via = t.checked; else return;
-  render();
-});
-document.addEventListener("click", e => {
-  const card = e.target.closest("[data-card]");
-  if (card) {
-    const only = state.statuses.size === 1 ? [...state.statuses][0] : null;
-    state.statuses = (card.dataset.card === "total" || only === card.dataset.card) ? new Set(STATUSES) : new Set([card.dataset.card]);
-    render(); return;
-  }
-  const all = e.target.closest("[data-all]");
-  if (all) { state[all.dataset.all] = new Set(all.dataset.all === "orgs" ? ORGS : SERVICES); render(); return; }
-  const none = e.target.closest("[data-none]");
-  if (none) { state[none.dataset.none] = new Set(); render(); return; }
-  if (e.target.closest("#reset")) {
-    Object.assign(state, { statuses: new Set(STATUSES), orgs: new Set(ORGS), services: new Set(SERVICES), via: true, q: "" });
-    $("q").value = ""; render();
-  }
-});
-let timer = null;
-$("q").addEventListener("input", e => { clearTimeout(timer); const v = e.target.value; timer = setTimeout(() => { state.q = v; render(); }, 150); });
-
-// ---- charts: persistent rows so bars slide and resize instead of redrawing ----
-const SEGS = [["aws", "seg-aws", "AWS WAF"], ["cloudflare", "seg-cf", "Cloudflare WAF"], ["both", "seg-both", "Both"], ["none", "seg-none", "No WAF"]];
-function makeRow() {
-  const el = document.createElement("div"); el.className = "brow";
-  const label = document.createElement("span"); label.className = "blabel";
-  const track = document.createElement("div"); track.className = "track";
-  const segs = {};
-  SEGS.forEach(([f, c]) => { const s = document.createElement("i"); s.className = "seg " + c; s.style.width = "0%"; segs[f] = s; track.append(s); });
-  const num = document.createElement("span"); num.className = "bnum";
-  const none = document.createElement("b"), pct = document.createElement("span");
-  num.append(none, " no WAF · ", pct, " covered");
-  el.append(label, track, num);
-  return { el, label, segs, none, pct };
-}
-function makeChart(id) {
-  const el = $(id), rows = new Map();
-  const msg = document.createElement("p"); msg.className = "msg"; msg.textContent = "Nothing matches the current filters."; msg.hidden = true;
-  el.append(msg);
-  return data => {
-    const h = parseFloat(getComputedStyle($("wa")).getPropertyValue("--rowh")) || 36;
-    el.style.height = Math.max(data.length * h, 48) + "px";
-    msg.hidden = data.length > 0;
-    const max = Math.max(1, ...data.map(r => r.total)), seen = new Set();
-    data.forEach((r, i) => {
-      seen.add(r.key);
-      let item = rows.get(r.key);
-      if (!item) {
-        item = makeRow(); rows.set(r.key, item);
-        item.el.style.opacity = "0"; item.el.style.transform = `translateY(${i * h}px)`;
-        el.append(item.el); void item.el.offsetWidth;
-      }
-      item.label.textContent = r.label; item.label.title = r.label;
-      item.none.textContent = fmt(r.none); item.pct.textContent = r.covered_pct + "%";
-      item.el.style.opacity = "1"; item.el.style.transform = `translateY(${i * h}px)`;
-      SEGS.forEach(([f, , name]) => { item.segs[f].style.width = (r[f] / max * 100) + "%"; item.segs[f].title = `${name}: ${fmt(r[f])}`; });
-    });
-    for (const [k, item] of [...rows]) {
-      if (seen.has(k)) continue;
-      rows.delete(k); item.el.style.opacity = "0";
-      setTimeout(() => item.el.remove(), REDUCE ? 0 : 500);
-    }
-  };
-}
-const drawService = makeChart("chart-service"), drawOrg = makeChart("chart-org"), drawAccount = makeChart("chart-account");
-
-const PILL = { "AWS WAF": "s-aws", "Cloudflare WAF": "s-cf", "Both": "s-both", "No WAF": "s-none" };
-const LIMIT = 150;
-let current = null;
-function render() {
-  current = compute();
-  const { summary: s } = current;
-  syncControls();
-  ["total", "aws", "cloudflare", "both", "none"].forEach(k => { $("card-" + k).textContent = fmt(s[k]); });
-  $("takeaway").textContent = s.total
-    ? `${fmt(s.none)} of ${fmt(s.total)} public resources in this view (${s.none_pct}%) have no WAF in front of them.`
-    : "Nothing matches these filters.";
-  drawService(current.byService); drawOrg(current.byOrg); drawAccount(current.byAccount);
-  const body = $("resource-rows");
-  if (!current.resources.length) {
-    const tr = document.createElement("tr"), td = document.createElement("td");
-    td.colSpan = 7; td.textContent = "No resources match these filters."; tr.append(td); body.replaceChildren(tr);
-  } else {
-    body.replaceChildren(...current.resources.slice(0, LIMIT).map(r => {
-      const tr = document.createElement("tr");
-      const st = document.createElement("td"), pill = document.createElement("span");
-      pill.className = "pill " + (PILL[r.status] || ""); pill.textContent = r.status; st.append(pill); tr.append(st);
-      [r.service, r.name, r.org, r.account, r.region, r.host].forEach(v => { const td = document.createElement("td"); td.textContent = v || ""; tr.append(td); });
-      return tr;
-    }));
-  }
-  $("table-note").textContent = s.total > LIMIT
-    ? `Showing the first ${LIMIT} of ${fmt(s.total)} resources, No WAF first. Export CSV for all of them.`
-    : "All resources in this view are listed, No WAF first.";
-}
-
-// ---- export and theme ----
-const csvCell = v => { const s = String(v ?? ""); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-$("export").addEventListener("click", () => {
-  const header = ["org", "account", "account_id", "region", "service", "name", "arn", "hostnames", "aws_waf_acl", "aws_waf_via_cloudfront", "cloudflare_zone", "cloudflare_record", "status"];
-  const lines = [header.join(",")].concat(current.view.map(r => [r.org, r.account, r.account_id, r.region, r.service, r.name, r.arn, r.hostnames, r.aws_waf_acl, r.via_cloudfront, r.cloudflare_zone, r.cloudflare_record, r.status].map(csvCell).join(",")));
-  const url = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
-  const a = document.createElement("a"); a.href = url; a.download = "waf-coverage-filtered.csv"; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
-function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem("waf-theme", t); } catch (e) {} }
-let saved = null; try { saved = localStorage.getItem("waf-theme"); } catch (e) {}
-if (saved) document.documentElement.dataset.theme = saved;
-$("theme").addEventListener("click", () => {
-  const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-  setTheme(dark ? "light" : "dark");
-});
-$("sub").textContent = "Public AWS resources matched to AWS WAF and Cloudflare WAF · generated " + new Date(DATA.generated_at).toLocaleString();
-render();
-</script>
-</body>
-</html>
-"""
+_DASHBOARD_TEMPLATE = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")

@@ -1,0 +1,64 @@
+{
+  "filters": [],
+  "charts": [
+    {
+      "title": "S3 storage by organization (TB)",
+      "group": "org",
+      "value": "storage_tb"
+    },
+    {
+      "title": "Largest accounts (TB)",
+      "group": "account_id",
+      "value": "storage_tb",
+      "limit": 12
+    }
+  ],
+  "subtitle": "Latest S3 Storage Lens export per organization, summed per account.",
+  "cards": [
+    {
+      "label": "Total S3 (TB)",
+      "agg": "sum",
+      "key": "storage_tb",
+      "decimals": 2
+    },
+    {
+      "label": "Organizations",
+      "agg": "distinct",
+      "key": "org"
+    },
+    {
+      "label": "Accounts",
+      "agg": "count"
+    }
+  ],
+  "columns": [
+    {
+      "key": "org",
+      "label": "Org"
+    },
+    {
+      "key": "account_id",
+      "label": "Account ID"
+    },
+    {
+      "key": "storage_tb",
+      "label": "S3 storage (TB)",
+      "kind": "num"
+    },
+    {
+      "key": "share_pct",
+      "label": "Share of org (%)",
+      "kind": "num"
+    },
+    {
+      "key": "export_date",
+      "label": "Export date"
+    }
+  ],
+  "facets": [
+    {
+      "key": "org",
+      "label": "Organization"
+    }
+  ]
+}

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from anvil.processors._output import report_files
 from anvil.processors._report_common import (
     collect_task_results,
     dicts,
@@ -67,12 +68,11 @@ def run(
         raise RuntimeError(
             "sso_permissions_report output must be a path for the HTML page"
         )
-    explorer_path.parent.mkdir(parents=True, exist_ok=True)
-    explorer_path.write_text(render_explorer(data), encoding="utf-8")
-    json_path.write_text(
-        json.dumps({"data": data, "collection_errors": errors}, indent=2),
-        encoding="utf-8",
-    )
+    with report_files(explorer_path, with_json=True) as (report, companion):
+        report.write(render_explorer(data))
+        json.dump({"data": data, "collection_errors": errors}, companion, indent=2)
+        explorer_path = Path(report.name)
+        json_path = Path(companion.name)
     __LOGGER__.info(
         f"Wrote the Permissions Explorer for {len(data)} target(s) to {explorer_path}"
     )
