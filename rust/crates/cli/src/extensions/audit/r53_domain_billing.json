@@ -1,0 +1,102 @@
+{
+  "filters": [
+    {
+      "key": "f_no_renew",
+      "label": "Auto-renew off"
+    },
+    {
+      "key": "f_expiring",
+      "label": "Expiring ≤ __DAYS__ days"
+    }
+  ],
+  "charts": [
+    {
+      "title": "Latest billed by organization (USD)",
+      "group": "org",
+      "value": "cost"
+    },
+    {
+      "title": "Domains by account",
+      "group": "account",
+      "limit": 12
+    }
+  ],
+  "subtitle": "Registered Route 53 domains with their latest billed price and expiry.",
+  "cards": [
+    {
+      "label": "Domains",
+      "agg": "count"
+    },
+    {
+      "label": "Accounts with domains",
+      "agg": "distinct",
+      "key": "account_id"
+    },
+    {
+      "label": "Latest billed (USD)",
+      "agg": "sum",
+      "key": "cost",
+      "decimals": 2
+    },
+    {
+      "label": "Auto-renew off",
+      "agg": "true",
+      "key": "f_no_renew",
+      "tone": "warn",
+      "filter": "f_no_renew"
+    },
+    {
+      "label": "Expiring ≤ __DAYS__ days",
+      "agg": "true",
+      "key": "f_expiring",
+      "tone": "bad",
+      "filter": "f_expiring"
+    }
+  ],
+  "columns": [
+    {
+      "key": "org",
+      "label": "Org"
+    },
+    {
+      "key": "account",
+      "label": "Account"
+    },
+    {
+      "key": "account_id",
+      "label": "Account ID"
+    },
+    {
+      "key": "domain",
+      "label": "Domain"
+    },
+    {
+      "key": "auto_renew",
+      "label": "Auto-renew"
+    },
+    {
+      "key": "expiry",
+      "label": "Expires"
+    },
+    {
+      "key": "days_to_expiry",
+      "label": "Days left",
+      "kind": "num"
+    },
+    {
+      "key": "last_bill_date",
+      "label": "Last billed"
+    },
+    {
+      "key": "cost",
+      "label": "Latest price (USD)",
+      "kind": "num"
+    }
+  ],
+  "facets": [
+    {
+      "key": "org",
+      "label": "Organization"
+    }
+  ]
+}
