@@ -1,0 +1,45 @@
+schema_version: 2
+max_parallel_targets: 2
+
+# Replace the profile and target IDs. Keep the Azure and Cloudflare targets you
+# want to test. Each include list selects IDs for that target's provider.
+targets:
+  - name: aws
+    provider:
+      name: aws
+      mode: accounts
+      options:
+        profile: my-aws-profile
+    include:
+      - '123456789012'
+    regions:
+      - us-east-1
+    dry_run: true
+    tasks:
+      - name: count_vpc
+
+  - name: azure
+    provider:
+      name: azure
+      mode: subscriptions
+    include:
+      - 11111111-2222-3333-4444-555555555555
+    regions:
+      - eastus
+    dry_run: true
+    tasks:
+      - name: count_resource_groups
+
+  - name: cloudflare
+    provider:
+      name: cloudflare
+      mode: accounts
+      options:
+        api_token_env: CLOUDFLARE_API_TOKEN
+    include:
+      - '11111111111111111111111111111111'
+    regions:
+      - global
+    dry_run: true
+    tasks:
+      - name: list_account_member
