@@ -1,0 +1,15 @@
+usage: anvil list [-h] [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                  [--tasks [TASK ...]] [--processors [PROCESSOR ...]]
+                  [--providers] [--detail]
+
+options:
+  -h, --help            show this help message and exit
+  --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
+                        Logging verbosity
+  --tasks [TASK ...]    List available tasks, or show detail for one task with
+                        --detail
+  --processors [PROCESSOR ...]
+                        List available processors, or show detail for one
+                        processor with --detail
+  --providers           List available providers
+  --detail              Show detailed documentation for one task or processor

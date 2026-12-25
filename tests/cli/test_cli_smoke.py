@@ -111,6 +111,7 @@ def test_write_run_results_uses_config_stem_and_run_id_directories(monkeypatch):
             SimpleNamespace(
                 target_name="org2",
                 provider="aws",
+                provider_engine="python",
                 generated_at="2026-04-30T00:00:00+00:00",
                 dry_run=True,
                 entities=[],
@@ -137,7 +138,10 @@ def test_write_run_results_uses_config_stem_and_run_id_directories(monkeypatch):
         assert written_results.run_dir == run_dir
         assert written_results.summary_path == summary_path
         assert written_results.jsonl_path == jsonl_path
-        assert written_results.summary == {"state": "completed_success"}
+        assert written_results.summary == {
+            "state": "completed_success",
+            "engine": "python",
+        }
         assert written_results.target_result_paths == {"org2": target_path}
         assert written_results.target_file_count == 1
         assert written_results.jsonl_record_count == 0
@@ -303,6 +307,7 @@ def test_build_rerun_targets_narrows_entities_regions_and_task_dependencies():
                 "task_id": "cleanup",
                 "task_name": "cleanup",
                 "status": "error",
+                "dry_run": True,
             },
             {
                 "record_type": "entity",
@@ -318,12 +323,14 @@ def test_build_rerun_targets_narrows_entities_regions_and_task_dependencies():
     assert targets[0].include == ["111111111111"]
     assert targets[0].exclude is None
     assert targets[0].regions == ["us-west-2"]
+    assert targets[0].dry_run is True
     assert targets[0].tasks == [
         {"name": "inventory"},
         {"name": "cleanup", "depends_on": ["inventory"]},
     ]
     assert targets[1].include == ["222222222222"]
     assert targets[1].regions == ["us-east-1", "us-west-2"]
+    assert targets[1].dry_run is False
     assert targets[1].tasks == [
         {"name": "inventory"},
         {"name": "cleanup", "depends_on": ["inventory"]},
@@ -576,6 +583,42 @@ def test_run_configured_post_processors_runs_successful_targets(monkeypatch):
     assert seen["context"].target_name == "org-a"
     assert seen["context"].target_result == target_result_payload
     assert seen["context"].target_metadata == {"team": "security"}
+
+
+def test_processor_failure_preserves_engine(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from anvil import processor_loader
+    from anvil.descriptors import TargetDescriptor
+
+    def fail(**kwargs):
+        raise RuntimeError("fixture failure")
+
+    monkeypatch.setattr(processor_loader, "load_processor_callable", lambda name: fail)
+    target = TargetDescriptor(
+        name="org-a",
+        provider="aws",
+        mode="organization",
+        post_run=[{"processor": "summary_markdown"}, {"processor": "html_report"}],
+    )
+    result = SimpleNamespace(
+        target_name="org-a", has_failures=False, to_dict=lambda: {"target": "org-a"}
+    )
+    path = tmp_path / "summary.json"
+    with pytest.raises(RuntimeError, match="fixture failure"):
+        processor_loader.run_configured_post_processors(
+            targets=[target],
+            target_results=[result],
+            run_dir=tmp_path,
+            summary_path=path,
+            summary={"targets": [{"target": "org-a"}]},
+            target_result_paths={"org-a": tmp_path / "org-a.json"},
+        )
+    assert json.loads(path.read_bytes())["targets"][0]["processors"] == [
+        {"name": "summary_markdown", "processor_engine": "python", "status": "error"},
+        {"name": "html_report", "processor_engine": None, "status": "skipped"},
+    ]
 
 
 def test_run_configured_post_processors_skips_failed_targets(monkeypatch):

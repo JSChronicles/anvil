@@ -70,7 +70,7 @@ def test_load_config_descriptors_reads_run_controls_and_post_run():
                 _target(
                     provider_name="aws",
                     mode="organization",
-                    max_parallel_regions=4,
+                    max_parallel_regions=8,
                     post_run=[
                         {
                             "processor": "security_summary",
@@ -84,7 +84,7 @@ def test_load_config_descriptors_reads_run_controls_and_post_run():
     )
 
     assert loaded.max_parallel_targets == 3
-    assert loaded.targets[0].max_parallel_regions == 4
+    assert loaded.targets[0].max_parallel_regions == 8
     assert loaded.targets[0].post_run == [
         {
             "processor": "security_summary",
@@ -411,7 +411,7 @@ def test_validate_config_schema_rejects_invalid_post_run_output():
         )
 
 
-@pytest.mark.parametrize("max_parallel_regions", [True, 0, 5])
+@pytest.mark.parametrize("max_parallel_regions", [True, 0, 9])
 def test_validate_config_schema_rejects_invalid_max_parallel_regions(
     max_parallel_regions,
 ):

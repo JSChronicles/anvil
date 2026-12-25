@@ -1,0 +1,32 @@
+usage: anvil run [-h] --config-file CONFIG_FILE [CONFIG_FILE ...]
+                 [--include INCLUDE [INCLUDE ...] |
+                 --exclude EXCLUDE [EXCLUDE ...]]
+                 [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                 [--progress {auto,bar,off}] [--engine {python,rust}]
+                 [--dependencies {auto,check,off}] [--dry-run] [--benchmark]
+
+options:
+  -h, --help            show this help message and exit
+  --config-file CONFIG_FILE [CONFIG_FILE ...]
+                        Path(s) to schema_version: 2 YAML config file(s)
+                        defining provider targets
+  --include INCLUDE [INCLUDE ...]
+                        Narrow the configured target set to specific provider
+                        target IDs; mutually exclusive with --exclude
+  --exclude EXCLUDE [EXCLUDE ...]
+                        Discovery-config only: exclude discovered provider
+                        target IDs; mutually exclusive with --include
+  --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
+                        Logging verbosity
+  --progress {auto,bar,off}
+                        show target progress automatically, force the live
+                        bar, or disable it
+  --engine {python,rust}
+                        Select the Python engine or experimental Rust support
+                        for AWS, Azure, Datadog, and GCP.
+  --dependencies {auto,check,off}
+                        Install missing Python extras in a private cache,
+                        check only, or skip provider dependency preparation.
+  --dry-run             Run without making changes
+  --benchmark           Include diagnostic phase timings in result JSON. This
+                        can significantly increase output size.

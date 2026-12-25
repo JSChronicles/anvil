@@ -13,20 +13,22 @@ import os
 import shlex
 import shutil
 import sys
+import time
 import warnings
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
-from importlib import metadata as importlib_metadata
 from importlib import util as importlib_util
 from pathlib import Path
 from typing import Protocol
 
 import yaml
-from rich.console import Console
-from rich.logging import RichHandler
-
+from anvil._cli_launcher import package_version as _package_version
 from anvil._components import DiscoveryIssue as DiscoveryIssue
-from anvil.benchmark import BenchmarkRecorder
+from anvil._rust_catalog import select_tasks as select_native_tasks
+from anvil._rust_catalog import task_listing as native_task_listing
+from anvil import _cancellation
+from anvil.execution_journal import current_run, recording
 from anvil.descriptors import LoadedConfig, TargetDescriptor
 from anvil.filename_utils import safe_filename_component
 from anvil.processor_loader import (
@@ -40,26 +42,25 @@ from anvil.processor_loader import (
     run_processors,
 )
 from anvil.processor_validation import processor_validation_errors
-from anvil.provider_profiles import ProviderProfileConfig
 from anvil.provider_loader import (
     ProviderDescriptor,
     discover_providers,
     list_providers,
     load_provider,
 )
+from anvil.provider_profiles import ProviderProfileConfig
 from anvil.providers.base import validate_provider_contract
 from anvil.result_query import (
     ResultFilters,
     build_rerun_targets,
     config_file_for_failure_records,
-    failure_records,
     format_records_jsonl,
     format_records_table,
     jsonl_path_for_run,
     parse_fields,
     project_records,
     query_result_records,
-    write_jsonl_records,
+    render_records_in_rust,
 )
 from anvil.results import EngineResult, EngineState
 from anvil.runner import run_auth_checks, run_multiple_targets
@@ -134,8 +135,12 @@ class DiscoveryIssueDescriptor(Protocol):
 
 
 def _load_targets_from_config_file(path: Path) -> LoadedConfig:
+    return load_config_descriptors(config=_validated_config(path))
+
+
+def _validated_config(path: Path) -> dict:
     """
-    Load and validate target descriptors from a YAML config file.
+    Read the YAML once for dependency discovery and descriptor loading.
     """
     __LOGGER__.debug(f"Loading config from {path}")
 
@@ -146,7 +151,14 @@ def _load_targets_from_config_file(path: Path) -> LoadedConfig:
         raw = yaml.safe_load(handle) or {}
 
     validate_config_schema(config=raw)
-    return load_config_descriptors(config=raw)
+    return raw
+
+
+def _execution_config(path: Path, args: argparse.Namespace) -> LoadedConfig:
+    configs = getattr(args, "validated_configs", None)
+    if configs is None:
+        return _load_targets_from_config_file(path)
+    return load_config_descriptors(config=configs[path])
 
 
 def _validate_cli_overrides(
@@ -198,9 +210,18 @@ def _build_run_id() -> str:
 
 
 def _create_results_run_dir(*, config_file: Path) -> Path:
-    run_dir = Path.cwd() / "results" / config_file.stem / _build_run_id()
-    run_dir.mkdir(parents=True)
-    return run_dir
+    parent = Path.cwd() / "results" / config_file.stem
+    run_id = _build_run_id()
+    run_dir = parent / run_id
+    suffix = 1
+    while True:
+        try:
+            run_dir.mkdir(parents=True)
+        except FileExistsError:
+            run_dir = parent / f"{run_id}-{suffix}"
+            suffix += 1
+        else:
+            return run_dir
 
 
 def _target_result_file_path(*, target_results_dir: Path, target_name: str) -> Path:
@@ -216,56 +237,59 @@ def _target_result_file_path(*, target_results_dir: Path, target_name: str) -> P
 
 
 def _write_run_results(
-    *, config_file: Path, engine_result: EngineResult
+    *,
+    config_file: Path,
+    engine_result: EngineResult,
+    engine: str = "python",
+    dependency_seconds: float = 0.0,
+    target_engines: dict[str, str] | None = None,
 ) -> WrittenRunResults:
-    run_dir = _create_results_run_dir(config_file=config_file)
+    journal = current_run.get()
+    if journal is None:
+        with recording(_create_results_run_dir(config_file=config_file), config_file):
+            return _write_run_results(
+                config_file=config_file,
+                engine_result=engine_result,
+                engine=engine,
+                dependency_seconds=dependency_seconds,
+                target_engines=target_engines,
+            )
+    run_dir = journal.directory
     target_results_dir = run_dir / "targets"
     target_results_dir.mkdir()
-
-    recorder = BenchmarkRecorder(enabled=engine_result.benchmark is not None)
     target_files: list[dict[str, object]] = []
     target_result_paths: dict[str, Path] = {}
-
-    for target_result in engine_result.target_results:
+    for index, target_result in enumerate(engine_result.target_results):
         result_file = _target_result_file_path(
             target_results_dir=target_results_dir, target_name=target_result.target_name
         )
         target_result_paths[target_result.target_name] = result_file
-
-        with recorder.phase("serialization_seconds"):
-            target_json = json.dumps(target_result.to_dict(), indent=2)
-        target_serialize_seconds = recorder.pop("serialization_seconds")
-
-        with recorder.phase("write_seconds"):
-            with result_file.open("w", encoding="utf-8") as handle:
-                handle.write(target_json)
-        target_write_seconds = recorder.pop("write_seconds")
-        if recorder.enabled:
-            target_files.append(
-                {
-                    "target": target_result.target_name,
-                    "serialization_seconds": target_serialize_seconds,
-                    "write_seconds": target_write_seconds,
-                    "bytes": len(target_json.encode("utf-8")),
-                }
-            )
-
+        selected = (
+            target_engines[target_result.target_name]
+            if target_engines is not None
+            else engine
+        )
+        journal.remaining(index, target_result, selected)
+        target_files.append(journal.write_target(result_file, target_result, selected))
     if engine_result.benchmark is not None:
+        engine_result.benchmark["dependency_preparation_seconds"] = dependency_seconds
         engine_result.benchmark["result_write"] = {"target_files": target_files}
-
     jsonl_path = jsonl_path_for_run(run_dir=run_dir)
-    jsonl_record_count = write_jsonl_records(
-        path=jsonl_path,
-        target_results=engine_result.target_results,
-        config_file=config_file,
-    )
+    jsonl_record_count = journal.total
 
     summary = engine_result.build_summary()
+    summary["engine"] = engine
+    if target_engines is not None:
+        summary["target_engines"] = target_engines
+    if journal.pending:
+        summary["total_unfinished_entities"] = len(journal.pending)
     summary_path = run_dir / "summary.json"
 
     summary_json = json.dumps(summary, indent=2)
-    with summary_path.open("w", encoding="utf-8") as handle:
-        handle.write(summary_json)
+    staged = summary_path.with_suffix(".tmp")
+    staged.write_text(summary_json, encoding="utf-8")
+    staged.replace(summary_path)
+    journal.finalized = True
 
     __LOGGER__.info(
         f"Wrote run results to {run_dir}: summary={summary_path}, "
@@ -288,6 +312,7 @@ def _summary_has_queryable_failures(summary: dict[str, object]) -> bool:
     for key in (
         "total_failed_entities",
         "total_interrupted_entities",
+        "total_unfinished_entities",
         "total_failed_tasks",
     ):
         value = summary.get(key)
@@ -324,6 +349,9 @@ def _execute_targets(
     args: argparse.Namespace,
     cli_include: list[str] | None,
     cli_exclude: list[str] | None,
+    rust_scheduler: bool = False,
+    mixed_rust_targets: frozenset[str] = frozenset(),
+    rust_aws_tasks: tuple[tuple[str, str], ...] = (),
 ) -> EngineResult:
     """Execute targets with the configured terminal progress renderer.
 
@@ -333,6 +361,9 @@ def _execute_targets(
         args: Parsed CLI arguments containing execution controls.
         cli_include: Optional CLI include override.
         cli_exclude: Optional CLI exclude override.
+        rust_scheduler: Use Rust scheduling for the prepared provider targets.
+        mixed_rust_targets: Configured target names routed to Rust.
+        rust_aws_tasks: Python task names and scopes used by native AWS.
 
     Returns:
         Aggregated engine results for the configured targets.
@@ -349,6 +380,9 @@ def _execute_targets(
             cli_include=cli_include,
             cli_exclude=cli_exclude,
             benchmark_enabled=getattr(args, "benchmark", False),
+            rust_scheduler=rust_scheduler,
+            mixed_rust_targets=mixed_rust_targets,
+            rust_aws_tasks=rust_aws_tasks,
         )
 
     with terminal_progress:
@@ -360,42 +394,219 @@ def _execute_targets(
             cli_exclude=cli_exclude,
             benchmark_enabled=getattr(args, "benchmark", False),
             progress_callback=terminal_progress.handle,
+            rust_scheduler=rust_scheduler,
+            mixed_rust_targets=mixed_rust_targets,
+            rust_aws_tasks=rust_aws_tasks,
         )
 
 
 def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> int:
-    loaded_config: LoadedConfig = _load_targets_from_config_file(config_file)
-    _validate_cli_overrides(loaded_config=loaded_config, args=args)
+    loaded_config = None
+    rust_plan = None
+    target_engines = None
+    from anvil._native_extensions import uses_native_aws_task
 
-    engine_result = _execute_targets(
-        targets=loaded_config.targets,
-        max_parallel_targets=loaded_config.max_parallel_targets,
-        args=args,
-        cli_include=args.include,
-        cli_exclude=args.exclude,
-    )
-    written_results = _write_run_results(
-        config_file=config_file, engine_result=engine_result
-    )
-    run_configured_post_processors(
-        targets=loaded_config.targets,
-        target_results=engine_result.target_results,
-        run_dir=written_results.run_dir,
-        summary_path=written_results.summary_path,
-        summary=written_results.summary,
-        target_result_paths=written_results.target_result_paths,
-    )
+    if getattr(args, "engine", "python") == "rust" or (
+        getattr(args, "auto_engine", False) and uses_native_aws_task(config_file)
+    ):
+        from anvil._rust_engine import plan_workflow
+
+        rust_plan = plan_workflow(config_file)
+        if rust_plan.compatibility_reason:
+            __LOGGER__.info(
+                "Using the Python engine for %s", rust_plan.compatibility_reason
+            )
+
+    using_rust = rust_plan is not None and rust_plan.compatibility_reason is None
+    prepared_rust = rust_plan is not None and rust_plan.prepared_providers
+    if (
+        rust_plan is not None
+        and using_rust
+        and not prepared_rust
+        and not rust_plan.mixed
+    ):
+        _prepare_dependencies(args, {"aws"} if rust_plan.python_tasks else set())
+    with ExitStack() as stack:
+        if (
+            rust_plan is not None
+            and using_rust
+            and not prepared_rust
+            and not rust_plan.mixed
+        ):
+            from anvil._rust_engine import run_rust_workflow
+
+            if rust_plan.has_post_run:
+                loaded_config = _load_targets_from_config_file(config_file)
+            journal = stack.enter_context(
+                recording(_create_results_run_dir(config_file=config_file), config_file)
+            )
+            engine_result = run_rust_workflow(
+                config_file=config_file,
+                include=args.include,
+                exclude=args.exclude,
+                dry_run=args.dry_run,
+                benchmark=args.benchmark,
+                python_tasks=rust_plan.python_tasks,
+                retain_results=rust_plan.has_post_run,
+                terminal_progress=getattr(args, "terminal_progress", None),
+            )
+            written_results = _write_run_results(
+                dependency_seconds=getattr(args, "dependency_seconds", 0.0),
+                config_file=config_file,
+                engine_result=engine_result,
+                engine="rust",
+            )
+        else:
+            loaded_config = _execution_config(config_file, args)
+            _validate_cli_overrides(loaded_config=loaded_config, args=args)
+            if not hasattr(args, "validated_configs"):
+                _prepare_dependencies(
+                    args,
+                    {
+                        target.provider
+                        for target in loaded_config.targets
+                        if not (
+                            target.provider == "aws"
+                            and using_rust
+                            and rust_plan is not None
+                            and not rust_plan.python_tasks
+                        )
+                    },
+                )
+            mixed_rust_targets = frozenset()
+            if rust_plan is not None and rust_plan.mixed:
+                from anvil._rust_engine import RUST_PROVIDERS
+
+                mixed_rust_targets = frozenset(
+                    target.name
+                    for target in loaded_config.targets
+                    if target.provider in RUST_PROVIDERS
+                )
+                target_engines = _target_engines(
+                    loaded_config.targets, mixed_rust_targets
+                )
+            journal = stack.enter_context(
+                recording(_create_results_run_dir(config_file=config_file), config_file)
+            )
+            engine_result = _execute_targets(
+                targets=loaded_config.targets,
+                max_parallel_targets=loaded_config.max_parallel_targets,
+                args=args,
+                cli_include=args.include,
+                cli_exclude=args.exclude,
+                rust_scheduler=prepared_rust,
+                mixed_rust_targets=mixed_rust_targets,
+                rust_aws_tasks=rust_plan.python_tasks if rust_plan is not None else (),
+            )
+            written_results = _write_run_results(
+                dependency_seconds=getattr(args, "dependency_seconds", 0.0),
+                config_file=config_file,
+                engine_result=engine_result,
+                engine=_combined_engine(target_engines)
+                if target_engines is not None
+                else "rust"
+                if using_rust
+                else "python",
+                target_engines=target_engines,
+            )
+        cancellation = _cancellation.current.get()
+        cancelled = engine_result.state is EngineState.CANCELLED or (
+            cancellation is not None and cancellation.is_set()
+        )
+        if loaded_config is not None and not cancelled:
+            run_configured_post_processors(
+                targets=loaded_config.targets,
+                target_results=engine_result.target_results,
+                run_dir=written_results.run_dir,
+                summary_path=written_results.summary_path,
+                summary=written_results.summary,
+                target_result_paths=written_results.target_result_paths,
+            )
+    if journal.pending:
+        __LOGGER__.warning(
+            f"Incomplete execution. Retained {journal.directory / 'execution.jsonl'}"
+        )
     if _summary_has_queryable_failures(written_results.summary):
         _print_failure_followups(results_file=written_results.jsonl_path)
 
+    if cancelled:
+        return 130
     return 0 if engine_result.state is EngineState.COMPLETED_SUCCESS else 1
 
 
+def _target_engines(
+    targets: list[TargetDescriptor], rust_targets: frozenset[str]
+) -> dict[str, str]:
+    """Report the selected scheduler for each configured target."""
+    return {
+        target.name: "rust" if target.name in rust_targets else "python"
+        for target in targets
+    }
+
+
+def _combined_engine(target_engines: dict[str, str]) -> str:
+    engines = set(target_engines.values())
+    return next(iter(engines)) if len(engines) == 1 else "mixed"
+
+
+def _prepare_dependencies(args: argparse.Namespace, providers: set[str]) -> None:
+    """Activate only for the current command, including its Python worker children."""
+    if not providers or getattr(args, "dependencies", None) == "off":
+        args.dependency_seconds = 0.0
+        return
+    started = time.perf_counter()
+    from anvil._dependencies import prepare, worker_environment
+
+    directory = prepare(
+        providers,
+        getattr(args, "dependencies", None),
+        getattr(args, "terminal_progress", None) is not None,
+    )
+    if directory is not None:
+        from anvil._rust_engine import provider_worker
+
+        python, paths = worker_environment(directory)
+        previous = os.environ.get("PYTHONPATH")
+        sys.path.insert(0, paths[0])
+        args.dependency_scope.callback(sys.path.remove, paths[0])
+        token = provider_worker.set(python)
+        args.dependency_scope.callback(provider_worker.reset, token)
+        os.environ["PYTHONPATH"] = os.pathsep.join(paths)
+        if previous is None:
+            args.dependency_scope.callback(os.environ.pop, "PYTHONPATH", None)
+        else:
+            args.dependency_scope.callback(
+                os.environ.__setitem__, "PYTHONPATH", previous
+            )
+    args.dependency_seconds = time.perf_counter() - started
+
+
+def _prepare_python_configs(args: argparse.Namespace) -> None:
+    """Collect Python dependencies across a batch before starting the first target."""
+    if getattr(args, "dependencies", None) == "off":
+        return
+    providers = set()
+    args.validated_configs = {
+        path: _validated_config(path) for path in args.config_file
+    }
+    for config in args.validated_configs.values():
+        providers.update(
+            target["provider"]["name"].strip().lower() for target in config["targets"]
+        )
+    _prepare_dependencies(args, providers)
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    if getattr(args, "engine", None) == "python" and not getattr(
+        args, "auto_engine", False
+    ):
+        _prepare_python_configs(args)
     exit_code = 0
 
     for config_file in args.config_file:
         run_exit_code = _run_single_config_file(config_file=config_file, args=args)
+        if run_exit_code == 130:
+            return 130
         if run_exit_code != 0:
             exit_code = 1
 
@@ -403,10 +614,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_auth_check(args: argparse.Namespace) -> int:
+    if hasattr(args, "dependency_scope"):
+        _prepare_python_configs(args)
     overall_exit_code = 0
 
     for config_file in args.config_file:
-        loaded_config: LoadedConfig = _load_targets_from_config_file(config_file)
+        loaded_config = _execution_config(config_file, args)
         _validate_cli_overrides(loaded_config=loaded_config, args=args)
 
         engine_result: EngineResult = run_auth_checks(targets=loaded_config.targets)
@@ -437,6 +650,9 @@ def _cmd_validate_auth(args: argparse.Namespace) -> int:
         exclude=args.exclude,
         quiet=True,
     )
+    if hasattr(args, "dependency_scope"):
+        auth_args.dependency_scope = args.dependency_scope
+        auth_args.dependencies = args.dependencies
     return _cmd_auth_check(auth_args)
 
 
@@ -524,12 +740,22 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     if args.tasks is not None:
         if args.detail:
-            _print_single_detail(
-                descriptors=discover_tasks().tasks, name=args.tasks[0], label="task"
-            )
+            descriptors = discover_tasks().tasks
+            selected = select_native_tasks(descriptors, args.tasks, detail=True)
+            if selected is None:
+                _print_single_detail(
+                    descriptors=descriptors, name=args.tasks[0], label="task"
+                )
+            else:
+                print(_detail_text(descriptor=selected[0]))
             return 0
 
-        _print_grouped_listing(label="tasks", descriptors=list_tasks())
+        descriptors = list_tasks()
+        listing = native_task_listing(descriptors)
+        if listing is None:
+            _print_grouped_listing(label="tasks", descriptors=descriptors)
+        else:
+            print(listing, end="")
         return 0
 
     if getattr(args, "providers", False):
@@ -560,6 +786,9 @@ def _raise_validation_errors(errors: list[str]) -> None:
 def _select_task_descriptors(
     *, descriptors: list[TaskDescriptor], task_names: list[str]
 ) -> list[TaskDescriptor]:
+    selected = select_native_tasks(descriptors, task_names)
+    if selected is not None:
+        return selected
     available_names = {descriptor.name for descriptor in descriptors}
     unknown_names = [name for name in task_names if name not in available_names]
 
@@ -757,13 +986,6 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     if not args.quiet:
         _print_validation_summary(results)
     return 0 if all(result.succeeded for result in results) else 1
-
-
-def _package_version(distribution_name: str) -> str:
-    try:
-        return importlib_metadata.version(distribution_name)
-    except importlib_metadata.PackageNotFoundError:
-        return "unknown"
 
 
 def _module_available(module_name: str) -> bool:
@@ -979,7 +1201,7 @@ def _diagnostic_config_checks(args: argparse.Namespace) -> list[DiagnosticCheck]
 
     for config_file in args.config_file:
         try:
-            loaded_config = _load_targets_from_config_file(config_file)
+            loaded_config = _execution_config(config_file, args)
             _validate_cli_overrides(loaded_config=loaded_config, args=args)
         except Exception as error:
             checks.append(
@@ -1044,13 +1266,19 @@ def _result_filters_from_args(args: argparse.Namespace) -> ResultFilters:
 
 
 def _load_filtered_result_records(
-    args: argparse.Namespace, *, limit: int | None = None
+    args: argparse.Namespace,
+    *,
+    limit: int | None = None,
+    native: bool = False,
+    failures_only: bool = False,
 ) -> list[dict[str, object]]:
     return query_result_records(
         results_dir=Path.cwd() / "results",
         files=args.results_file,
         filters=_result_filters_from_args(args),
         limit=limit,
+        native=native,
+        failures_only=failures_only,
     )
 
 
@@ -1080,6 +1308,14 @@ def _emit_result_records(
     args: argparse.Namespace, records: list[dict[str, object]]
 ) -> None:
     fields = parse_fields(args.fields)
+    output_format = "json" if args.json else "jsonl" if args.jsonl else "table"
+    rendered = render_records_in_rust(
+        records, fields=fields, output_format=output_format
+    )
+    if rendered is not None:
+        if rendered:
+            print(rendered)
+        return
     _print_query_payload(
         records, fields=fields, output_json=args.json, output_jsonl=args.jsonl
     )
@@ -1174,7 +1410,7 @@ def _cmd_results(args: argparse.Namespace) -> int:
         _validate_results_rerun_args(args)
         return _cmd_results_rerun(args)
 
-    records = _load_filtered_result_records(args, limit=args.limit)
+    records = _load_filtered_result_records(args, limit=args.limit, native=True)
     _emit_result_records(args, records)
     return 0
 
@@ -1192,36 +1428,140 @@ def _cmd_results_processor(args: argparse.Namespace) -> int:
 
 
 def _cmd_results_rerun(args: argparse.Namespace) -> int:
-    records = _load_filtered_result_records(args)
-    failures = failure_records(records)
+    failures = _load_filtered_result_records(args, native=True, failures_only=True)
     if not failures:
         print("No matching failures to rerun.")
         return 0
 
+    if not args.dry_run and any(
+        record.get("recovery_state") == "unconfirmed"
+        and record.get("dry_run") is not True
+        for record in failures
+    ):
+        raise ValueError(
+            "Interrupted work may have changed resources. Review the affected entities and use --rerun --dry-run to preview them."
+        )
     records_by_config = config_file_for_failure_records(failures=failures)
 
     exit_code = 0
     for config_file, config_failures in records_by_config.items():
         loaded_config = _load_targets_from_config_file(config_file)
         rerun_targets = build_rerun_targets(
-            loaded_config=loaded_config, failures=config_failures
+            loaded_config=loaded_config, failures=config_failures, native=True
         )
         if not rerun_targets:
             print(f"No configured targets matched failures for {config_file}.")
             continue
 
-        engine_result = _execute_targets(
-            targets=rerun_targets,
-            max_parallel_targets=loaded_config.max_parallel_targets,
-            args=args,
-            cli_include=None,
-            cli_exclude=None,
+        # Older Python artifacts omit the engine. Preserve provenance per target
+        # before combining scopes from multiple result files.
+        rust_failure_targets = {
+            name
+            for record in config_failures
+            if record.get("engine") == "rust"
+            and isinstance(name := record.get("target"), str)
+        }
+        python_failure_targets = {
+            name
+            for record in config_failures
+            if record.get("engine") != "rust"
+            and isinstance(name := record.get("target"), str)
+        }
+        if conflicts := rust_failure_targets & python_failure_targets:
+            raise ValueError(
+                f"Conflicting failure engines for {', '.join(sorted(conflicts))}. "
+                "Select one run with --results-file."
+            )
+        rust_plan = None
+        if rust_failure_targets:
+            from anvil._rust_engine import plan_workflow
+
+            rust_plan = plan_workflow(config_file)
+        per_target = rust_plan is not None and (
+            rust_plan.mixed or bool(python_failure_targets)
         )
-        written_results = _write_run_results(
-            config_file=config_file, engine_result=engine_result
+        prepared_rust = (
+            rust_plan is not None and rust_plan.prepared_providers and not per_target
         )
+        target_engines = None
+        _prepare_dependencies(
+            args,
+            {
+                target.provider
+                for target in rerun_targets
+                if not (
+                    target.provider == "aws"
+                    and target.name in rust_failure_targets
+                    and rust_plan is not None
+                    and rust_plan.compatibility_reason is None
+                    and not rust_plan.python_tasks
+                )
+            },
+        )
+        with recording(_create_results_run_dir(config_file=config_file), config_file):
+            if (
+                rust_plan is not None
+                and rust_plan.compatibility_reason is None
+                and not prepared_rust
+                and not per_target
+            ):
+                from anvil._rust_engine import run_rust_rerun
+
+                engine_result = run_rust_rerun(
+                    targets=rerun_targets,
+                    max_parallel_targets=loaded_config.max_parallel_targets,
+                    plan=rust_plan,
+                    dry_run=args.dry_run,
+                    benchmark=args.benchmark,
+                    terminal_progress=getattr(args, "terminal_progress", None),
+                )
+                engine = "rust"
+            else:
+                mixed_rust_targets = frozenset()
+                if per_target:
+                    from anvil._rust_engine import RUST_PROVIDERS
+
+                    mixed_rust_targets = frozenset(
+                        target.name
+                        for target in rerun_targets
+                        if target.name in rust_failure_targets
+                        and target.provider in RUST_PROVIDERS
+                    )
+                    target_engines = _target_engines(rerun_targets, mixed_rust_targets)
+                if rust_plan is not None and rust_plan.compatibility_reason:
+                    __LOGGER__.info(
+                        "Using the Python engine for %s", rust_plan.compatibility_reason
+                    )
+                engine_result = _execute_targets(
+                    targets=rerun_targets,
+                    max_parallel_targets=loaded_config.max_parallel_targets,
+                    args=args,
+                    cli_include=None,
+                    cli_exclude=None,
+                    rust_scheduler=prepared_rust,
+                    mixed_rust_targets=mixed_rust_targets,
+                    rust_aws_tasks=rust_plan.python_tasks
+                    if rust_plan is not None
+                    else (),
+                )
+                engine = (
+                    _combined_engine(target_engines)
+                    if target_engines is not None
+                    else "rust"
+                    if prepared_rust
+                    else "python"
+                )
+            written_results = _write_run_results(
+                dependency_seconds=getattr(args, "dependency_seconds", 0.0),
+                config_file=config_file,
+                engine_result=engine_result,
+                engine=engine,
+                target_engines=target_engines,
+            )
         if _summary_has_queryable_failures(written_results.summary):
             _print_failure_followups(results_file=written_results.jsonl_path)
+        if engine_result.state is EngineState.CANCELLED:
+            return 130
         if engine_result.state is not EngineState.COMPLETED_SUCCESS:
             exit_code = 1
 
@@ -1286,6 +1626,15 @@ def _add_log_level_arg(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_dependencies_arg(parser: argparse.ArgumentParser, qualifier: str = "") -> None:
+    parser.add_argument(
+        "--dependencies",
+        choices=("auto", "check", "off"),
+        help=(qualifier + "install" if qualifier else "Install")
+        + " missing Python extras in a private cache, check only, or skip provider dependency preparation.",
+    )
+
+
 def _add_progress_arg(
     parser: argparse.ArgumentParser, *, rerun_only: bool = False
 ) -> None:
@@ -1322,6 +1671,9 @@ def _configure_cli_logging(
     """
 
     if interactive_progress_enabled(mode=progress_mode):
+        from rich.console import Console
+        from rich.logging import RichHandler
+
         console = Console(
             stderr=True,
             force_terminal=True if progress_mode is ProgressMode.BAR else None,
@@ -1399,7 +1751,8 @@ def _validate_list_args(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Anvil config-driven provider target processing runner"
+        prog="anvil",
+        description="Anvil config-driven provider target processing runner",
     )
     parser.add_argument(
         "--version", action="version", version=f"anvil {_package_version('anvil')}"
@@ -1413,6 +1766,13 @@ def main() -> None:
     _add_common_config_args(run_parser)
     _add_log_level_arg(run_parser)
     _add_progress_arg(run_parser)
+    run_parser.add_argument(
+        "--engine",
+        choices=("python", "rust"),
+        default="python",
+        help="Select the Python engine or experimental Rust support for AWS, Azure, Datadog, and GCP.",
+    )
+    _add_dependencies_arg(run_parser)
     run_parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -1463,6 +1823,7 @@ def main() -> None:
         "validate", help="Validate tasks, processors, providers, and authentication"
     )
     _add_log_level_arg(validate_parser)
+    _add_dependencies_arg(validate_parser, "With --auth, ")
     validate_parser.add_argument(
         "--tasks",
         nargs="*",
@@ -1532,6 +1893,7 @@ def main() -> None:
     )
     _add_log_level_arg(results_parser)
     _add_progress_arg(results_parser, rerun_only=True)
+    _add_dependencies_arg(results_parser, "With --rerun, ")
     _add_results_query_args(results_parser)
     results_parser.add_argument(
         "--rerun",
@@ -1566,10 +1928,33 @@ def main() -> None:
     )
     results_parser.set_defaults(func=_cmd_results)
 
+    cache_parser = subparsers.add_parser(
+        "cache", help="Manage Anvil's private Python provider cache"
+    )
+    cache_parser.add_argument(
+        "operation",
+        choices=("clean", "refresh", "gc"),
+        help="Remove inactive entries, refresh compatible entries, or collect stale entries",
+    )
+    cache_parser.add_argument(
+        "--days", type=_positive_int, help="Minimum unused days for gc (default: 30)"
+    )
+    cache_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview affected cache entries without changing them",
+    )
+    cache_parser.set_defaults(func=_cmd_cache, log_level="INFO")
     args = parser.parse_args()
 
     if not args.command:
         parser.error("the following arguments are required: command")
+    if args.command == "cache" and args.days is not None and args.operation != "gc":
+        cache_parser.error("--days requires cache gc")
+    if args.command == "results" and args.dependencies and not args.rerun:
+        results_parser.error("--dependencies requires --rerun")
+    if args.command == "validate" and args.dependencies and not args.auth:
+        validate_parser.error("--dependencies requires --auth")
     if args.command == "list":
         _validate_list_args(args, parser=list_parser)
     if args.command == "results" and args.rerun:
@@ -1586,6 +1971,33 @@ def main() -> None:
         results_parser.error("--output requires --processor")
     if args.command == "validate" and args.auth and args.config_file is None:
         validate_parser.error("--config-file is required with --auth")
+    _execute_command(args, args.func)
+
+
+def _cmd_cache(args: argparse.Namespace) -> int:
+    from anvil._dependencies import manage_cache
+
+    return manage_cache(args.operation, dry_run=args.dry_run, days=args.days)
+
+
+def _dispatch_native(handler: Callable[[argparse.Namespace], int]) -> None:
+    """Invoke the handler selected by Rust with parsed arguments."""
+    sys.argv[0] = __file__
+    values = json.loads(os.environ.pop("ANVIL_CLI_ARGUMENTS"))
+    for name in ("config_file", "results_file"):
+        if values.get(name) is not None:
+            values[name] = [Path(value) for value in values[name]]
+    if values.get("results_dir") is not None:
+        values["results_dir"] = Path(values["results_dir"])
+    for name in ("limit", "days"):
+        if values.get(name) is not None:
+            values[name] = int(values[name])
+    _execute_command(argparse.Namespace(**values), handler)
+
+
+def _execute_command(
+    args: argparse.Namespace, handler: Callable[[argparse.Namespace], int]
+) -> None:
     log_level = (
         "CRITICAL"
         if args.command == "validate" and getattr(args, "quiet", False)
@@ -1604,6 +2016,7 @@ def main() -> None:
     )
     # Suppress repeated botocore SSO cache reads at INFO while keeping Anvil INFO logs.
     logging.getLogger("botocore.tokens").setLevel(logging.WARNING)
+    logging.getLogger("botocore.credentials").setLevel(logging.WARNING)
     # Provider SDK INFO logs include credential probing and HTTP request details.
     # httpx backs the Cloudflare SDK's HTTP client and logs every request/response
     # at INFO by default.
@@ -1617,7 +2030,9 @@ def main() -> None:
     )
 
     try:
-        exit_code = args.func(args)
+        with ExitStack() as scope:
+            args.dependency_scope = scope
+            exit_code = handler(args)
         raise SystemExit(exit_code)
     except Exception as error:
         __LOGGER__.error(f"Execution failed: {error}")
