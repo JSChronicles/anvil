@@ -176,7 +176,7 @@ class OrganizationResolver:
 
         for page in paginator.paginate():
             for account in page.get("Accounts", []):
-                if account.get("Status") != "ACTIVE":
+                if account.get("State", account.get("Status")) != "ACTIVE":
                     continue
 
                 account_id = account["Id"]

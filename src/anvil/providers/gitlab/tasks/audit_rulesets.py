@@ -53,12 +53,19 @@ def run(
     push_rule = None
     push_manager = getattr(project, "pushrules", None)
     get_push_rule = getattr(push_manager, "get", None)
-    if callable(get_push_rule):
-        try:
+    http_get = getattr(getattr(session, "client", None), "http_get", None)
+    try:
+        if callable(http_get):
+            # A project without configured rules returns HTTP 200 with a null
+            # body, which cannot be constructed as a python-gitlab RESTObject.
+            push_rule = http_get(f"/projects/{int(execution_target_id)}/push_rule")
+            if push_rule is not None and not isinstance(push_rule, dict):
+                raise RuntimeError("GitLab returned an invalid project push rule")
+        elif callable(get_push_rule):
             push_rule = json_safe(get_push_rule())
-        except Exception as error:
-            if getattr(error, "response_code", None) != 404:
-                raise
+    except Exception as error:
+        if getattr(error, "response_code", None) != 404:
+            raise
     __LOGGER__.info(f"Audited GitLab project rules for {execution_target_name}")
     actions.record(
         f"Audited GitLab project rules for {execution_target_id} region {region}"

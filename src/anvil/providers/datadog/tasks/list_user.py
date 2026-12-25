@@ -46,14 +46,27 @@ def run(
     selectors = metadata_string_array(
         task_name="list_user", metadata=metadata, key="users"
     )
-    response = UsersApi(session.client).list_users(page_size=maximum)
-    raw = getattr(response, "data", None)
-    if raw is None:
-        serialized = json_safe(response)
-        raw = serialized.get("data", []) if isinstance(serialized, dict) else []
-    if not isinstance(raw, Iterable) or isinstance(raw, str | bytes | dict):
-        raise RuntimeError("list_user received an invalid Datadog user collection")
-    users = bounded(raw, max_results=maximum)
+    api = UsersApi(session.client)
+    page_size = min(maximum, 100)
+    users: list[object] = []
+    for page in range((maximum + page_size - 1) // page_size):
+        response = api.list_users(page_size=page_size, page_number=page)
+        raw = getattr(response, "data", None)
+        if raw is None:
+            serialized = json_safe(response)
+            raw = serialized.get("data", []) if isinstance(serialized, dict) else []
+        if not isinstance(raw, Iterable) or isinstance(raw, str | bytes | dict):
+            raise RuntimeError("list_user received an invalid Datadog user collection")
+        batch = bounded(raw, max_results=maximum - len(users))
+        users.extend(batch)
+        pagination = getattr(getattr(response, "meta", None), "page", None)
+        total = getattr(pagination, "total_filtered_count", None)
+        if (
+            len(batch) < page_size
+            or len(users) >= maximum
+            or (isinstance(total, int) and len(users) >= total)
+        ):
+            break
     if selectors is None:
         matched = users
         unmatched: list[str] = []
