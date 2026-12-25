@@ -1,0 +1,96 @@
+{
+  "filters": [
+    {
+      "key": "f_inactive",
+      "label": "Inactive roles"
+    },
+    {
+      "key": "f_no_recorded_use",
+      "label": "No recorded use"
+    }
+  ],
+  "charts": [],
+  "subtitle": "AWS reports up to 400 days of role activity.",
+  "cards": [
+    {
+      "label": "Roles",
+      "agg": "count"
+    },
+    {
+      "label": "Accounts",
+      "agg": "distinct",
+      "key": "account_id"
+    },
+    {
+      "label": "Inactive roles",
+      "agg": "true",
+      "key": "f_inactive",
+      "tone": "warn",
+      "filter": "f_inactive"
+    },
+    {
+      "label": "No recorded use",
+      "agg": "true",
+      "key": "f_no_recorded_use",
+      "filter": "f_no_recorded_use"
+    }
+  ],
+  "columns": [
+    {
+      "key": "org",
+      "label": "Org"
+    },
+    {
+      "key": "account",
+      "label": "Account"
+    },
+    {
+      "key": "account_id",
+      "label": "Account ID"
+    },
+    {
+      "key": "role_name",
+      "label": "Role"
+    },
+    {
+      "key": "path",
+      "label": "Path"
+    },
+    {
+      "key": "activity",
+      "label": "Activity"
+    },
+    {
+      "key": "last_used_at",
+      "label": "Last recorded use"
+    },
+    {
+      "key": "last_used_region",
+      "label": "Last used region"
+    },
+    {
+      "key": "inactive_days",
+      "label": "Days since last use",
+      "kind": "num"
+    },
+    {
+      "key": "threshold_days",
+      "label": "Threshold (days)",
+      "kind": "num"
+    },
+    {
+      "key": "created",
+      "label": "Created"
+    },
+    {
+      "key": "arn",
+      "label": "ARN"
+    }
+  ],
+  "facets": [
+    {
+      "key": "org",
+      "label": "Organization"
+    }
+  ]
+}

@@ -1003,8 +1003,8 @@
             searchClear.addEventListener('click', clearSearch);
 
             // Close search results when clicking outside
-            document.addEventListener('click', (e) => {
-                if (!e.target.closest('.universal-search')) {
+            document.addEventListener('click', (event) => {
+                if (!event.target.closest('.universal-search')) {
                     document.getElementById('searchResults').classList.remove('active');
                 }
             });
@@ -1093,8 +1093,8 @@
                                 role: ps.permission_set,
                                 viaGroups: ps.assigned_to_groups
                             });
-                            ps.assigned_to_groups.forEach(g => {
-                                permissionsData.users.get(user).groups.add(g);
+                            ps.assigned_to_groups.forEach(groupName => {
+                                permissionsData.users.get(user).groups.add(groupName);
                             });
                         });
                 });
@@ -1248,11 +1248,11 @@
                     <div class="card-header">
                         <div class="card-title">Also member of ${groups.length} group${groups.length !== 1 ? 's' : ''}</div>
                     </div>
-                    ${groups.map(g => `
+                    ${groups.map(groupName => `
                         <div class="list-item">
                             <div class="list-item-content">
                                 <div class="list-item-title">
-                                    <a href="#group/${encodeRouteValue(g)}">${escapeHtml(g)}</a>
+                                    <a href="#group/${encodeRouteValue(groupName)}">${escapeHtml(groupName)}</a>
                                 </div>
                                 <div class="list-item-subtitle">Click to see group's account access</div>
                             </div>
@@ -1307,9 +1307,9 @@
                 `;
             }
 
-            const uniqueAccounts = [...new Set(group.accounts.map(a => a.number))];
+            const uniqueAccounts = [...new Set(group.accounts.map(account => account.number))];
             const accountsCount = uniqueAccounts.length;
-            const uniqueOrgs = [...new Set(group.accounts.map(a => a.org))];
+            const uniqueOrgs = [...new Set(group.accounts.map(account => account.org))];
 
             return `
                 <div class="breadcrumbs">
@@ -1365,7 +1365,7 @@
         }
 
         function renderAccount(accountNumber) {
-            const account = permissionsData.accounts.find(a => a.number === accountNumber);
+            const account = permissionsData.accounts.find(candidate => candidate.number === accountNumber);
             if (!account) {
                 return `
                     <div class="empty-state">
@@ -1381,17 +1381,17 @@
             const usersMap = new Map();
 
             account.permissionSets.forEach(ps => {
-                ps.groups.forEach(g => {
-                    if (!groupsMap.has(g)) {
-                        groupsMap.set(g, []);
+                ps.groups.forEach(groupName => {
+                    if (!groupsMap.has(groupName)) {
+                        groupsMap.set(groupName, []);
                     }
-                    groupsMap.get(g).push(ps.name);
+                    groupsMap.get(groupName).push(ps.name);
                 });
-                ps.users.forEach(u => {
-                    if (!usersMap.has(u)) {
-                        usersMap.set(u, []);
+                ps.users.forEach(userName => {
+                    if (!usersMap.has(userName)) {
+                        usersMap.set(userName, []);
                     }
-                    usersMap.get(u).push(ps.name);
+                    usersMap.get(userName).push(ps.name);
                 });
             });
 
@@ -1442,7 +1442,7 @@
                             ${Array.from(groupsMap.entries()).map(([group, roles]) => `
                                 <tr>
                                     <td><a href="#group/${encodeRouteValue(group)}">${escapeHtml(group)}</a></td>
-                                    <td>${roles.map(r => `<span class="badge warning">${escapeHtml(r)}</span>`).join(' ')}</td>
+                                    <td>${roles.map(role => `<span class="badge warning">${escapeHtml(role)}</span>`).join(' ')}</td>
                                 </tr>
                             `).join('')}
                         </tbody>
@@ -1465,7 +1465,7 @@
                             ${Array.from(usersMap.entries()).map(([user, roles]) => `
                                 <tr>
                                     <td><a href="#user/${encodeRouteValue(user)}">${escapeHtml(user)}</a></td>
-                                    <td>${roles.map(r => `<span class="badge danger">${escapeHtml(r)}</span>`).join(' ')}</td>
+                                    <td>${roles.map(role => `<span class="badge danger">${escapeHtml(role)}</span>`).join(' ')}</td>
                                 </tr>
                             `).join('')}
                         </tbody>
@@ -1643,7 +1643,7 @@
                             ${groups.map(group => `
                                 <tr>
                                     <td><a href="#group/${encodeRouteValue(group.name)}">${escapeHtml(group.name)}</a></td>
-                                    <td><span class="count-badge">${new Set(group.accounts.map(a => a.number)).size}</span></td>
+                                    <td><span class="count-badge">${new Set(group.accounts.map(account => account.number)).size}</span></td>
                                 </tr>
                             `).join('')}
                         </tbody>
@@ -1780,7 +1780,7 @@
         }
 
         function performSearch(query) {
-            const q = query.toLowerCase();
+            const normalizedQuery = query.toLowerCase();
             const results = {
                 accounts: [],
                 groups: [],
@@ -1790,28 +1790,28 @@
 
             // Search accounts
             permissionsData.accounts.forEach(acc => {
-                if (acc.alias.toLowerCase().includes(q) || acc.number.includes(q)) {
+                if (acc.alias.toLowerCase().includes(normalizedQuery) || acc.number.includes(normalizedQuery)) {
                     results.accounts.push(acc);
                 }
             });
 
             // Search groups
             permissionsData.groups.forEach((group, name) => {
-                if (name.toLowerCase().includes(q)) {
+                if (name.toLowerCase().includes(normalizedQuery)) {
                     results.groups.push(group);
                 }
             });
 
             // Search users
             permissionsData.users.forEach((user, name) => {
-                if (name.toLowerCase().includes(q)) {
+                if (name.toLowerCase().includes(normalizedQuery)) {
                     results.users.push(user);
                 }
             });
 
             // Search orgs
             permissionsData.orgs.forEach((org, name) => {
-                if (name.toLowerCase().includes(q)) {
+                if (name.toLowerCase().includes(normalizedQuery)) {
                     results.orgs.push(org);
                 }
             });
@@ -1902,31 +1902,31 @@
             }
 
             // Remove sort classes from all headers
-            headers.forEach(h => h.classList.remove('sort-asc', 'sort-desc'));
+            headers.forEach(headerCell => headerCell.classList.remove('sort-asc', 'sort-desc'));
 
             // Add sort class to current header
             currentHeader.classList.add(direction === 'asc' ? 'sort-asc' : 'sort-desc');
 
             // Sort rows
-            rows.sort((a, b) => {
-                const aCell = a.cells[columnIndex];
-                const bCell = b.cells[columnIndex];
+            rows.sort((leftRow, rightRow) => {
+                const leftCell = leftRow.cells[columnIndex];
+                const rightCell = rightRow.cells[columnIndex];
 
-                if (!aCell || !bCell) return 0;
+                if (!leftCell || !rightCell) return 0;
 
-                let aText = aCell.textContent.trim();
-                let bText = bCell.textContent.trim();
+                let leftText = leftCell.textContent.trim();
+                let rightText = rightCell.textContent.trim();
 
                 // Try to parse as numbers
-                const aNum = parseFloat(aText.replace(/[^0-9.-]/g, ''));
-                const bNum = parseFloat(bText.replace(/[^0-9.-]/g, ''));
+                const leftNumber = parseFloat(leftText.replace(/[^0-9.-]/g, ''));
+                const rightNumber = parseFloat(rightText.replace(/[^0-9.-]/g, ''));
 
-                if (!isNaN(aNum) && !isNaN(bNum)) {
-                    return direction === 'asc' ? aNum - bNum : bNum - aNum;
+                if (!isNaN(leftNumber) && !isNaN(rightNumber)) {
+                    return direction === 'asc' ? leftNumber - rightNumber : rightNumber - leftNumber;
                 }
 
                 // String comparison
-                const comparison = aText.toLowerCase().localeCompare(bText.toLowerCase());
+                const comparison = leftText.toLowerCase().localeCompare(rightText.toLowerCase());
                 return direction === 'asc' ? comparison : -comparison;
             });
 
@@ -1956,11 +1956,11 @@
             if (!table) return;
 
             const rows = table.querySelectorAll('tbody tr');
-            const q = query.toLowerCase();
+            const normalizedQuery = query.toLowerCase();
 
             rows.forEach(row => {
                 const text = row.textContent.toLowerCase();
-                row.style.display = text.includes(q) ? '' : 'none';
+                row.style.display = text.includes(normalizedQuery) ? '' : 'none';
             });
         }
 
@@ -2063,8 +2063,8 @@
                     });
 
                     // Close results when clicking outside
-                    document.addEventListener('click', function(e) {
-                        if (!e.target.closest('.home-search-container')) {
+                    document.addEventListener('click', function(event) {
+                        if (!event.target.closest('.home-search-container')) {
                             homeSearchResults.classList.remove('active');
                         }
                     });
