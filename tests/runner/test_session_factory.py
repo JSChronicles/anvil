@@ -265,6 +265,12 @@ def test_create_session_from_credentials_passes_credentials_to_boto3(monkeypatch
     }
 
 
+def signing_identity(client) -> tuple[str, str]:
+    url = client.generate_presigned_url("describe_vpcs")
+    query = parse_qs(urlsplit(url).query)
+    return query["X-Amz-Credential"][0].split("/")[0], query["X-Amz-Security-Token"][0]
+
+
 def test_assumed_clients_reuse_sdk_setup_without_reusing_account_credentials(
     monkeypatch,
 ):
@@ -285,13 +291,6 @@ def test_assumed_clients_reuse_sdk_setup_without_reusing_account_credentials(
         credentials=AssumedRoleCredentials("key-b", "secret-b", "token-b"),
         region_name="us-east-1",
     )
-
-    def signing_identity(client):
-        url = client.generate_presigned_url("describe_vpcs")
-        query = parse_qs(urlsplit(url).query)
-        return query["X-Amz-Credential"][0].split("/")[0], query[
-            "X-Amz-Security-Token"
-        ][0]
 
     try:
         first_client = first.client("ec2")
@@ -314,6 +313,50 @@ def test_assumed_clients_reuse_sdk_setup_without_reusing_account_credentials(
     finally:
         first.close()
         second.close()
+
+
+def test_rust_worker_reuses_builder_across_account_runtime_evictions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep one builder while each account signs requests with its own credentials."""
+    from anvil import _rust_task_worker as worker
+    from anvil.providers.aws.account import Account
+
+    options = worker.AwsSessionOptions(None, "assume_role", "Inventory", None, None)
+    create_session = session_module.boto3.Session
+    builders = []
+
+    def credentials(account: Account) -> AssumedRoleCredentials:
+        return AssumedRoleCredentials(
+            account.account_id, "secret", f"token-{account.account_id}"
+        )
+
+    def track_session(**kwargs):
+        session = create_session(**kwargs)
+        if not kwargs:
+            builders.append(session)
+        return session
+
+    monkeypatch.setattr(Account, "_get_assumed_role_credentials", credentials)
+    monkeypatch.setattr(session_module.boto3, "Session", track_session)
+    worker._aws_runtime.cache_clear()
+    worker._assume_role_factory.cache_clear()
+    try:
+        # The worker caches eight runtimes. Return to the first after eviction.
+        for index in [*range(9), 0]:
+            account_id = str(100000000000 + index)
+            runtime = worker._aws_runtime(account_id, "us-east-1", options)
+            session = runtime.build_session(region="us-west-2")
+            try:
+                client = session.client("ec2")
+                assert signing_identity(client) == (account_id, f"token-{account_id}")
+                assert client.meta.region_name == "us-west-2"
+            finally:
+                session.close()
+        assert len(builders) == 1
+    finally:
+        worker._aws_runtime.cache_clear()
+        worker._assume_role_factory.cache_clear()
 
 
 def test_assumed_session_keeps_plugin_access_scoped_to_member_credentials():
