@@ -70,7 +70,7 @@ targets:
     listing = invoke("list", "--tasks")
     assert marker.read_text() == "x"
     assert "get_organization_structure" in listing
-    assert listing.count("count_vpc") == 1
+    assert listing.splitlines().count("  - count_vpc") == 1
     invoke("validate", "--providers", "aws")
     assert marker.read_text() == "xx"
 

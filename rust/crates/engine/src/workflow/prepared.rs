@@ -143,6 +143,7 @@ pub async fn run() -> ProtocolResult<()> {
         .map(|task| task.metadata.clone())
         .collect();
     let execution = ScopedExecution {
+        aws_dispatch: None,
         provider: &plan.provider,
         tasks: &plan.tasks,
         graph: &graph,
@@ -315,6 +316,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
         .map(|task| super::merge_metadata(&metadata, &task.metadata))
         .collect();
     let execution = ScopedExecution {
+        aws_dispatch: None,
         provider: &plan.provider,
         tasks: &plan.tasks,
         graph: &graph,

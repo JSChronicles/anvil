@@ -129,6 +129,22 @@ For a standalone installation, set `ANVIL_PYTHON` to the interpreter in
 the environment containing Anvil and your plugins. Anvil does not restart
 a partially executed workflow under another scheduler after a failure.
 
+### Tuning Python tasks on the Rust scheduler
+
+For each AWS target, the Rust scheduler starts Python task workers on
+demand and reuses up to **16** across accounts and regions. For example,
+`max_workers: 10` and `max_parallel_regions: 4` allow up to 40 concurrent
+account and region combinations. At most 16 can run Python tasks at once
+by default. Native Rust tasks and external executables retain their
+existing concurrency limits.
+
+Set `ANVIL_MAX_PYTHON_WORKERS` to a positive integer to change the limit
+per AWS target. Lower it to reduce memory use for short tasks. For tasks
+that spend most of their time waiting on network requests, try a higher
+limit and compare elapsed time and memory with the same workflow. Setting
+it to 40 in the example above allows all 40 combinations to run Python
+tasks concurrently. Concurrent targets each have their own pool.
+
 ### Running without Python
 
 The standalone distribution includes native implementations of 81 of 85
