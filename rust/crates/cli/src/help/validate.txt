@@ -13,7 +13,8 @@ options:
   --dependencies {auto,check,off}
                         With --auth, install missing Python extras in a
                         private cache, check only, or skip provider dependency
-                        preparation.
+                        preparation. With --config-file, check also works
+                        offline without --auth.
   --tasks [TASK ...]    Validate all discovered tasks, or only the named tasks
                         when provided
   --processors [PROCESSOR ...]

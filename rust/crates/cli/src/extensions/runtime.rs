@@ -475,7 +475,12 @@ fn run_config(
     ))
 }
 
-fn check(engine: &Path, config: &Value, args: &Value, auth: bool) -> Result<Value> {
+fn check(
+    engine: &Path,
+    config: &(impl serde::Serialize + ?Sized),
+    args: &Value,
+    auth: bool,
+) -> Result<Value> {
     let mut command = Command::new(engine);
     command.args([
         if auth { "check-auth" } else { "validate" },
@@ -493,7 +498,8 @@ fn check(engine: &Path, config: &Value, args: &Value, auth: bool) -> Result<Valu
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(|error| format!("cannot launch Anvil engine {}: {error}", engine.display()))?;
     let input = (|| -> Result<()> {
         let mut writer = io::BufWriter::new(child.stdin.take().expect("piped stdin"));
         serde_json::to_writer(&mut writer, config)?;
@@ -531,6 +537,57 @@ fn python_processor(bridge: Option<&Command>, programs: &Programs, request: &Val
         return Err(format!("Python processor {} failed", request["processor"]).into());
     }
     Ok(())
+}
+
+pub(super) fn engine_path() -> Result<PathBuf> {
+    let engine =
+        match env::var_os("ANVIL_RUST_ENGINE").filter(|engine_path| !engine_path.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => env::current_exe()?
+                .with_file_name(format!("anvil-rust-engine{}", env::consts::EXE_SUFFIX)),
+        };
+    Ok(engine)
+}
+
+fn diagnostics(jobs: &[(PathBuf, Value)], args: &Value, need_python: bool) {
+    if args["command"] == "validate" && args["log_level"] == "DEBUG" && args["quiet"] != true {
+        eprintln!(
+            "Rust CLI ready, {} native providers, Python {}",
+            super::inventory::providers().count(),
+            if need_python {
+                "required"
+            } else {
+                "optional, no worker needed"
+            }
+        );
+        for (_, config) in jobs {
+            for target in config["targets"].as_array().into_iter().flatten() {
+                let options = &target["provider"]["options"];
+                let source = if options.get("profile").is_some() {
+                    "profile"
+                } else if options.get("token_env").is_some() {
+                    "token environment variable"
+                } else if options.get("credentials_path").is_some() {
+                    "credentials file"
+                } else {
+                    "provider defaults or configured options"
+                };
+                eprintln!(
+                    "{} authentication source hint: {source}",
+                    target["provider"]["name"].as_str().unwrap_or("unknown")
+                );
+            }
+        }
+        let results = Path::new("results");
+        let status = if results.is_dir() {
+            "directory exists"
+        } else if results.exists() {
+            "blocked by a non-directory"
+        } else {
+            "will be created on execution"
+        };
+        eprintln!("Results: {status}");
+    }
 }
 
 pub fn run_all(
@@ -575,6 +632,7 @@ pub fn run_all(
         None
     };
     let bridge = bridge.as_deref().or(discovered.as_ref());
+    diagnostics(&jobs, args, need_python);
     let dependencies = super::dependencies::prepare(&jobs, &plans, args, bridge)?;
     let mut prepared = Vec::new();
     for ((_, config), plan) in jobs.iter().zip(plans) {
@@ -605,26 +663,33 @@ pub fn run_all(
         }
         prepared.push(programs);
     }
-    let engine =
-        match env::var_os("ANVIL_RUST_ENGINE").filter(|engine_path| !engine_path.is_empty()) {
-            Some(path) => PathBuf::from(path),
-            None => env::current_exe()?
-                .with_file_name(format!("anvil-rust-engine{}", env::consts::EXE_SUFFIX)),
-        };
+    let engine = engine_path()?;
     // Reject invalid dependency graphs and provider options across the whole batch
     // before starting authentication, resolution or any task.
-    for ((path, config), programs) in jobs.iter().zip(&prepared) {
-        for &index in &programs.adapters {
-            adapter(
-                programs,
-                &adapter_request("validate", &config["targets"][index], args),
-                None,
-                index,
-                None,
-            )?;
-        }
+    if let [(path, config)] = jobs.as_slice() {
         check(&engine, config, args, false)
             .map_err(|error| format!("{}: {error}", path.display()))?;
+    } else {
+        check(&engine, jobs.as_slice(), args, false)?;
+    }
+    for ((_, config), programs) in jobs.iter().zip(&prepared) {
+        if !programs.adapters.is_empty() {
+            // Only batch offline checks. Execution and authentication keep
+            // their own interpreter, environment and cancellation boundary.
+            let targets: Vec<_> = config["targets"]
+                .as_array()
+                .ok_or("missing targets")?
+                .iter()
+                .enumerate()
+                .filter_map(|(index, target)| programs.adapters.contains(&index).then_some(target))
+                .collect();
+            let request = match targets.as_slice() {
+                [target] => adapter_request("validate", target, args),
+                _ => json!({"operation":"validate","targets":targets,
+                    "include":args["include"],"exclude":args["exclude"]}),
+            };
+            adapter(programs, &request, None, 0, None)?;
+        }
         let mut validated = HashSet::new();
         if args["rerun"] != true {
             for target in config["targets"].as_array().ok_or("missing targets")? {
@@ -671,7 +736,7 @@ pub fn run_all(
                     {
                         if matches!(
                             target["provider"]["name"].as_str(),
-                            Some("github" | "gitlab")
+                            Some("github" | "gitlab" | "pagerduty" | "jfrogartifactory")
                         ) {
                             checks.retain(|entry| entry["target"] != target["name"]);
                         }

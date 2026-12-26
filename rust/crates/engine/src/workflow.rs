@@ -20,7 +20,7 @@ use chrono::{SecondsFormat, Utc};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use crate::providers::aws::{
     Account, AwsIdentity, AwsMode, AwsOptions, AwsPlan, AwsRuntime, OrganizationDiscoveryCache,
@@ -545,7 +545,7 @@ struct Execution<'a> {
     target: &'a Target,
     graph: TaskGraph<'a>,
     metadata: Vec<Map<String, Value>>,
-    dispatch: Vec<Dispatch>,
+    dispatch: TaskDispatch,
     scopes: Vec<Scope>,
     dry_run: bool,
     stopped: Cell<bool>,
@@ -556,6 +556,40 @@ enum Dispatch {
     Universal,
     Python(Arc<WorkerPool>),
     Executable(Arc<WorkerPool>),
+}
+
+struct TaskDispatch {
+    backends: Vec<Dispatch>,
+    python_slots: Semaphore,
+}
+
+impl TaskDispatch {
+    fn new(backends: Vec<Dispatch>) -> ProtocolResult<Self> {
+        // One interpreter per concurrent call. Avoid multiplying interpreter
+        // startup and SDK caches by the account and region limits.
+        let mut limit = 16;
+        if backends
+            .iter()
+            .any(|backend| matches!(backend, Dispatch::Python(_)))
+            && let Some(value) = std::env::var_os("ANVIL_MAX_PYTHON_WORKERS")
+        {
+            limit = value
+                .to_str()
+                .and_then(|raw| raw.parse::<usize>().ok())
+                .filter(|n| (1..=Semaphore::MAX_PERMITS).contains(n))
+                .ok_or(
+                    "ANVIL_MAX_PYTHON_WORKERS must be a positive integer within semaphore capacity",
+                )?;
+        }
+        Ok(Self {
+            backends,
+            python_slots: Semaphore::new(limit),
+        })
+    }
+
+    fn slots(&self, index: usize) -> Option<&Semaphore> {
+        matches!(self.backends[index], Dispatch::Python(_)).then_some(&self.python_slots)
+    }
 }
 
 fn universal_task(invocation: &Invocation) -> TaskResult {
@@ -614,12 +648,12 @@ impl Execution<'_> {
         account: &Account,
         session: Option<&RegionalSession>,
     ) -> (TaskResult, Option<&'static str>) {
-        let engine = match self.dispatch[index] {
+        let engine = match self.dispatch.backends[index] {
             Dispatch::Native | Dispatch::Universal => "rust",
             Dispatch::Python(_) => "python",
             Dispatch::Executable(_) => "external",
         };
-        let result = match &self.dispatch[index] {
+        let result = match &self.dispatch.backends[index] {
             Dispatch::Universal => universal_task(&invocation),
             Dispatch::Python(worker) | Dispatch::Executable(worker) => {
                 if invocation.task_name != "noop" {
@@ -651,6 +685,11 @@ impl Execution<'_> {
             (0..self.target.tasks.len()).map(|_| None).collect();
         for &index in self.graph.order() {
             let task = &self.target.tasks[index];
+            // Check cancellation, fail-fast and cleanup eligibility after waiting.
+            let _slot = match self.dispatch.slots(index) {
+                Some(slots) => Some(slots.acquire().await.expect("worker semaphore stays open")),
+                None => None,
+            };
             let mut invocation = self.invocation(index, account, region);
             let task_started_at = timestamp();
             let task_started = Instant::now();
@@ -661,7 +700,7 @@ impl Execution<'_> {
             } else if let Err(error) = self.graph.inputs(task, &settled, &mut invocation) {
                 (TaskResult::failure(&invocation, error.to_string()), None)
             } else {
-                let native_session = matches!(self.dispatch[index], Dispatch::Native)
+                let native_session = matches!(self.dispatch.backends[index], Dispatch::Native)
                     .then(|| &*session.get_or_insert_with(|| runtime.open_region(region)));
                 self.invoke(index, invocation, plan, account, native_session)
                     .await
@@ -881,7 +920,7 @@ fn prepare_target<'a>(
             .iter()
             .map(|task| merge_metadata(&target.metadata, &task.metadata))
             .collect(),
-        dispatch,
+        dispatch: TaskDispatch::new(dispatch)?,
         scopes,
         dry_run: options.dry_run || target.dry_run,
         stopped: Cell::new(false),
@@ -933,12 +972,32 @@ impl Progress {
 pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
     let options = Options::parse(args)?;
     let config: Value = serde_json::from_reader(io::stdin().lock())?;
+    let checks = if !auth && config.is_array() {
+        let jobs: Vec<(String, Value)> = serde_json::from_value(config)?;
+        for (path, config) in jobs {
+            validate_config(&config, &options, false)
+                .await
+                .map_err(|error| format!("{path}: {error}"))?;
+        }
+        Vec::new()
+    } else {
+        validate_config(&config, &options, auth).await?
+    };
+    println!("{}", json!({"generated_at": timestamp(), "auth": checks}));
+    Ok(())
+}
+
+async fn validate_config(
+    config: &Value,
+    options: &Options<'_>,
+    auth: bool,
+) -> ProtocolResult<Vec<Value>> {
     let mut checks = Vec::new();
     for target in config["targets"].as_array().ok_or("missing targets")? {
         if target["provider"]["name"] == "aws" {
             let target: Target = serde_json::from_value(target.clone())?;
             target.validate()?;
-            let filters = AccountFilters::resolve(&target, &options)?;
+            let filters = AccountFilters::resolve(&target, options)?;
             if matches!(target.provider.mode, AwsMode::Accounts)
                 && target.tasks.iter().any(|task| {
                     anvil_task_contract::AWS_CONFIGURED_TASKS.contains(&task.name.as_str())
@@ -962,7 +1021,16 @@ pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
             }
             if matches!(
                 target["provider"]["name"].as_str(),
-                Some("gcp" | "datadog" | "azure" | "cloudflare" | "github" | "gitlab")
+                Some(
+                    "gcp"
+                        | "datadog"
+                        | "azure"
+                        | "cloudflare"
+                        | "github"
+                        | "gitlab"
+                        | "jfrogartifactory"
+                        | "pagerduty"
+                )
             ) {
                 let cloud = Cloud::parse(target, options.include, options.exclude)?;
                 if auth {
@@ -971,8 +1039,7 @@ pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
             }
         }
     }
-    println!("{}", json!({"generated_at": timestamp(), "auth": checks}));
-    Ok(())
+    Ok(checks)
 }
 
 async fn authenticate(target: &Target) -> (ProtocolResult<AwsIdentity>, Value) {

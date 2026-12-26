@@ -30,7 +30,8 @@ pub(super) fn prepare(
     args: &Value,
     bridge: Option<&Command>,
 ) -> Result<Prepared> {
-    if args["command"] == "validate" && args["auth"] != true {
+    // Offline validation never inherits auto installation from the environment.
+    if args["command"] == "validate" && args["auth"] != true && args["dependencies"] != "check" {
         return Ok(Prepared::default());
     }
     let mode = args["dependencies"]

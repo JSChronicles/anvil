@@ -1170,15 +1170,21 @@ def test_parallel_limits_bound_accounts_and_regions(
     assert AwsResponses.ec2_peak_regions == {ACCOUNT: 2, MEMBER: 2, EXTRA: 2}
 
 
+@pytest.mark.parametrize(("limit", "scoped"), [(None, False), (1, False), (1, True)])
 def test_parallel_regions_reuse_python_workers(
-    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    tmp_path: Path,
+    limit: int | None,
+    scoped: bool,
 ) -> None:
-    """Run Python tasks concurrently with the same region-level bound."""
+    """Share the Python budget without changing regional result order."""
+    AwsResponses.member_accounts = limit is not None
+    tasks = [{"name": "noop"}]
+    if scoped:
+        tasks.insert(0, {"name": "count_vpc"})
     configure_aws(
-        workflow_config,
-        max_parallel_regions=2,
-        regions=list(REGIONS[:4]),
-        tasks=[{"name": "noop"}],
+        workflow_config, max_parallel_regions=2, regions=list(REGIONS[:4]), tasks=tasks
     )
     (tmp_path / "sitecustomize.py").write_text(
         """import os
@@ -1200,12 +1206,91 @@ noop.run = record_process
             filter(None, (str(tmp_path), aws_environment.get("PYTHONPATH")))
         ),
     }
-    run = run_workflow(workflow_config, environment, "--python", sys.executable)
+    environment.pop("ANVIL_MAX_PYTHON_WORKERS", None)
+    if limit is not None:
+        environment["ANVIL_MAX_PYTHON_WORKERS"] = str(limit)
+    args = ["--task-scope", "count_vpc=target"] if scoped else []
+    run = run_workflow(
+        workflow_config, environment, "--python", sys.executable, *args, include=None
+    )
     assert run.returncode == 0, run.stderr
+    entities = json.loads(run.stdout)["entities"]
+    expected = [ACCOUNT, MEMBER] if limit is not None else [ACCOUNT]
+    assert [entity["id"] for entity in entities] == expected
+    workers = set()
+    for entity in entities:
+        rows = [row for row in entity["tasks"] if row["task_name"] == "noop"]
+        assert [task["region"] for task in rows] == list(REGIONS[:4])
+        workers.update(task["actions"][0] for task in rows)
+    assert len(workers) == (limit or 2)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "fail_fast"])
+def test_waiting_python_tasks_recheck_eligibility(
+    workflow_config: Path, aws_environment: dict[str, str], tmp_path: Path, stop: str
+) -> None:
+    """A queued call must not start after a stop, but activated cleanup still runs."""
+    configure_aws(
+        workflow_config,
+        max_parallel_regions=4,
+        fail_fast=True,
+        regions=list(REGIONS[:4]),
+        tasks=[
+            {"id": "work", "name": "noop"},
+            {
+                "id": "cleanup",
+                "name": "noop",
+                "depends_on": ["work"],
+                "always_run": True,
+            },
+        ],
+    )
+    (tmp_path / "sitecustomize.py").write_text(
+        """import os
+from pathlib import Path
+from anvil.providers.tasks import noop
+original = noop.run
+started = False
+def stop_once(**kwargs):
+    global started
+    if not started:
+        started = True
+        if os.environ["TEST_STOP"] == "cancel":
+            Path(os.environ["ANVIL_CANCEL_FILE"]).touch()
+        else:
+            raise RuntimeError("first call failed")
+    return original(**kwargs)
+noop.run = stop_once
+""",
+        encoding="utf-8",
+    )
+    env = {
+        **aws_environment,
+        "ANVIL_MAX_PYTHON_WORKERS": "1",
+        "ANVIL_CANCEL_FILE": str(tmp_path / "cancel"),
+        "TEST_STOP": stop,
+        "PYTHONPATH": os.pathsep.join([str(tmp_path), str(ROOT / "src")]),
+    }
+    run = run_workflow(workflow_config, env, "--python", sys.executable)
+    assert run.returncode == (130 if stop == "cancel" else 1), run.stderr
     (entity,) = json.loads(run.stdout)["entities"]
-    tasks = entity["tasks"]
-    assert [task["region"] for task in tasks] == list(REGIONS[:4])
-    assert len({task["actions"][0] for task in tasks}) == 2
+    first, cleanup, *waiting = entity["tasks"]
+    assert first["status"] == ("success" if stop == "cancel" else "error")
+    assert cleanup["task_id"] == "cleanup" and cleanup["status"] == "success"
+    assert len(waiting) == 6
+    reason = "cancelled_before_start" if stop == "cancel" else "fail_fast"
+    assert all(row["skip_reason"] == reason for row in waiting)
+
+
+def test_python_limit_only_applies_to_python_tasks(
+    workflow_config: Path, aws_environment: dict[str, str]
+) -> None:
+    configure_aws(workflow_config, regions=[REGIONS[0]], tasks=[{"name": "noop"}])
+    env = {**aws_environment, "ANVIL_MAX_PYTHON_WORKERS": "0"}
+    invalid = run_workflow(workflow_config, env, "--python", sys.executable)
+    assert invalid.returncode != 0 and "ANVIL_MAX_PYTHON_WORKERS" in invalid.stderr
+    native = run_workflow(workflow_config, env)
+    assert native.returncode == 0, native.stderr
 
 
 @pytest.mark.parametrize(

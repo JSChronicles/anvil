@@ -1,4 +1,5 @@
 //! Provider policy for the standalone scheduler. Credentials stay in the engine.
+mod artifactory;
 pub(crate) mod aws;
 mod azure;
 mod cloudflare;
@@ -7,6 +8,7 @@ mod gcp;
 mod github;
 mod gitlab;
 pub(crate) mod native_cloud;
+mod pagerduty;
 pub(crate) mod regions;
 use std::collections::BTreeMap;
 
@@ -54,10 +56,20 @@ pub enum Runtime {
     Gitlab(gitlab::Client),
     Cloudflare(cloudflare::Client),
     Azure(azure::Session),
+    Artifactory(artifactory::Session),
+    PagerDuty(pagerduty::Session),
 }
 impl Runtime {
     pub async fn task(&self, call: &Invocation) -> TaskResult {
         match self {
+            Self::Artifactory(session) => session
+                .run(call)
+                .await
+                .unwrap_or_else(|error| TaskResult::failure(call, error.to_string())),
+            Self::PagerDuty(session) => session
+                .run(call)
+                .await
+                .unwrap_or_else(|error| TaskResult::failure(call, error.to_string())),
             Self::Gitlab(client) => client
                 .run(call)
                 .await
@@ -102,6 +114,23 @@ impl Cloud {
                     plan.discover = plan.include.is_none();
                     cloudflare::validate(&plan, target)?;
                     (cloudflare::OPTIONS, "global")
+                }
+                ("jfrogartifactory", "instance") => {
+                    artifactory::validate(&plan, target)?;
+                    plan.discover = plan.include.is_none();
+                    (&["url", "token_env"], "global")
+                }
+                ("pagerduty", "account") => {
+                    if include.is_some()
+                        || exclude.is_some()
+                        || plan.include.is_some()
+                        || plan.exclude.is_some()
+                        || (!plan.regions.is_empty() && plan.regions != ["global"])
+                    {
+                        return Err("PagerDuty requires global and no target filters".into());
+                    }
+                    pagerduty::validate(target)?;
+                    (pagerduty::OPTIONS, "global")
                 }
                 ("datadog", "organization") => {
                     if plan.include.is_some()
@@ -197,7 +226,9 @@ impl Cloud {
             }
             if let Some(filter) = include {
                 ids.retain(|id| filter.contains(id));
-                if ids.is_empty() && plan.provider.name != "gitlab" {
+                if ids.is_empty()
+                    && !matches!(plan.provider.name.as_str(), "gitlab" | "jfrogartifactory")
+                {
                     return Err("no configured target matches --include".into());
                 }
             }
@@ -231,6 +262,14 @@ impl Cloud {
     }
 
     async fn open(&self) -> ProtocolResult<Runtime> {
+        if self.provider.name == "jfrogartifactory" {
+            return Ok(Runtime::Artifactory(artifactory::Session::open(self)?));
+        }
+        if self.provider.name == "pagerduty" {
+            return Ok(Runtime::PagerDuty(pagerduty::Session::new(
+                &self.provider.options,
+            )?));
+        }
         if self.provider.name == "gitlab" {
             let client = gitlab::Client::new(&self.provider.options)?;
             client.authenticate().await?;
@@ -259,6 +298,12 @@ impl Cloud {
     }
 
     pub async fn auth(&self) -> Value {
+        if self.provider.name == "pagerduty" {
+            return pagerduty::auth(self);
+        }
+        if self.provider.name == "jfrogartifactory" {
+            return artifactory::auth(self);
+        }
         let source = if self.provider.name == "gcp" {
             "deferred"
         } else {
@@ -280,6 +325,20 @@ impl Cloud {
 
     pub async fn resolve(&self) -> ProtocolResult<(Runtime, Vec<ScopedTarget>)> {
         let session = self.open().await?;
+        if let Runtime::Artifactory(_) = &session {
+            let target = ScopedTarget {
+                id: self.name.clone(),
+                name: self.name.clone(),
+                kind: "instance".into(),
+                regions: self.regions.clone(),
+                metadata: Default::default(),
+            };
+            return Ok((session, vec![target]));
+        }
+        if let Runtime::PagerDuty(client) = &session {
+            let target = client.target(self);
+            return Ok((session, vec![target]));
+        }
         if let Runtime::Github(client) = &session {
             let targets = client.resolve(self).await?;
             return Ok((session, targets));

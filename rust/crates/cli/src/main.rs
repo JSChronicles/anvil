@@ -81,7 +81,7 @@ fn main() {
                     print!(
                         "{}",
                         console_text(
-                            "\nStandalone mode supports native AWS, Azure, Datadog and GCP workflows and folder components.\nPython plugins use ANVIL_PYTHON, a virtual environment or an Anvil installation on PATH.\n"
+                            "\nStandalone mode uses the Rust scheduler by default. Native workflows run without Python.\nPython plugins use ANVIL_PYTHON, a virtual environment or an Anvil installation on PATH.\n"
                         )
                     );
                 }
@@ -102,8 +102,8 @@ fn main() {
                 let native = standalone::can_plan(handler, &request);
                 if bridge.is_none()
                     && (!native
-                        || handler == arguments::Command::List
                         || (handler == arguments::Command::Validate
+                            && request["config_file"].is_array()
                             && ["tasks", "processors", "providers"]
                                 .iter()
                                 .any(|key| !request[*key].is_null())))

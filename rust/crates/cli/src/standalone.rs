@@ -68,6 +68,9 @@ pub(crate) fn execute(
             }
             if args["config_file"].is_null() {
                 if handler == Validate {
+                    if args["quiet"] != true {
+                        extensions::diagnostics()?;
+                    }
                     let mut selection = args.clone();
                     for key in ["tasks", "providers", "processors"] {
                         selection[key] = json!([]);
@@ -89,10 +92,9 @@ pub(crate) fn execute(
 
 fn load(path: &Path) -> Result<Value> {
     let input = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut config: Value = serde_saphyr::from_str(&input)?;
-    if !schema::embedded(&config)? {
-        return Err(format!("{} does not match Anvil schema v2", path.display()).into());
-    }
+    let mut config: Value = serde_saphyr::from_str(&input)
+        .map_err(|error| format!("{}: invalid YAML: {error}", path.display()))?;
+    schema::embedded(&config).map_err(|error| format!("{} {error}", path.display()))?;
     let mut names = HashSet::new();
     for target in config["targets"].as_array_mut().ok_or("missing targets")? {
         if target.get("tasks").is_none() {
@@ -264,7 +266,10 @@ fn rerun_failures(
                 .ok_or("invalid target")?
                 .remove("post_run");
             if let Some(id) = scope.entity_id
-                && target["provider"]["name"] != "datadog"
+                && !matches!(
+                    target["provider"]["name"].as_str(),
+                    Some("datadog" | "pagerduty" | "jfrogartifactory")
+                )
             {
                 target
                     .as_object_mut()
@@ -289,6 +294,15 @@ fn rerun_failures(
             }
             if scope.dry_run {
                 target["dry_run"] = json!(true);
+            }
+            if target["provider"]["name"] == "pagerduty"
+                && args["dry_run"] != true
+                && target["dry_run"] != true
+                && target["tasks"]
+                    .as_array()
+                    .is_some_and(|tasks| tasks.iter().any(|task| task["name"] == "remove_user"))
+            {
+                return Err("PagerDuty removals may have partially succeeded. Preview with --rerun --dry-run and review remaining users before a new run.".into());
             }
             selected.push(target);
         }

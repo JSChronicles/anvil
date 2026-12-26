@@ -38,6 +38,7 @@ impl FromStr for Scope {
 }
 
 pub(super) struct ScopedExecution<'a> {
+    pub aws_dispatch: Option<&'a super::TaskDispatch>,
     pub provider: &'a str,
     pub tasks: &'a [Task],
     pub graph: &'a TaskGraph<'a>,
@@ -263,6 +264,7 @@ impl Execution<'_> {
             .map(|_| RefCell::new(None::<Rc<AccountRuntime>>))
             .collect();
         let execution = ScopedExecution {
+            aws_dispatch: Some(&self.dispatch),
             provider: "aws",
             tasks: &self.target.tasks,
             graph: &self.graph,
@@ -304,15 +306,16 @@ impl Execution<'_> {
                         .await;
                     match runtime {
                         Ok(runtime) => {
-                            let session = if matches!(self.dispatch[task], Dispatch::Native) {
-                                Some(Rc::clone(
-                                    cache.sessions[region].borrow_mut().get_or_insert_with(|| {
-                                        Rc::new(runtime.open_region(&plan.regions[region]))
-                                    }),
-                                ))
-                            } else {
-                                None
-                            };
+                            let session =
+                                if matches!(self.dispatch.backends[task], Dispatch::Native) {
+                                    Some(Rc::clone(
+                                        cache.sessions[region].borrow_mut().get_or_insert_with(
+                                            || Rc::new(runtime.open_region(&plan.regions[region])),
+                                        ),
+                                    ))
+                                } else {
+                                    None
+                                };
                             self.invoke(task, invocation, plan, account, session.as_deref())
                                 .await
                         }
@@ -499,6 +502,18 @@ impl ScopedExecution<'_> {
                     deferred.push((priority, index));
                     continue;
                 }
+                // Keep polling active work and admit ready native tasks while
+                // Python is saturated. Awaiting a permit here would deadlock.
+                let slot = match self.aws_dispatch.and_then(|d| d.slots(instance.task)) {
+                    Some(slots) => {
+                        let Ok(permit) = slots.try_acquire() else {
+                            deferred.push((priority, index));
+                            continue;
+                        };
+                        Some(permit)
+                    }
+                    None => None,
+                };
                 if needs_admission {
                     admitted[instance.account].set(true);
                     active_entities.set(active_entities.get() + 1);
@@ -583,6 +598,7 @@ impl ScopedExecution<'_> {
                 };
                 let call = &dispatch;
                 active.push(async move {
+                    let _slot = slot;
                     let _coordinate = crate::benchmark::enter();
                     let (result, engine) = call(
                         instance.task,

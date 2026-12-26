@@ -107,6 +107,7 @@ version = "0.1.0"
 dependencies = [
  "anvil-cancellation",
  "anvil-task-contract",
+ "artifactory-sdk",
  "aws-config",
  "aws-credential-types",
  "aws-sdk-account",
@@ -152,6 +153,7 @@ dependencies = [
  "globset",
  "google-cloud-auth",
  "octocrab",
+ "pagerduty-sdk",
  "percent-encoding",
  "reqwest",
  "rust_decimal",
@@ -183,6 +185,20 @@ name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
+name = "artifactory-sdk"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06c65558cfc2a80b422110b41a3dd1bf69f31e48065c0a701bb10366b171c9a"
+dependencies = [
+ "futures-util",
+ "httpdate",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "async-compression"
@@ -2564,6 +2580,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3291,6 +3313,19 @@ dependencies = [
  "primefield",
  "primeorder",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "pagerduty-sdk"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6b51845e60ed2441903b0a9297eba0157686f4a96b8d84ad461a9a6d627063"
+dependencies = [
+ "httpdate",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

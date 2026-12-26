@@ -22,8 +22,8 @@ options:
                         show target progress automatically, force the live
                         bar, or disable it
   --engine {python,rust}
-                        Select the Python engine or experimental Rust support
-                        for AWS, Azure, Datadog, and GCP.
+                        Select the workflow scheduler. Rust can use Python
+                        workers for Python components.
   --dependencies {auto,check,off}
                         Install missing Python extras in a private cache,
                         check only, or skip provider dependency preparation.

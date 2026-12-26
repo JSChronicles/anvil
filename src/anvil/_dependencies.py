@@ -83,6 +83,7 @@ def _missing(
         else {
             canonicalize_name(package.name): package.version
             for package in metadata.distributions(path=[str(directory)])
+            if package.name and package.version
         }
     )
     missing = []
@@ -476,7 +477,11 @@ def _resolve(
             entry = _entry(directory)
             if entry is None:
                 raise RuntimeError("Invalid provider cache marker")
-            users = entry[2]
+            _, recorded, users = entry
+            if recorded != list(map(str, requirements)):
+                raise RuntimeError(
+                    "Provider cache requirements do not match the selected environment"
+                )
             ready = (directory / "pyvenv.cfg").is_file() and _interpreter(
                 directory
             ).is_file()
@@ -485,6 +490,12 @@ def _resolve(
                 return directory
             if users:
                 raise RuntimeError("Incomplete provider environment is in use")
+            if mode == "check":
+                raise RuntimeError(
+                    "Incomplete cached provider environment for "
+                    + ", ".join(missing)
+                    + ". Use --dependencies auto during execution to rebuild it."
+                )
         if mode == "check":
             raise RuntimeError(
                 "Missing Python provider dependencies: " + ", ".join(missing)

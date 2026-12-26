@@ -2,11 +2,113 @@
 macro_rules! output {
     ($($arg:tt)*) => { print!("{}",crate::console_text(&format!("{}\n",format_args!($($arg)*)))) };
 }
-use super::{CLOUD, Component, REPORTS, Result, discover};
+use super::{Component, REPORTS, Result, discover};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
+
+const CLOUD: &[(&str, &[&str])] = &[
+    (
+        "cloudflare",
+        &[
+            "list_zone",
+            "list_account_member",
+            "list_dns_record",
+            "remove_account_member",
+            "list_account_waf_ruleset",
+            "list_zone_waf_ruleset",
+        ],
+    ),
+    (
+        "github",
+        &[
+            "list_member",
+            "list_team",
+            "list_team_member",
+            "audit_repo_security_settings",
+            "audit_branch_protection",
+            "audit_rulesets",
+            "list_code_scanning_alert",
+            "list_dependabot_alert",
+            "list_secret_scanning_alert",
+            "remove_member",
+            "remove_team",
+            "remove_team_member",
+            "search_code",
+        ],
+    ),
+    (
+        "pagerduty",
+        &[
+            "list_user",
+            "list_team",
+            "list_service",
+            "list_escalation_policy",
+            "remove_user",
+        ],
+    ),
+    (
+        "jfrogartifactory",
+        &[
+            "list_artifact",
+            "list_build",
+            "list_permission",
+            "list_repository",
+        ],
+    ),
+    ("gcp", &["get_project_info"]),
+    (
+        "gitlab",
+        &[
+            "audit_branch_protection",
+            "audit_repo_security_settings",
+            "audit_rulesets",
+            "list_code_scanning_alert",
+            "list_dependabot_alert",
+            "list_member",
+            "list_secret_scanning_alert",
+            "remove_member",
+            "search_code",
+        ],
+    ),
+    (
+        "datadog",
+        &[
+            "list_user",
+            "list_monitor",
+            "list_dashboard",
+            "disable_user",
+        ],
+    ),
+    (
+        "azure",
+        &[
+            "count_resource_groups",
+            "list_waf_policy",
+            "list_waf_frontdoor_resource",
+            "list_waf_application_gateway_resource",
+            "list_waf_web_resource",
+            "list_waf_container_resource",
+            "list_waf_network_resource",
+        ],
+    ),
+];
+
+pub(super) fn providers() -> impl Iterator<Item = &'static str> {
+    std::iter::once("aws").chain(CLOUD.iter().map(|&(provider, _)| provider))
+}
+
+pub(super) fn tasks() -> impl Iterator<Item = (&'static str, &'static str)> {
+    [("", "noop"), ("", "noop_fail")]
+        .into_iter()
+        .chain(anvil_task_contract::aws_tasks().map(|name| ("aws", name)))
+        .chain(
+            CLOUD
+                .iter()
+                .flat_map(|&(provider, names)| names.iter().map(move |&name| (provider, name))),
+        )
+}
 
 #[derive(Deserialize)]
 struct Descriptor {
@@ -15,6 +117,8 @@ struct Descriptor {
     source: String,
     stock: bool,
     doc: Option<String>,
+    #[serde(skip)]
+    native: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -30,6 +134,7 @@ fn builtins(kind: &str) -> Vec<Descriptor> {
             name: name.into(),
             provider: provider.into(),
             stock: true,
+            native: true,
             doc: None,
             source: if kind != "task" {
                 "stock"
@@ -43,15 +148,8 @@ fn builtins(kind: &str) -> Vec<Descriptor> {
     };
     match kind {
         "task" => {
-            add("", "noop");
-            add("", "noop_fail");
-            for task in anvil_task_contract::aws_tasks() {
-                add("aws", task);
-            }
-            for &(provider, tasks) in CLOUD {
-                for name in tasks {
-                    add(provider, name);
-                }
+            for (provider, name) in tasks() {
+                add(provider, name);
             }
         }
         "processor" => {
@@ -60,8 +158,7 @@ fn builtins(kind: &str) -> Vec<Descriptor> {
             }
         }
         _ => {
-            add("", "aws");
-            for &(name, _) in CLOUD {
+            for name in providers() {
                 add("", name);
             }
         }
@@ -83,6 +180,39 @@ fn validate_component(component: &Component) -> Result<()> {
     Ok(())
 }
 
+fn python_catalog(bridge: Option<&Command>, request: &Value) -> Result<BTreeMap<String, Snapshot>> {
+    if let Some(bridge) = bridge {
+        let mut command = Command::new(bridge.get_program());
+        command
+            .args(["-P", "-m", "anvil._catalog_worker"])
+            .env_remove("ANVIL_CLI_NATIVE");
+        return read_catalog(&mut command, request);
+    }
+    // A full inventory must include installed plugins even for a stock name.
+    // Probe and serve the request in the same interpreter when available.
+    for path in crate::python::candidates() {
+        let mut command = Command::new(&path);
+        command
+            .args(["-P", "-c", crate::python::CATALOG])
+            .env_remove("ANVIL_CLI_NATIVE");
+        match read_catalog(&mut command, request) {
+            Ok(rows) if rows.is_empty() => continue,
+            // Older interpreters may reject -P before running the probe.
+            Err(_) if !crate::python::available(&path) => continue,
+            result => return result,
+        }
+    }
+    Ok(BTreeMap::new())
+}
+
+fn read_catalog(command: &mut Command, request: &Value) -> Result<BTreeMap<String, Snapshot>> {
+    let (ok, reply) = super::runtime::exchange(command, request, None, 0, false)?;
+    if !ok {
+        return Err("Python component discovery failed".into());
+    }
+    Ok(serde_json::from_value(reply)?)
+}
+
 pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) -> Result<bool> {
     let all = discover()?;
     let mut selectors = BTreeMap::new();
@@ -99,25 +229,11 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
         selectors.insert(kind, names);
     }
     let detail = args["detail"] == true;
-    let mut python: BTreeMap<String, Snapshot> = if let Some(bridge) = bridge {
-        let mut command = Command::new(bridge.get_program());
-        command
-            .args(["-P", "-m", "anvil._catalog_worker"])
-            .env_remove("ANVIL_CLI_NATIVE");
-        let (ok, reply) = super::runtime::exchange(
-            &mut command,
-            &json!({"selectors":selectors,"validate":validate,"detail":detail, "native_providers":builtins("provider").into_iter().map(|definition|definition.name).collect::<Vec<_>>()}),
-            None,
-            0,
-            false,
-        )?;
-        if !ok {
-            return Err("Python component discovery failed".into());
-        }
-        serde_json::from_value(reply)?
-    } else {
-        BTreeMap::new()
-    };
+    let request = json!({
+        "selectors": selectors, "validate": validate, "detail": detail,
+        "native_providers": providers().collect::<Vec<_>>(),
+    });
+    let mut python = python_catalog(bridge, &request)?;
     let mut success = true;
     for (kind, label) in [
         ("task", "Tasks"),
@@ -132,11 +248,13 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
             mut errors,
         } = python.remove(kind).unwrap_or_default();
         for builtin in builtins(kind) {
-            if !rows.iter().any(|definition| {
+            if let Some(row) = rows.iter_mut().find(|definition| {
                 definition.stock
                     && definition.provider == builtin.provider
                     && definition.name == builtin.name
             }) {
+                row.native = true;
+            } else {
                 rows.push(builtin);
             }
         }
@@ -176,6 +294,7 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
                     }
                 ),
                 stock: false,
+                native: true,
                 doc: Some(item.path.display().to_string()),
             });
         }
@@ -205,11 +324,20 @@ pub(crate) fn catalog(args: &Value, validate: bool, bridge: Option<&Command>) ->
             let [row] = selected.as_slice() else {
                 return Err(format!("Ambiguous {kind} selection").into());
             };
+            output!("{} ({})", row.name, row.source);
+            if args["log_level"] == "DEBUG" {
+                output!(
+                    "Native execution: {}",
+                    if row.native { "yes" } else { "no" }
+                );
+            }
             output!(
-                "{} ({})\n\n{}",
-                row.name,
-                row.source,
-                row.doc.as_deref().unwrap_or("Built-in Rust component.")
+                "\n{}",
+                row.doc.as_deref().unwrap_or(if row.native {
+                    "Built-in Rust component."
+                } else {
+                    "Python component."
+                })
             );
         } else {
             output!("Available {kind}s:");

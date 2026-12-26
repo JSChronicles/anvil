@@ -35,6 +35,8 @@ aws-sdk-account = "1"
 aws-sdk-iam = "1"
 aws-sdk-ssoadmin = "1"
 aws-sdk-controltower = "1"
+artifactory-sdk = { version = "0.4.0", default-features = false, features = ["repositories", "builds", "search", "permissions"] }
+pagerduty-sdk = { version = "0.4.0", default-features = false, features = ["users", "teams", "services", "escalation-policies"] }
 percent-encoding = "2"
 aws-sdk-ec2 = "1"
 aws-sdk-organizations = "1"
