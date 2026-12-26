@@ -1,7 +1,9 @@
 //! Artifactory service paths and Access permissions share one authenticated SDK client.
 use super::Cloud;
 use anvil_task_contract::{Invocation, ProtocolResult, TaskResult, TaskStatus};
-use artifactory_sdk::{BuildList, Client, Method, Permission, Repository, SearchResults};
+use artifactory_sdk::{
+    BuildList, Client, ClientConfig, Method, Permission, Repository, SearchResults,
+};
 use futures_util::TryStreamExt;
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value, json};
@@ -155,9 +157,9 @@ impl Session {
     }
 
     fn connect(plan: &Cloud, url: &str, token: &str) -> ProtocolResult<Self> {
-        let client = Client::builder(url, token)
+        let client = ClientConfig::default()
             .timeout(Duration::from_secs(30))
-            .build()?;
+            .bearer(url, token)?;
         Ok(Self {
             client,
             standard: url.ends_with("/artifactory"),

@@ -40,6 +40,8 @@ def invoke(
     [
         ("https://api.eu.pagerduty.com", "bearer"),
         ("https://api.pagerduty.com", "token"),
+        ("https://custom.invalid:8443", "token"),
+        ("https://custom.invalid:8443", "bearer"),
     ],
 )
 def test_cleanup_parity(tmp_path: Path, origin: str, auth: str) -> None:
@@ -102,18 +104,36 @@ def test_cleanup_parity(tmp_path: Path, origin: str, auth: str) -> None:
     }
 
 
-def test_examples_and_custom_origin(tmp_path: Path) -> None:
-    """Custom domains must never route to a public SDK origin."""
+def test_examples(tmp_path: Path) -> None:
+    """The standalone CLI validates all shipped PagerDuty examples."""
     examples = sorted((ROOT / "examples").glob("*-pagerduty-*.yaml"))
     assert len(examples) >= 4
     result = invoke(tmp_path, "validate", "--config-file", *map(str, examples))
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://custom.invalid",
+        "https://user:fixture-secret@custom.invalid",
+        "https://custom.invalid/path",
+        "https://custom.invalid?token=fixture-secret",
+        "https://custom.invalid#fragment",
+        "https://custom.invalid:99999",
+        "https://custom.invalid//",
+    ],
+)
+def test_invalid_origin_fails_without_credentials(tmp_path: Path, origin: str) -> None:
+    """Reject unsafe origins at plan time without echoing the supplied URL."""
     (tmp_path / "custom.yaml").write_text(
-        "schema_version: 2\ntargets:\n  - name: test\n    provider: {name: pagerduty, mode: account, options: {api_url: 'https://custom.invalid'}}\n",
+        "schema_version: 2\ntargets:\n  - name: test\n"
+        "    provider:\n      name: pagerduty\n      mode: account\n"
+        f"      options: {{api_url: '{origin}'}}\n"
+        "    tasks: [{name: list_user}]\n",
         encoding="utf-8",
     )
-    custom = invoke(tmp_path, "validate", "--config-file", "custom.yaml")
-    assert (
-        custom.returncode == 1
-        and "custom PagerDuty origins require Python" in custom.stderr
-    )
+    result = invoke(tmp_path, "validate", "--config-file", "custom.yaml", token="")
+    assert result.returncode == 1
+    assert "HTTPS origin" in result.stderr
+    assert "fixture-secret" not in result.stdout + result.stderr

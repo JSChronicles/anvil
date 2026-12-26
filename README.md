@@ -362,10 +362,13 @@ Set `PAGERDUTY_API_TOKEN` and start with the
 The native provider supports `list_service`, `list_team`, `list_user`,
 `list_escalation_policy` and `remove_user`. The example only lists services.
 
-The Rust SDK supports the US endpoint (`https://api.pagerduty.com`, the
-default) and the EU endpoint (`https://api.eu.pagerduty.com`). Set
-`provider.options.api_url` to select the endpoint. Other regions and
-custom URLs use the Python adapter until the Rust SDK supports them.
+The native provider defaults to `https://api.pagerduty.com`. Set
+`provider.options.api_url` to `https://api.eu.pagerduty.com` for the EU
+or to another trusted HTTPS origin for your region. **The configured host
+receives your credentials.** Both token and bearer authentication support
+an optional port and trailing slash. Keep the workflow region set to
+`global`. URLs containing credentials, a non-root path, a query or a
+fragment fail native validation without falling back to another endpoint.
 
 ### JFrog Artifactory
 

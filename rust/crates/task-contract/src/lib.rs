@@ -252,15 +252,3 @@ pub fn aws_tasks() -> impl Iterator<Item = &'static str> {
         .chain(AWS_CONFIGURED_TASKS)
         .copied()
 }
-
-/// Only these two origins can be selected by pagerduty-sdk 0.3.1.
-/// Keep other origins on the Python adapter until the SDK exposes an override.
-pub fn pagerduty_origin(url: Option<&str>) -> Option<&'static str> {
-    const US: &str = "https://api.pagerduty.com";
-    const EU: &str = "https://api.eu.pagerduty.com";
-    let origin = url.unwrap_or(US).trim();
-    let origin = origin.strip_suffix('/').unwrap_or(origin);
-    [US, EU]
-        .into_iter()
-        .find(|known| origin.eq_ignore_ascii_case(known))
-}

@@ -314,15 +314,6 @@ impl<'a> Plan<'a> {
             let provider = target["provider"]["name"]
                 .as_str()
                 .ok_or("missing provider")?;
-            if provider == "pagerduty"
-                && anvil_task_contract::pagerduty_origin(
-                    target["provider"]["options"]["api_url"].as_str(),
-                )
-                .is_none()
-            {
-                adapters.insert(index);
-                missing.get_or_insert_with(|| "custom PagerDuty origins require Python".into());
-            }
             // GitHub App signing, netrc and gh credentials still use PyGithub.
             if provider == "github" && needs_auth {
                 let options = &target["provider"]["options"];

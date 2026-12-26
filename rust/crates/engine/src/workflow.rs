@@ -1029,13 +1029,9 @@ async fn validate_config(
                         | "github"
                         | "gitlab"
                         | "jfrogartifactory"
+                        | "pagerduty"
                 )
-            ) || (target["provider"]["name"] == "pagerduty"
-                && anvil_task_contract::pagerduty_origin(
-                    target["provider"]["options"]["api_url"].as_str(),
-                )
-                .is_some())
-            {
+            ) {
                 let cloud = Cloud::parse(target, options.include, options.exclude)?;
                 if auth {
                     checks.push(cloud.auth().await);

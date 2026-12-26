@@ -2,8 +2,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use anvil_task_contract::{Invocation, ProtocolResult, TaskResult, TaskStatus, pagerduty_origin};
-use pagerduty_sdk::{Client, ClientConfig, Error, Region, RestRequest};
+use anvil_task_contract::{Invocation, ProtocolResult, TaskResult, TaskStatus};
+use pagerduty_sdk::{Client, ClientConfig, Endpoint, Error, RestRequest};
 use serde_json::{Value, json};
 
 use super::{Cloud, ScopedTarget};
@@ -54,8 +54,31 @@ fn limit(value: Option<&Value>) -> ProtocolResult<usize> {
     }
 }
 
+fn endpoint(options: &Value) -> ProtocolResult<(Endpoint, &str)> {
+    const US: &str = "https://api.pagerduty.com";
+    const EU: &str = "https://api.eu.pagerduty.com";
+    let Some(value) = options.get("api_url") else {
+        return Ok((Endpoint::Us, US));
+    };
+    let origin = value
+        .as_str()
+        .ok_or("PagerDuty api_url must be a string")?
+        .trim();
+    let endpoint = Endpoint::custom(origin)
+        .map_err(|_| "PagerDuty api_url must be an HTTPS origin without credentials, path, query or fragment")?;
+    let origin = origin.strip_suffix('/').unwrap_or(origin);
+    Ok(if origin.eq_ignore_ascii_case(US) {
+        (Endpoint::Us, US)
+    } else if origin.eq_ignore_ascii_case(EU) {
+        (Endpoint::Eu, EU)
+    } else {
+        (endpoint, origin)
+    })
+}
+
 pub(super) fn validate(target: &Value) -> ProtocolResult<()> {
     let options = &target["provider"]["options"];
+    endpoint(options)?;
     if !matches!(
         option(options, "auth_type"),
         None | Some("token" | "bearer")
@@ -109,20 +132,14 @@ pub(super) fn auth(plan: &Cloud) -> Value {
 
 pub struct Session {
     client: Client,
-    origin: &'static str,
+    origin: String,
     auth_type: String,
     from_email: Option<String>,
 }
 
 impl Session {
     pub(super) fn new(options: &Value) -> ProtocolResult<Self> {
-        let origin = pagerduty_origin(option(options, "api_url"))
-            .ok_or("unsupported native PagerDuty origin")?;
-        let region = match origin {
-            "https://api.eu.pagerduty.com" => Region::Eu,
-            "https://api.pagerduty.com" => Region::Us,
-            _ => return Err("unsupported PagerDuty region".into()),
-        };
+        let (endpoint, origin) = endpoint(options)?;
         let key = token_env(options);
         let token = std::env::var(key)
             .ok()
@@ -135,13 +152,13 @@ impl Session {
             .read_retries(3, Duration::from_secs(30));
         let auth_type = option(options, "auth_type").unwrap_or("token");
         let client = match auth_type {
-            "token" => config.token(token.trim(), region)?,
-            "bearer" => config.bearer(token.trim(), region)?,
+            "token" => config.token(token.trim(), endpoint)?,
+            "bearer" => config.bearer(token.trim(), endpoint)?,
             _ => return Err("invalid PagerDuty authentication type".into()),
         };
         Ok(Self {
             client,
-            origin,
+            origin: origin.to_owned(),
             auth_type: auth_type.into(),
             from_email: option(options, "from_email").map(str::to_owned),
         })

@@ -188,9 +188,9 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artifactory-sdk"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec57739164bfbe7fe673c6bdbd5f799ccb0ac8f218ad92b83e9180c0bb50ad9c"
+checksum = "a06c65558cfc2a80b422110b41a3dd1bf69f31e48065c0a701bb10366b171c9a"
 dependencies = [
  "futures-util",
  "httpdate",
@@ -3317,9 +3317,9 @@ dependencies = [
 
 [[package]]
 name = "pagerduty-sdk"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddb3efce0c9440a093e55ee68cb4fb3465f3d74d7dd7254e4322a8fb8909b05c"
+checksum = "9d6b51845e60ed2441903b0a9297eba0157686f4a96b8d84ad461a9a6d627063"
 dependencies = [
  "httpdate",
  "reqwest",
