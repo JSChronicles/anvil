@@ -657,7 +657,7 @@ fn decimal_digit(character: char) -> Option<char> {
 }
 
 fn display_choices(choices: &[&str]) -> String {
-    if crate::python::minor().is_some_and(|minor| minor >= 15) {
+    if crate::python::quotes_choices() {
         choices
             .iter()
             .map(|choice| repr(choice))

@@ -75,16 +75,47 @@ pub fn discover() -> Option<Command> {
     None
 }
 
-pub fn minor() -> Option<u32> {
+pub fn quotes_choices() -> bool {
     if let Ok(minor) = env::var("ANVIL_CLI_PY_MINOR") {
-        return minor.parse().ok();
+        let micro = env::var("ANVIL_CLI_PY_MICRO").unwrap_or_default();
+        return quotes_for_version(&minor, &micro);
     }
-    let cfg = std::fs::read_to_string(installed_environment()?.join("pyvenv.cfg")).ok()?;
-    cfg.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        if !matches!(key.trim(), "version" | "version_info") {
-            return None;
-        }
-        value.trim().split('.').nth(1)?.parse().ok()
-    })
+    installed_environment()
+        .and_then(|root| std::fs::read_to_string(root.join("pyvenv.cfg")).ok())
+        .is_some_and(|cfg| environment_quotes_choices(&cfg))
+}
+
+fn quotes_for_version(minor: &str, micro: &str) -> bool {
+    // argparse also backported quoted choices to CPython 3.14.5.
+    (
+        minor.parse::<u32>().unwrap_or(0),
+        micro.parse::<u32>().unwrap_or(0),
+    ) >= (14, 5)
+}
+
+fn environment_quotes_choices(cfg: &str) -> bool {
+    cfg.lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            if !matches!(key.trim(), "version" | "version_info") {
+                return None;
+            }
+            let mut parts = value.trim().strip_prefix("3.")?.split('.');
+            Some(quotes_for_version(
+                parts.next()?,
+                parts.next().unwrap_or_default(),
+            ))
+        })
+        .unwrap_or(false)
+}
+
+#[test]
+fn argparse_choice_format_tracks_python_patch_version() {
+    assert!(!environment_quotes_choices("version = 3.14.4"));
+    assert!(environment_quotes_choices("version = 3.14.5"));
+    assert!(environment_quotes_choices(
+        "home = /opt/python\nversion_info = 3.14.11"
+    ));
+    assert!(environment_quotes_choices("version_info = 3.15.0.final.0"));
+    assert!(!environment_quotes_choices("home = /opt/python"));
 }

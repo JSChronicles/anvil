@@ -2,13 +2,18 @@ name: Rust Tests
 
 on:
   pull_request:
-    paths:
-      - "rust/**"
   push:
-    branches: [main, release/rust]
-    paths:
-      - "rust/**"
+    branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      unit-only:
+        description: "Keep lint and Rust tests here when wheels.yaml tests the installed archives"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - name: Set up stable Rust
@@ -46,8 +52,19 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo +stable clippy --release --locked --workspace --all-targets --manifest-path rust/Cargo.toml
 
+      - name: Build CLI, engine and example plugin for integration tests
+        if: ${{ !inputs.unit-only }}
+        run: cargo +stable build --release --locked --workspace --manifest-path rust/Cargo.toml
+
       - name: Run Rust unit and documentation tests
         run: cargo +stable test --release --locked --workspace --manifest-path rust/Cargo.toml
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: ${{ !inputs.unit-only }}
+      - name: Run CLI integration and Python parity tests
+        if: ${{ !inputs.unit-only }}
+        shell: bash
+        run: bash rust/tests/run-integration.sh
 
   rust:
     name: rust

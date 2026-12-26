@@ -31,6 +31,7 @@ from anvil._cli_launcher import _find_frontend, package_version
         ["--unknown"],
         ["--unknown", "--help"],
         ["run", "-h"],
+        ["run", "--engine", "invalid"],
         ["run", "--config-file", "example.yaml", "--dependencies", "invalid"],
         ["results", "--dependencies", "auto"],
         ["validate", "--dependencies", "auto"],
@@ -92,6 +93,7 @@ def test_native_cli_args_match_python(args: list[str], tmp_path: Path) -> None:
         "COLUMNS": "80",
         "PYTHON_COLORS": "0",
         "ANVIL_CLI_PY_MINOR": str(sys.version_info.minor),
+        "ANVIL_CLI_PY_MICRO": str(sys.version_info.micro),
     }
     expected = subprocess.run(
         [sys.executable, "-P", "-m", "anvil.cli", *args],

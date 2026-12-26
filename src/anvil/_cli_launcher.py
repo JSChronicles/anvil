@@ -96,7 +96,11 @@ def main() -> None:
         package_version("anvil"),
         *sys.argv[1:],
     ]
-    environment = {**os.environ, "ANVIL_CLI_PY_MINOR": str(sys.version_info.minor)}
+    environment = {
+        **os.environ,
+        "ANVIL_CLI_PY_MINOR": str(sys.version_info.minor),
+        "ANVIL_CLI_PY_MICRO": str(sys.version_info.micro),
+    }
     try:
         if os.name == "posix":
             os.execve(frontend, command, environment)

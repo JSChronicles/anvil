@@ -15,9 +15,25 @@ on:
         required: true
         type: string
 
-
 jobs:
+  rust-tests:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust.yaml
+    with:
+      ref: ${{ inputs.tag || github.sha }}
+      unit-only: true
+
+  build-wheels:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wheels.yaml
+    with:
+      ref: ${{ inputs.tag || github.sha }}
+      test-archives: true
+
   pypi-publish:
+    needs: [build-wheels, rust-tests]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -25,37 +41,48 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.tag || github.ref }}
-
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
 
-      - name: Build
-        run: uv build
-
-      - name: Smoke test wheel
-        shell: bash
-        run: |
-          shopt -s nullglob
-          wheels=(dist/*.whl)
-          if (( ${#wheels[@]} != 1 )); then
-            echo "::error::expected exactly one wheel in dist, found ${#wheels[@]}"
-            exit 1
-          fi
-
-          uv run --isolated --no-project --python 3.14 --with "${wheels[0]}" \
-            anvil --version
-          uv run --isolated --no-project --python 3.14 --with "${wheels[0]}" \
-            anvil validate --quiet
-          uv run --isolated --no-project --python 3.14 --with "${wheels[0]}[aws]" \
-            anvil validate --quiet --config-file yaml/noop.yaml
-
-      # - name: Smoke test (source distribution)
-      #   run: uv run --isolated --no-project --with dist/*.tar.gz tests/smoke_test.py
+      - name: Download tested distributions
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: anvil-wheel-*
+          path: dist
+          merge-multiple: true
 
       - name: Publish
         run: uv publish
+
+  standalone-release:
+    needs: [build-wheels, rust-tests]
+    if: startsWith(inputs.tag, 'v') || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: anvil-standalone-*
+          path: dist
+          merge-multiple: true
+      - name: Publish verified standalone archives and installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+          cp scripts/install-anvil.{sh,ps1} dist/
+          cd dist
+          for platform in win_amd64 linux_x86_64 linux_aarch64 macosx_13_0_arm64 macosx_13_0_x86_64; do
+            test -s "anvil-$platform.tar.gz"
+          done
+          sha256sum anvil-*.tar.gz install-anvil.* > SHA256SUMS
+          gh release view "$TAG" >/dev/null || gh release create "$TAG" --verify-tag --generate-notes
+          gh release upload "$TAG" anvil-*.tar.gz SHA256SUMS install-anvil.sh install-anvil.ps1 --clobber
