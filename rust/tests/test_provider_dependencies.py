@@ -110,6 +110,26 @@ def test_offline_setup_and_reuse(
             timeout=60,
         )
 
+    def validate() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                aws.BINARY.with_name("anvil" + aws.BINARY.suffix),
+                "validate",
+                "--config-file",
+                workflow_config.name,
+                "--dependencies",
+                "check",
+            ],
+            env=environment,
+            cwd=root,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+
+    missing = validate()
+    assert missing.returncode == 1 and "anvil-fixture-sdk" in missing.stderr
+    assert not cache.exists()
     for engine in ("rust", "python"):
         failed = run(engine, "check")
         assert failed.returncode and "anvil-fixture-sdk" in failed.stderr, failed.stderr
@@ -117,6 +137,8 @@ def test_offline_setup_and_reuse(
     first = run("rust", "auto", "bar")
     assert first.returncode == 0, first.stderr
     assert "Dependencies ready" in first.stderr
+    ready = validate()
+    assert ready.returncode == 0, ready.stderr
     (first_target,) = (root / "results/mixed").glob("*/targets/*.json")
     prefix = json.loads(first_target.read_bytes())["entities"][0]["tasks"][0]["result"][
         "prefix"

@@ -1,4 +1,4 @@
-"""Adapt one already selected target to Anvil's Python SDK contracts."""
+"""Validate selected targets together and execute each in its own worker."""
 
 import json
 import os
@@ -16,8 +16,8 @@ from anvil.validators import load_config_descriptors
 
 def _dispatch(request: dict) -> dict:
     """Prepare an SDK adapter without rereading the config or retry history."""
-    raw = request["target"]
-    if request["operation"] == "aws":
+    operation = request["operation"]
+    if operation == "aws":
         return {
             name: resolve_tasks(
                 task_specs=[{"name": name}],
@@ -28,24 +28,33 @@ def _dispatch(request: dict) -> dict:
             .scope.value
             for name in request["names"]
         }
-    loaded = load_config_descriptors(config={"schema_version": 2, "targets": [raw]})
-    if request["operation"] == "validate":
+    if operation == "validate":
         from anvil.provider_loader import load_provider
 
-        target = loaded.targets[0]
-        provider = load_provider(target.provider)
-        resolve_tasks(
-            task_specs=target.tasks,
-            provider_name=target.provider,
-            supported_task_scopes=provider.metadata.supported_task_scopes,
-        )
-        provider.resolve_target_filters(
-            target=target,
-            include_override=request["include"],
-            exclude_override=request["exclude"],
-        )
+        targets = request["targets"] if "targets" in request else [request["target"]]
+        for raw in targets:
+            loaded = load_config_descriptors(
+                config={"schema_version": 2, "targets": [raw]}
+            )
+            target = loaded.targets[0]
+            provider = load_provider(target.provider)
+            resolve_tasks(
+                task_specs=target.tasks,
+                provider_name=target.provider,
+                supported_task_scopes=provider.metadata.supported_task_scopes,
+            )
+            provider.resolve_target_filters(
+                target=target,
+                include_override=request["include"],
+                exclude_override=request["exclude"],
+            )
         return {}
-    if request["operation"] == "auth":
+    if operation not in {"auth", "run"}:
+        raise ValueError("Unknown Python target worker operation")
+    loaded = load_config_descriptors(
+        config={"schema_version": 2, "targets": [request["target"]]}
+    )
+    if operation == "auth":
         return run_auth_checks(targets=loaded.targets).auth_results[0].to_dict()
     result = run_multiple_targets(
         targets=loaded.targets,

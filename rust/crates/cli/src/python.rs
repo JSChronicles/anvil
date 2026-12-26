@@ -30,7 +30,7 @@ pub fn installed_environment() -> Option<PathBuf> {
     root.join("pyvenv.cfg").is_file().then(|| root.to_owned())
 }
 
-pub fn discover() -> Option<Command> {
+pub fn candidates() -> impl Iterator<Item = PathBuf> {
     let mut candidates = Vec::new();
     if let Some(root) = env::var_os("VIRTUAL_ENV").filter(|virtual_env| !virtual_env.is_empty()) {
         candidates.push(interpreter(Path::new(&root)));
@@ -61,18 +61,53 @@ pub fn discover() -> Option<Command> {
         }
     }
     let mut seen = HashSet::new();
-    for path in candidates {
-        if !path.is_file() || !seen.insert(path.clone()) {
-            continue;
-        }
-        let probe=Command::new(&path).args(["-P","-c",
-            "import sys, importlib.util;sys.exit(0 if (3,14)<=sys.version_info[:2]<(3,16) and importlib.util.find_spec('anvil._catalog_worker') and importlib.util.find_spec('anvil._target_worker') else 1)"])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        if probe.is_ok_and(|status| status.success()) {
-            return Some(bridge(path));
-        }
-    }
-    None
+    candidates
+        .into_iter()
+        .filter(move |path| seen.insert(path.clone()) && path.is_file())
+}
+
+macro_rules! with_probe {
+    ($action:literal) => {
+        concat!(
+            r#"
+import sys
+import importlib.util
+try:
+    available = (3,14) <= sys.version_info[:2] < (3,16) and all(
+        importlib.util.find_spec("anvil." + module)
+        for module in ("_catalog_worker", "_target_worker")
+    )
+except (ImportError, ValueError):
+    available = False
+"#,
+            $action
+        )
+    };
+}
+
+pub const CATALOG: &str = with_probe!(
+    r#"
+if available:
+    from anvil._catalog_worker import main
+    main()
+else:
+    sys.stdin.buffer.read()
+    print("{}")
+"#
+);
+
+pub fn available(path: &Path) -> bool {
+    Command::new(path)
+        .args(["-P", "-c", with_probe!("sys.exit(0 if available else 1)")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+pub fn discover() -> Option<Command> {
+    candidates().find(|path| available(path)).map(bridge)
 }
 
 pub fn quotes_choices() -> bool {

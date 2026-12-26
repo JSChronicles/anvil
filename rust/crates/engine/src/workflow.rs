@@ -933,12 +933,32 @@ impl Progress {
 pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
     let options = Options::parse(args)?;
     let config: Value = serde_json::from_reader(io::stdin().lock())?;
+    let checks = if !auth && config.is_array() {
+        let jobs: Vec<(String, Value)> = serde_json::from_value(config)?;
+        for (path, config) in jobs {
+            validate_config(&config, &options, false)
+                .await
+                .map_err(|error| format!("{path}: {error}"))?;
+        }
+        Vec::new()
+    } else {
+        validate_config(&config, &options, auth).await?
+    };
+    println!("{}", json!({"generated_at": timestamp(), "auth": checks}));
+    Ok(())
+}
+
+async fn validate_config(
+    config: &Value,
+    options: &Options<'_>,
+    auth: bool,
+) -> ProtocolResult<Vec<Value>> {
     let mut checks = Vec::new();
     for target in config["targets"].as_array().ok_or("missing targets")? {
         if target["provider"]["name"] == "aws" {
             let target: Target = serde_json::from_value(target.clone())?;
             target.validate()?;
-            let filters = AccountFilters::resolve(&target, &options)?;
+            let filters = AccountFilters::resolve(&target, options)?;
             if matches!(target.provider.mode, AwsMode::Accounts)
                 && target.tasks.iter().any(|task| {
                     anvil_task_contract::AWS_CONFIGURED_TASKS.contains(&task.name.as_str())
@@ -962,8 +982,21 @@ pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
             }
             if matches!(
                 target["provider"]["name"].as_str(),
-                Some("gcp" | "datadog" | "azure" | "cloudflare" | "github" | "gitlab")
-            ) {
+                Some(
+                    "gcp"
+                        | "datadog"
+                        | "azure"
+                        | "cloudflare"
+                        | "github"
+                        | "gitlab"
+                        | "jfrogartifactory"
+                )
+            ) || (target["provider"]["name"] == "pagerduty"
+                && anvil_task_contract::pagerduty_origin(
+                    target["provider"]["options"]["api_url"].as_str(),
+                )
+                .is_some())
+            {
                 let cloud = Cloud::parse(target, options.include, options.exclude)?;
                 if auth {
                     checks.push(cloud.auth().await);
@@ -971,8 +1004,7 @@ pub async fn validate(args: &[String], auth: bool) -> ProtocolResult<()> {
             }
         }
     }
-    println!("{}", json!({"generated_at": timestamp(), "auth": checks}));
-    Ok(())
+    Ok(checks)
 }
 
 async fn authenticate(target: &Target) -> (ProtocolResult<AwsIdentity>, Value) {

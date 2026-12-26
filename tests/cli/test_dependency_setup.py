@@ -185,3 +185,26 @@ def test_worker_environment_is_scoped(
     assert provider_worker.get() is None
     assert str(packages) not in sys.path
     assert os.environ["PYTHONPATH"] == "previous"
+
+
+def test_offline_check_rejects_stale_cache_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never adopt a cache whose recorded requirements differ from the plan."""
+    import json
+
+    requirements = [Requirement("fixture-sdk==1")]
+    monkeypatch.setenv("ANVIL_DEPENDENCY_DIR", str(tmp_path))
+    monkeypatch.setattr(dependencies, "_requirements", lambda providers: requirements)
+    directory = tmp_path / dependencies._key(requirements)
+    directory.mkdir()
+    dependencies._record(directory, {"fixture"}, requirements, set())
+    marker = directory / dependencies._MARKER
+    data = json.loads(marker.read_bytes())
+    data["requirements"] = ["fixture-sdk==2"]
+    marker.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="cache requirements"):
+        dependencies.prepare({"fixture"}, "check", False)
+    dependencies._record(directory, {"fixture"}, requirements, set())
+    with pytest.raises(RuntimeError, match="Incomplete cached"):
+        dependencies.prepare({"fixture"}, "check", False)

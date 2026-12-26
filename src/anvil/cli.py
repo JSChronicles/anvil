@@ -660,8 +660,15 @@ def _validate_config_files(args: argparse.Namespace) -> None:
     if args.config_file is None:
         raise ValueError("--config-file is required for config validation")
 
+    check_dependencies = getattr(args, "dependencies", None) == "check"
+    if check_dependencies:
+        _prepare_python_configs(args)
     for config_file in args.config_file:
-        loaded_config = _load_targets_from_config_file(config_file)
+        loaded_config = (
+            load_config_descriptors(config=args.validated_configs[config_file])
+            if check_dependencies
+            else _load_targets_from_config_file(config_file)
+        )
         _validate_cli_overrides(loaded_config=loaded_config, args=args)
 
 
@@ -1164,6 +1171,14 @@ def _diagnostic_auth_source_checks() -> list[DiagnosticCheck]:
 
 
 def _diagnostic_path_checks() -> list[DiagnosticCheck]:
+    from anvil._cli_launcher import _find_frontend
+    from anvil._rust_engine import _find_executable
+
+    frontend = _find_frontend()
+    try:
+        engine = _find_executable()
+    except FileNotFoundError:
+        engine = None
     cwd = Path.cwd()
     results_dir = cwd / "results"
     return [
@@ -1181,13 +1196,25 @@ def _diagnostic_path_checks() -> list[DiagnosticCheck]:
         ),
         DiagnosticCheck(
             section="Environment",
+            status="OK" if frontend and frontend.is_file() else "WARN",
+            label="Rust CLI",
+            detail=str(frontend or "unavailable"),
+        ),
+        DiagnosticCheck(
+            section="Environment",
+            status="OK" if engine else "WARN",
+            label="Native engine",
+            detail=engine or "unavailable",
+        ),
+        DiagnosticCheck(
+            section="Environment",
             status="OK",
             label="Working directory",
             detail=str(cwd),
         ),
         DiagnosticCheck(
             section="Environment",
-            status="OK" if results_dir.exists() else "WARN",
+            status="OK" if results_dir.is_dir() else "WARN",
             label="Results directory",
             detail=str(results_dir) if results_dir.exists() else "not created yet",
         ),
@@ -1626,12 +1653,19 @@ def _add_log_level_arg(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_dependencies_arg(parser: argparse.ArgumentParser, qualifier: str = "") -> None:
+def _add_dependencies_arg(
+    parser: argparse.ArgumentParser, qualifier: str = "", *, offline_check: bool = False
+) -> None:
     parser.add_argument(
         "--dependencies",
         choices=("auto", "check", "off"),
         help=(qualifier + "install" if qualifier else "Install")
-        + " missing Python extras in a private cache, check only, or skip provider dependency preparation.",
+        + " missing Python extras in a private cache, check only, or skip provider dependency preparation."
+        + (
+            " With --config-file, check also works offline without --auth."
+            if offline_check
+            else ""
+        ),
     )
 
 
@@ -1770,7 +1804,7 @@ def main() -> None:
         "--engine",
         choices=("python", "rust"),
         default="python",
-        help="Select the Python engine or experimental Rust support for AWS, Azure, Datadog, and GCP.",
+        help="Select the workflow scheduler. Rust can use Python workers for Python components.",
     )
     _add_dependencies_arg(run_parser)
     run_parser.add_argument(
@@ -1823,7 +1857,7 @@ def main() -> None:
         "validate", help="Validate tasks, processors, providers, and authentication"
     )
     _add_log_level_arg(validate_parser)
-    _add_dependencies_arg(validate_parser, "With --auth, ")
+    _add_dependencies_arg(validate_parser, "With --auth, ", offline_check=True)
     validate_parser.add_argument(
         "--tasks",
         nargs="*",
@@ -1953,7 +1987,12 @@ def main() -> None:
         cache_parser.error("--days requires cache gc")
     if args.command == "results" and args.dependencies and not args.rerun:
         results_parser.error("--dependencies requires --rerun")
-    if args.command == "validate" and args.dependencies and not args.auth:
+    if (
+        args.command == "validate"
+        and args.dependencies
+        and not args.auth
+        and not (args.dependencies == "check" and args.config_file)
+    ):
         validate_parser.error("--dependencies requires --auth")
     if args.command == "list":
         _validate_list_args(args, parser=list_parser)

@@ -120,6 +120,17 @@ pub fn resolve(jobs: &mut [(PathBuf, Value)]) -> Result<()> {
                         "private_key_path",
                     ],
                 ),
+                Some("pagerduty") => (
+                    "pagerduty",
+                    &[
+                        "api_url",
+                        "auth_type",
+                        "from_email",
+                        "subdomain",
+                        "token_env",
+                    ],
+                ),
+                Some("jfrogartifactory") => ("jfrogartifactory", &["url", "token_env"]),
                 Some("datadog") => ("datadog", &OPTIONS),
                 Some("gitlab") => ("gitlab", &["url", "auth_type", "token_env", "ca_cert_path"]),
                 Some("cloudflare") => (

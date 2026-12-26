@@ -250,73 +250,29 @@ pub fn export(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-const CLOUD: &[(&str, &[&str])] = &[
-    (
-        "cloudflare",
-        &[
-            "list_zone",
-            "list_account_member",
-            "list_dns_record",
-            "remove_account_member",
-            "list_account_waf_ruleset",
-            "list_zone_waf_ruleset",
-        ],
-    ),
-    (
-        "github",
-        &[
-            "list_member",
-            "list_team",
-            "list_team_member",
-            "audit_repo_security_settings",
-            "audit_branch_protection",
-            "audit_rulesets",
-            "list_code_scanning_alert",
-            "list_dependabot_alert",
-            "list_secret_scanning_alert",
-            "remove_member",
-            "remove_team",
-            "remove_team_member",
-            "search_code",
-        ],
-    ),
-    ("gcp", &["get_project_info"]),
-    (
-        "gitlab",
-        &[
-            "audit_branch_protection",
-            "audit_repo_security_settings",
-            "audit_rulesets",
-            "list_code_scanning_alert",
-            "list_dependabot_alert",
-            "list_member",
-            "list_secret_scanning_alert",
-            "remove_member",
-            "search_code",
-        ],
-    ),
-    (
-        "datadog",
-        &[
-            "list_user",
-            "list_monitor",
-            "list_dashboard",
-            "disable_user",
-        ],
-    ),
-    (
-        "azure",
-        &[
-            "count_resource_groups",
-            "list_waf_policy",
-            "list_waf_frontdoor_resource",
-            "list_waf_application_gateway_resource",
-            "list_waf_web_resource",
-            "list_waf_container_resource",
-            "list_waf_network_resource",
-        ],
-    ),
-];
+pub fn diagnostics() -> Result<()> {
+    let engine = runtime::engine_path()?;
+    println!("[OK] Rust CLI {}", env!("ANVIL_PROJECT_VERSION"));
+    println!(
+        "[{}] Native engine {}",
+        if engine.is_file() { "OK" } else { "WARN" },
+        engine.display()
+    );
+    println!(
+        "[OK] Native providers {}",
+        inventory::providers().collect::<Vec<_>>().join(", ")
+    );
+    println!("[WARN] Optional Python runtime with Anvil unavailable");
+    let results = Path::new("results");
+    if results.is_dir() {
+        println!("[OK] Results directory");
+    } else if results.exists() {
+        println!("[WARN] Results path is not a directory");
+    } else {
+        println!("[WARN] Results directory not created yet");
+    }
+    Ok(())
+}
 
 mod inventory;
 pub(crate) use inventory::catalog;
@@ -358,6 +314,15 @@ impl<'a> Plan<'a> {
             let provider = target["provider"]["name"]
                 .as_str()
                 .ok_or("missing provider")?;
+            if provider == "pagerduty"
+                && anvil_task_contract::pagerduty_origin(
+                    target["provider"]["options"]["api_url"].as_str(),
+                )
+                .is_none()
+            {
+                adapters.insert(index);
+                missing.get_or_insert_with(|| "custom PagerDuty origins require Python".into());
+            }
             // GitHub App signing, netrc and gh credentials still use PyGithub.
             if provider == "github" && needs_auth {
                 let options = &target["provider"]["options"];
@@ -380,7 +345,7 @@ impl<'a> Plan<'a> {
                 if find(all, "provider", "aws", "aws")?.is_some() {
                     return Err("cannot replace built-in aws provider".into());
                 }
-            } else if CLOUD.iter().any(|(name, _)| *name == provider) {
+            } else if inventory::providers().any(|name| name == provider) {
                 if find(all, "provider", provider, provider)?.is_some() {
                     return Err(format!("cannot replace built-in {provider} provider").into());
                 }
@@ -397,12 +362,8 @@ impl<'a> Plan<'a> {
             for task in tasks {
                 let name = task["name"].as_str().ok_or("missing task name")?;
                 let component = find(all, "task", provider, name)?;
-                if matches!(name, "noop" | "noop_fail")
-                    || (provider == "aws"
-                        && anvil_task_contract::aws_tasks().any(|task_name| task_name == name))
-                    || CLOUD.iter().any(|(provider_name, tasks)| {
-                        *provider_name == provider && tasks.contains(&name)
-                    })
+                if inventory::tasks()
+                    .any(|(owner, task)| (owner.is_empty() || owner == provider) && task == name)
                 {
                     if component.is_some() {
                         return Err(format!("cannot replace standard task {name}").into());

@@ -322,8 +322,14 @@ pub async fn run_extensions() -> ProtocolResult<()> {
             .tasks
             .iter()
             .map(|task| {
-                if plan.provider == "azure"
-                    && (task.name == "count_resource_groups" || task.name.starts_with("list_waf_"))
+                if (plan.provider == "jfrogartifactory"
+                    && matches!(
+                        task.name.as_str(),
+                        "list_repository" | "list_artifact" | "list_build" | "list_permission"
+                    ))
+                    || plan.provider == "azure"
+                        && (task.name == "count_resource_groups"
+                            || task.name.starts_with("list_waf_"))
                 {
                     Scope::Target
                 } else {

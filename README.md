@@ -104,6 +104,52 @@ For a standalone installation, use the [Unix installer](scripts/install-anvil.sh
 
 See [Azure WAF inventory](examples/azure-waf-inventory.yaml) for the six subscription tasks and combined AWS, Azure and Cloudflare report.
 
+### Choosing a workflow scheduler
+
+Run the same YAML with either scheduler. If you omit `--engine`, the
+installation determines which scheduler runs the workflow.
+
+| How you run Anvil | Default scheduler |
+| --- | --- |
+| Standalone CLI or native wheel | Rust |
+| Python launcher with a local Rust CLI build | Rust |
+| Portable Python installation without a Rust CLI | Python |
+
+To select a scheduler explicitly, use `--engine rust` or `--engine python`.
+The Rust scheduler requires the native engine. The Python scheduler requires
+an interpreter with Anvil installed.
+
+```console
+anvil run --config-file examples/29-pagerduty-simple-account.yaml --engine rust
+anvil run --config-file examples/29-pagerduty-simple-account.yaml --engine python
+```
+
+Rust schedules the workflow even when a component needs a Python worker.
+For a standalone installation, set `ANVIL_PYTHON` to the interpreter in
+the environment containing Anvil and your plugins. Anvil does not restart
+a partially executed workflow under another scheduler after a failure.
+
+### Running without Python
+
+The standalone distribution includes native implementations of 81 of 85
+built-in provider tasks and all 10 built-in report processors. Native
+providers cover AWS, Azure, Cloudflare, Datadog, GCP, GitHub, GitLab,
+JFrog Artifactory and PagerDuty. The four 1Password tasks require Python.
+
+Check the authentication method as well as the provider, tasks and reports.
+For example, GitHub App authentication and credential lookup through
+`.netrc` or the GitHub CLI require Python. Use the standalone CLI to
+list available components and validate your configuration before running.
+The catalog includes Python components. Configuration validation alone
+does not confirm that a workflow can run without Python.
+
+```console
+anvil list --providers
+anvil list --tasks
+anvil list --processors
+anvil validate --config-file examples/29-pagerduty-simple-account.yaml
+```
+
 ### Python provider dependencies
 
 Anvil checks Python dependencies once per provider set before running tasks.
@@ -293,9 +339,22 @@ provider.
 ------------------------------
 
 
+### PagerDuty
+
+Set `PAGERDUTY_API_TOKEN` and start with the
+[account inventory example](examples/29-pagerduty-simple-account.yaml).
+The native provider supports `list_service`, `list_team`, `list_user`,
+`list_escalation_policy` and `remove_user`. The example only lists services.
+
+The Rust SDK supports the US endpoint (`https://api.pagerduty.com`, the
+default) and the EU endpoint (`https://api.eu.pagerduty.com`). Set
+`provider.options.api_url` to select the endpoint. Other regions and
+custom URLs use the Python adapter until the Rust SDK supports them.
+
 ### JFrog Artifactory
 
-Install with `uv sync --extra jfrog-artifactory` from a source checkout or
+The four inventory tasks run natively. For Python execution, install with
+`uv sync --extra jfrog-artifactory` from a source checkout or
 `uv pip install "anvil[jfrog-artifactory]"`. Set `JFROG_ACCESS_TOKEN` to an
 Artifactory access token with repository read access. Configure the HTTPS
 Artifactory service URL in `provider.options.url` and use provider name

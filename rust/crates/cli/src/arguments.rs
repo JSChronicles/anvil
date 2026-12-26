@@ -470,7 +470,10 @@ fn validate(command: Command, values: &Map<String, Value>) -> Result<(), Argumen
         if command == Command::Results && !supplied(values, "rerun") {
             return fail("--dependencies requires --rerun".into());
         }
-        if command == Command::Validate && !supplied(values, "auth") {
+        if command == Command::Validate
+            && !supplied(values, "auth")
+            && !(values["dependencies"] == "check" && supplied(values, "config-file"))
+        {
             return fail("--dependencies requires --auth".into());
         }
     }

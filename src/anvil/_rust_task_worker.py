@@ -1,4 +1,4 @@
-"""Python task worker used by Anvil's experimental Rust engine."""
+"""Python task worker used by Anvil's Rust engine."""
 
 from __future__ import annotations
 

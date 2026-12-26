@@ -95,3 +95,66 @@ def test_nonportable_yaml_values_use_python_schema_validator(
 
     assert not _native_accepts(config)
     validators.validate_config_schema(config=config)
+
+
+def test_offline_batch_validation(tmp_path: Path) -> None:
+    """Reject the entire batch before starting any task or creating results."""
+    import os
+    import subprocess
+
+    frontend = _find_frontend()
+    if frontend is None:
+        pytest.skip("build the Rust CLI in release mode first")
+    (tmp_path / ".git").mkdir()
+    env = dict(os.environ, PATH=str(tmp_path), ANVIL_PYTHON="", VIRTUAL_ENV="")
+    env.pop("ANVIL_RUST_ENGINE", None)
+
+    def invoke(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [frontend, *args],
+            cwd=tmp_path,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+
+    valid = """schema_version: 2
+targets:
+  - name: sample
+    provider: {name: aws, mode: organization}
+    metadata: {threshold: 0.5}
+    tasks: [{name: noop}]
+"""
+    (tmp_path / "first.yaml").write_text(valid, encoding="utf-8")
+    last = tmp_path / "last.yaml"
+    files = ("--config-file", "first.yaml", "last.yaml")
+    last.write_text(valid, encoding="utf-8")
+    result = invoke("validate", "--log-level", "DEBUG", *files)
+    assert result.returncode == 0, result.stderr
+    assert "no worker needed" in result.stderr
+    assert result.stdout.count("passed configuration validation") == 2
+    last.write_text("targets: [", encoding="utf-8")
+    result = invoke("validate", *files)
+    assert result.returncode == 1 and "last.yaml: invalid YAML" in result.stderr
+    last.write_text(
+        valid.replace("schema_version: 2", "schema_version: secret-value"),
+        encoding="utf-8",
+    )
+    result = invoke("validate", *files)
+    assert result.returncode == 1 and "/schema_version" in result.stderr
+    assert "secret-value" not in result.stderr
+    last.write_text(
+        valid.replace(
+            "[{name: noop}]",
+            "[{name: noop, id: a, depends_on: [b]}, {name: noop, id: b, depends_on: [a]}]",
+        ),
+        encoding="utf-8",
+    )
+    for command in (("validate",), ("run", "--dry-run", "--engine", "rust")):
+        result = invoke(*command, *files)
+        assert result.returncode == 1
+        assert "last.yaml" in result.stderr and "cycle" in result.stderr
+    assert not (tmp_path / "results").exists()
+    quiet = invoke("validate", "--quiet", *files)
+    assert quiet.returncode == 1 and not quiet.stdout and not quiet.stderr
