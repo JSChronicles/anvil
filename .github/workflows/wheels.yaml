@@ -118,6 +118,7 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         env:
+          CARGO_LOG: ${{ runner.os == 'Windows' && github.event_name == 'pull_request' && 'cargo::compiler::fingerprint=info' || '' }}
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
           cargo +stable build --release --locked --workspace \

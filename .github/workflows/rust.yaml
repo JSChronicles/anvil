@@ -58,6 +58,8 @@ jobs:
 
       - name: Build CLI, engine and example plugin for integration tests
         if: ${{ !inputs.unit-only }}
+        env:
+          CARGO_LOG: ${{ runner.os == 'Windows' && github.event_name == 'pull_request' && 'cargo::compiler::fingerprint=info' || '' }}
         run: cargo +stable build --release --locked --workspace --manifest-path rust/Cargo.toml
 
       - name: Run Rust unit and documentation tests
