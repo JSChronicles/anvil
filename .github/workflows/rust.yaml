@@ -3,7 +3,7 @@ name: Rust Tests
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, release/rust]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -17,6 +17,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: rust-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust_matrix:
@@ -46,7 +50,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: rust
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/rust' }}
 
       - name: Run Clippy
         if: runner.os == 'Linux'

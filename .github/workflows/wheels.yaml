@@ -1,6 +1,13 @@
 name: Build and test wheels
 
 on:
+  # Seed caches shared by PRs when the build or dependency graph changes.
+  push:
+    branches: [main, release/rust]
+    paths:
+      - "rust/Cargo.lock"
+      - "rust/**/Cargo.toml"
+      - ".github/workflows/wheels.yaml"
   pull_request:
     paths:
       - "src/**"
@@ -30,6 +37,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: wheels-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   portable:
@@ -94,13 +105,20 @@ jobs:
         with:
           name: anvil-wheel-portable
           path: dist/portable
+      - name: Set up stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: rust -> ../dist/cargo
+          key: wheels-${{ matrix.platform }}-${{ matrix.manylinux || 'host' }}
+          cache-bin: false
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/rust' }}
       - name: Build the Rust workspace on Windows or macOS
         if: runner.os != 'Linux'
         shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
-          rustup toolchain install stable --profile minimal
           cargo +stable build --release --locked --workspace \
             --manifest-path rust/Cargo.toml --target-dir dist/cargo
       - name: Build the Rust engine in the manylinux environment
@@ -108,12 +126,16 @@ jobs:
         env:
           MANYLINUX_IMAGE: quay.io/pypa/${{ matrix.manylinux }}
         run: |
+          # Use the same compiler as the cache key, but link inside manylinux.
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
           docker run --rm --volume "$PWD:/io" --workdir /io \
+            --user "$(id -u):$(id -g)" --env HOME=/tmp --env CARGO_HOME=/tmp \
+            --volume "$(rustc +stable --print sysroot):/opt/rust:ro" \
+            --volume "$HOME/.cargo/registry:/tmp/registry" \
+            --volume "$HOME/.cargo/git:/tmp/git" \
             --env CARGO_BUILD_JOBS --env CARGO_PROFILE_RELEASE_STRIP \
             "$MANYLINUX_IMAGE" bash -euo pipefail -c '
-            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs |
-              sh -s -- -y --profile minimal
-            . "$HOME/.cargo/env"
+            export PATH="/opt/rust/bin:$PATH"
             cargo build --release --locked --workspace \
               --manifest-path rust/Cargo.toml --target-dir dist/cargo
           '
