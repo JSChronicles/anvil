@@ -70,7 +70,7 @@ jobs:
   native:
     needs: portable
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: ${{ matrix.timeout_minutes || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +79,7 @@ jobs:
             platform: win_amd64
             executable: anvil-rust-engine.exe
           - runner: macos-15-intel
+            timeout_minutes: 120
             platform: macosx_13_0_x86_64
             executable: anvil-rust-engine
           - runner: macos-15
