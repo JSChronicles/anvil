@@ -108,8 +108,14 @@ jobs:
           path: dist/portable
       - name: Set up stable Rust
         run: rustup toolchain install stable --profile minimal
+      # Avoid unstable short paths in Cargo fingerprints until aws/aws-lc-rs#1401 is fixed.
+      - name: Disable Windows 8.3 filename creation before restoring Cargo
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        run: fsutil 8dot3name set 1
+
       - uses: Swatinem/rust-cache@v2.9.3
         with:
+          prefix-key: ${{ runner.os == 'Windows' && 'v1-rust-long-paths' || 'v0-rust' }}
           workspaces: rust -> ../dist/cargo
           key: wheels-${{ matrix.platform }}-${{ matrix.manylinux || 'host' }}
           cache-bin: false
