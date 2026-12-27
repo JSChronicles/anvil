@@ -147,7 +147,7 @@ pub struct Client {
     base: Url,
 }
 impl Client {
-    pub(super) fn new(opts: &Value) -> ProtocolResult<Self> {
+    pub(super) async fn new(opts: &Value) -> ProtocolResult<Self> {
         let mut headers = HeaderMap::new();
         let mut add = |name: &'static str, value: String| -> ProtocolResult<()> {
             let mut value = HeaderValue::from_str(&value)?;
@@ -159,22 +159,28 @@ impl Client {
             .as_str()
             .unwrap_or("CLOUDFLARE_API_TOKEN");
         if opts.get("api_key_env").is_none()
-            && let Some(value) = variable(token)
+            && let Some(value) = crate::credentials::variable(token).await?
         {
-            add("authorization", format!("Bearer {value}"))?;
+            add("authorization", format!("Bearer {}", value.trim()))?;
         } else if opts.get("api_token_env").is_some() {
             return Err("missing configured Cloudflare API token".into());
         } else {
-            for (header, key, default) in [
-                ("x-auth-key", "api_key_env", "CLOUDFLARE_API_KEY"),
-                ("x-auth-email", "api_email_env", "CLOUDFLARE_EMAIL"),
-            ] {
-                add(
-                    header,
-                    variable(opts[key].as_str().unwrap_or(default)).ok_or(
-                        "set CLOUDFLARE_API_TOKEN or both CLOUDFLARE_API_KEY and CLOUDFLARE_EMAIL",
-                    )?,
-                )?;
+            let values = crate::credentials::pair(
+                [
+                    opts["api_key_env"].as_str().unwrap_or("CLOUDFLARE_API_KEY"),
+                    opts["api_email_env"].as_str().unwrap_or("CLOUDFLARE_EMAIL"),
+                ],
+                None,
+            )
+            .await?;
+            for (header, value) in ["x-auth-key", "x-auth-email"].into_iter().zip(values) {
+                if value.trim().is_empty() {
+                    return Err(
+                        "set CLOUDFLARE_API_TOKEN or both CLOUDFLARE_API_KEY and CLOUDFLARE_EMAIL"
+                            .into(),
+                    );
+                }
+                add(header, value.trim().to_owned())?;
             }
         }
         Ok(Self {

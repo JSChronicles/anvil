@@ -6,6 +6,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from anvil.providers._credentials import credential_env, credential_pair
 from anvil.providers.base import secret_fingerprint
 
 DEFAULT_API_TOKEN_ENV = "CLOUDFLARE_API_TOKEN"
@@ -89,28 +90,31 @@ def resolve_auth_settings(
     """
 
     validate_auth_options(provider_options=provider_options)
-    base_url = _string_option(provider_options, "base_url") or _optional_env(
-        DEFAULT_BASE_URL_ENV
+    base_url = _string_option(provider_options, "base_url") or _optional(
+        os.environ.get(DEFAULT_BASE_URL_ENV)
     )
     token_env = _string_option(provider_options, "api_token_env")
     if token_env is not None:
         return CloudflareAuthSettings(
             source=f"api_token:{token_env}",
-            api_token=_required_env(token_env, credential="API token"),
+            api_token=_required(
+                credential_env(token_env), token_env, credential="API token"
+            ),
             base_url=base_url,
         )
 
     key_env = _string_option(provider_options, "api_key_env")
     email_env = _string_option(provider_options, "api_email_env")
     if key_env is not None and email_env is not None:
+        key, email = credential_pair(key_env, email_env)
         return CloudflareAuthSettings(
             source=f"global_api_key:{key_env}+{email_env}",
-            api_key=_required_env(key_env, credential="Global API key"),
-            api_email=_required_env(email_env, credential="API email"),
+            api_key=_required(key, key_env, credential="Global API key"),
+            api_email=_required(email, email_env, credential="API email"),
             base_url=base_url,
         )
 
-    api_token = _optional_env(DEFAULT_API_TOKEN_ENV)
+    api_token = _optional(credential_env(DEFAULT_API_TOKEN_ENV))
     if api_token is not None:
         return CloudflareAuthSettings(
             source=f"api_token:{DEFAULT_API_TOKEN_ENV}",
@@ -118,8 +122,9 @@ def resolve_auth_settings(
             base_url=base_url,
         )
 
-    api_key = _optional_env(DEFAULT_API_KEY_ENV)
-    api_email = _optional_env(DEFAULT_API_EMAIL_ENV)
+    key, email = credential_pair(DEFAULT_API_KEY_ENV, DEFAULT_API_EMAIL_ENV)
+    api_key = _optional(key)
+    api_email = _optional(email)
     if api_key is not None or api_email is not None:
         if api_key is None or api_email is None:
             missing = DEFAULT_API_KEY_ENV if api_key is None else DEFAULT_API_EMAIL_ENV
@@ -149,18 +154,16 @@ def _string_option(
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def _required_env(environment_name: str, *, credential: str) -> str:
-    value = _optional_env(environment_name)
-    if value is None:
+def _required(value: str | None, environment_name: str, *, credential: str) -> str:
+    if not value or not value.strip():
         raise CloudflareCredentialError(
             f"Cloudflare {credential} environment variable '{environment_name}' "
             "is not set or is empty."
         )
-    return value
+    return value.strip()
 
 
-def _optional_env(environment_name: str) -> str | None:
-    value = os.environ.get(environment_name)
+def _optional(value: str | None) -> str | None:
     if value is None or not value.strip():
         return None
     return value.strip()

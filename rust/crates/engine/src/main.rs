@@ -1,4 +1,5 @@
 mod benchmark;
+mod credentials;
 mod providers;
 mod task_plugins;
 mod workflow;
@@ -37,6 +38,12 @@ async fn main() -> RunResult<()> {
             anvil_cancellation::install()?;
         }
         match command.as_str() {
+            "credential-adapter" if options.is_empty() => return credentials::serve().await,
+            "validate-secrets" => {
+                return credentials::validate(options)
+                    .await
+                    .map_err(|error| error.to_string().into());
+            }
             "aws-task-names" if options.is_empty() => {
                 let names: Vec<_> = anvil_task_contract::aws_tasks()
                     .chain(["noop", "noop_fail"])

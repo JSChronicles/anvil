@@ -126,8 +126,8 @@ pub(super) fn validate(plan: &Cloud, target: &Value) -> ProtocolResult<()> {
     Ok(())
 }
 
-pub(super) fn auth(plan: &Cloud) -> Value {
-    match Session::open(plan) {
+pub(super) async fn auth(plan: &Cloud) -> Value {
+    match Session::open(plan).await {
         Ok(_) => {
             json!({"target":plan.name,"status":"success","source":format!("env:{}",key(&plan.provider.options)),"message":"Artifactory token is configured and the SDK client initialized. Artifactory verifies token permissions when tasks make API requests."})
         }
@@ -145,13 +145,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub(super) fn open(plan: &Cloud) -> ProtocolResult<Self> {
+    pub(super) async fn open(plan: &Cloud) -> ProtocolResult<Self> {
         let options = &plan.provider.options;
         let url = endpoint(options)?;
         let env = key(options);
-        let token = std::env::var(env)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
+        let token = crate::credentials::variable(env)
+            .await?
             .ok_or_else(|| format!("Set {env} to a JFrog Artifactory token"))?;
         Self::connect(plan, url, token.trim())
     }

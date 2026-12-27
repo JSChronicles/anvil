@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from anvil.descriptors import TargetDescriptor
+from anvil.providers._credentials import credential_env
 from anvil.providers.base import secret_fingerprint
 from anvil.providers.gitlab.config import (
     AUTH_TYPE_PRIVATE,
@@ -33,7 +34,7 @@ class GitLabAuthSettings:
             RuntimeError: If the configured environment variable is missing or empty.
         """
 
-        token = os.environ.get(self.token_env)
+        token = credential_env(self.token_env)
         if token is None or not token.strip():
             raise RuntimeError(
                 "GitLab authentication requires environment variable "
@@ -62,7 +63,7 @@ class GitLabAuthSettings:
             Error text safe to expose in Anvil results and logs.
         """
 
-        token = os.environ.get(self.token_env)
+        token = credential_env(self.token_env)
         if token is None or not token.strip():
             return message
         return message.replace(token.strip(), "<redacted>")

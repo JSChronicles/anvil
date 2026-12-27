@@ -130,7 +130,7 @@ fn variable(key: &str) -> Option<String> {
 }
 
 impl Client {
-    pub(super) fn new(options: &Value) -> ProtocolResult<Self> {
+    pub(super) async fn new(options: &Value) -> ProtocolResult<Self> {
         if options.get("app_id").is_some() {
             return Err("GitHub App authentication requires the Python adapter".into());
         }
@@ -139,6 +139,7 @@ impl Client {
             None => variable("GITHUB_TOKEN").or_else(|| variable("GH_TOKEN")),
         }
         .ok_or("missing GitHub token")?;
+        let token = crate::credentials::resolve(token).await?;
         if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err("invalid GitHub token".into());
         }

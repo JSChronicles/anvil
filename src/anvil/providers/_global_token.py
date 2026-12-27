@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -11,6 +10,7 @@ from typing import Protocol
 from anvil.descriptors import TargetDescriptor
 from anvil.execution_context import ExecutionContext
 from anvil.provider_profiles import ProviderProfileConfig, ProviderProfileResolver
+from anvil.providers._credentials import credential_env
 from anvil.providers.base import (
     ExecutionTarget,
     ProviderAuthResult,
@@ -154,7 +154,7 @@ class GlobalTokenProvider(ABC):
         options = self._target_options(target)
         endpoint = self._endpoint(options)
         token_env = self._token_env(options)
-        token = os.environ.get(token_env, "").strip()
+        token = (credential_env(token_env) or "").strip()
         if not token:
             raise RuntimeError(
                 f"Set {token_env} to a {self.metadata.display_name} token"

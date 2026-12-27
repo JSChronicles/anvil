@@ -111,11 +111,10 @@ pub struct Client {
 }
 
 impl Client {
-    pub(super) fn new(options: &Value) -> ProtocolResult<Self> {
+    pub(super) async fn new(options: &Value) -> ProtocolResult<Self> {
         let token_env = option(options, "token_env").ok_or("GitLab token_env is required")?;
-        let token = std::env::var(token_env)
-            .ok()
-            .filter(|text| !text.trim().is_empty())
+        let token = crate::credentials::variable(token_env)
+            .await?
             .ok_or_else(|| {
                 format!("GitLab authentication requires environment variable '{token_env}'")
             })?;

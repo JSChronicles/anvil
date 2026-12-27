@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from anvil.providers._credentials import credential_env
 from anvil.providers.base import secret_fingerprint
 from anvil.providers.pagerduty.errors import PagerDutyCredentialError
 
@@ -38,7 +39,7 @@ class PagerDutyAuthSettings:
     def require_token(self) -> str:
         """Return the configured token or raise an actionable error."""
 
-        token = os.environ.get(self.token_env)
+        token = credential_env(self.token_env, error_type=PagerDutyCredentialError)
         if token is None or not token.strip():
             raise PagerDutyCredentialError(
                 f"PagerDuty authentication requires a non-empty {self.token_env} "

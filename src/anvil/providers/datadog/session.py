@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 
+from anvil.providers._credentials import credential_pair
 from anvil.providers.datadog.config import DatadogTargetSettings
-
 
 DATADOG_EXTRA_REMEDIATION = (
     "Install Datadog dependencies with 'uv sync --extra datadog' for a source "
@@ -91,8 +90,12 @@ class DatadogSessionFactory:
             DatadogCredentialError: If either configured key is unavailable.
         """
 
-        api_key = os.environ.get(settings.api_key_env)
-        app_key = os.environ.get(settings.app_key_env)
+        api_key, app_key = credential_pair(
+            settings.api_key_env,
+            settings.app_key_env,
+            named=True,
+            error_type=DatadogCredentialError,
+        )
         missing_credentials = [
             f"{environment_name} ({key_label})"
             for environment_name, key_label, value in (

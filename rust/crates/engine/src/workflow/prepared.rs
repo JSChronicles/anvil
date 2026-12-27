@@ -197,7 +197,7 @@ pub async fn run() -> ProtocolResult<()> {
                     let session = native_session
                         .get_or_init(|| async {
                             settings
-                                .open(&plan.provider)
+                                .open(&plan.provider).await
                                 .map_err(|error| error.to_string())
                         })
                         .await;

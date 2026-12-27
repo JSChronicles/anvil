@@ -1,7 +1,6 @@
 //! Datadog organization API operations used by Anvil's stock tasks.
 
 use std::collections::HashSet;
-use std::env;
 
 use anvil_task_contract::{Invocation, ProtocolResult, TaskResult};
 use chrono::{DateTime, Timelike};
@@ -63,16 +62,23 @@ impl Settings {
         Ok(())
     }
 
-    pub(crate) fn open(&self, client: Client) -> ProtocolResult<Session> {
+    pub(crate) async fn open(&self, client: Client) -> ProtocolResult<Session> {
         self.validate_settings()?;
         let endpoint = Url::parse(&format!("https://api.{}/", self.site))?;
         let mut headers = HeaderMap::new();
         let mut missing = Vec::new();
-        for (header, variable, label) in [
+        let values = crate::credentials::pair(
+            [&self.api_key_env, &self.app_key_env],
+            Some(["api_key", "app_key"]),
+        )
+        .await?;
+        for ((header, variable, label), value) in [
             ("dd-api-key", &self.api_key_env, "API key"),
             ("dd-application-key", &self.app_key_env, "application key"),
-        ] {
-            let value = env::var(variable).unwrap_or_default();
+        ]
+        .into_iter()
+        .zip(values)
+        {
             if value.trim().is_empty() {
                 missing.push(format!("{variable} ({label})"));
                 continue;

@@ -394,6 +394,94 @@ inventory uses build names because Artifactory stores build-info separately.
 
 ### 1Password
 
+#### Provider credentials
+
+Anvil resolves `op://` references with the Rust
+[onepassword-sdk 0.4.0](https://crates.io/crates/onepassword-sdk/0.4.0).
+This works in native providers and through the bundled Rust engine for Python
+providers. Source checkouts need a matching engine built with
+`cargo build --release --locked --manifest-path rust/Cargo.toml`. If needed,
+set `ANVIL_RUST_ENGINE` to its trusted absolute path.
+
+Keep your existing provider profile and YAML. Replace just the **value** of
+the selected credential environment variable. For example, inject
+`OP_CONNECT_TOKEN` from your secret store and set the following variables.
+
+```sh
+export OP_CONNECT_HOST=https://connect.example.org
+export ANVIL_OP_BACKEND=connect
+export PAGERDUTY_API_TOKEN='op://Production/PagerDuty/token'
+```
+
+The matching target uses the usual variable name.
+
+```yaml
+schema_version: 2
+targets:
+  - name: incident-response
+    provider:
+      name: pagerduty
+      mode: account
+      options:
+        token_env: PAGERDUTY_API_TOKEN
+    tasks:
+      - name: list_user
+```
+
+For a service account, install the official 1Password CLI (`op`) on a trusted
+`PATH`, inject `OP_SERVICE_ACCOUNT_TOKEN`, and set
+`ANVIL_OP_BACKEND=service-account`. The SDK uses `op read`. Connect needs
+both `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` and does not require `op`.
+Anvil selects the sole configured backend automatically. If both are present,
+set `ANVIL_OP_BACKEND` explicitly. Explicit selection ignores the other
+backend's credentials. OAuth settings are unused.
+
+Provider options, profiles, default variable names and fallback order still
+select the credential source. A literal value needs no 1Password setup.
+A selected reference that fails stops authentication. Anvil never falls back
+to another token after that failure. Use `op://vault/item/section/field` to
+disambiguate fields. For a Connect attachment, use a UTF-8 value such as
+`op://Production/GitHub/app.pem?attr=content` in the GitHub App
+`private_key_env` variable. Credential attachments are limited to 1 MiB.
+
+| Provider | Supported sources for references |
+| --- | --- |
+| PagerDuty, JFrog Artifactory, GitLab | Token environment variable |
+| GitHub | Token or Python GitHub App private key environment variable |
+| Cloudflare | API token or key and email environment variables |
+| Datadog | API and application key environment variables |
+| Azure | Explicit client secret or native `AZURE_CLIENT_SECRET` |
+
+AWS, GCP and Azure default credential chains stay with their provider SDKs.
+Keep references out of logs and workflow metadata. Anvil resolves credentials
+on demand, reuses the client and individual field reads within an engine
+process, and does not write resolved values to disk or to the parent
+environment. Restart long-running workers after rotating credentials.
+
+Use `anvil validate --config-file workflow.yaml` for offline schema checks.
+To check required references without calling the target provider, pass
+environment **names** to the engine from your build or installation.
+
+```sh
+rust/target/release/anvil-rust-engine validate-secrets PAGERDUTY_API_TOKEN
+anvil validate --auth --config-file workflow.yaml
+```
+
+The second command also runs the provider's usual authentication check.
+Normal runs need neither preflight. If the CLI is unavailable, verify that
+`op` is installed for the account running Anvil. For Connect use HTTPS
+(loopback HTTP is allowed for testing). Check the token on HTTP 401, vault
+access on 403, and retry later on 429. The SDK manages retries with a
+30-second timeout and up to three retries where supported. Check the host
+and network for transport failures. Use unique IDs for duplicate names and
+verify the requested field exists and has a nonempty value.
+
+#### Inventory and archive tasks
+
+Existing `1password` targets keep their Python SDK and service account.
+The Rust SDK's service account backend is read-only and cannot archive items.
+These tasks alone do not require the official CLI. No migration is needed.
+
 Install with `uv sync --extra 1password` from a source checkout or
 `uv pip install "anvil[1password]"`. Set `OP_SERVICE_ACCOUNT_TOKEN` to a
 1Password service account token with read access to the vaults you want to

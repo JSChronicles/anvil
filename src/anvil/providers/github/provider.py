@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 
 from anvil.descriptors import TargetDescriptor
 from anvil.execution_context import ExecutionContext
+from anvil.provider_profiles import ProviderProfileConfig
+from anvil.providers._credentials import credential_env
 from anvil.providers.base import (
     ExecutionTarget,
     ProviderAuthResult,
@@ -33,7 +35,6 @@ from anvil.providers.base import (
     validate_region_selectors,
     validate_string_options,
 )
-from anvil.provider_profiles import ProviderProfileConfig
 from anvil.results import ExecutionStatus
 from anvil.singleflight import SingleFlightCache
 
@@ -957,7 +958,7 @@ class GitHubSessionFactory:
                 "private_key_env or private_key_path"
             )
         if private_key_env is not None:
-            private_key = os.environ.get(private_key_env)
+            private_key = credential_env(private_key_env)
             if private_key is None or not private_key.strip():
                 raise RuntimeError(
                     "GitHub app auth requires environment variable "
@@ -985,7 +986,7 @@ class GitHubSessionFactory:
 
     @staticmethod
     def _required_env_token(token_env: str) -> str:
-        token = os.environ.get(token_env)
+        token = credential_env(token_env)
         if token is None or not token.strip():
             raise RuntimeError(
                 f"GitHub token auth requires environment variable '{token_env}'"

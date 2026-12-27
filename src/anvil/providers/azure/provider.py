@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 from anvil.benchmark import BenchmarkRecorder
 from anvil.descriptors import TargetDescriptor
 from anvil.execution_context import ExecutionContext
+from anvil.providers._credentials import resolve_credential
 from anvil.providers.base import (
     ExecutionTarget,
     ProviderAuthResult,
@@ -164,7 +165,7 @@ class AzureSessionFactory:
                 return ClientSecretCredential(
                     tenant_id=tenant_id,
                     client_id=client_id,
-                    client_secret=client_secret,
+                    client_secret=resolve_credential(client_secret),
                 )
 
             credential_kwargs: dict[str, str] = {}

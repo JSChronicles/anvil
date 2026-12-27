@@ -121,9 +121,9 @@ fn token_env(options: &Value) -> &str {
     })
 }
 
-pub(super) fn auth(plan: &Cloud) -> Value {
+pub(super) async fn auth(plan: &Cloud) -> Value {
     let options = &plan.provider.options;
-    let (status,message) = match Session::new(options) {
+    let (status,message) = match Session::new(options).await {
         Ok(_) => ("success","PagerDuty token presence and REST client construction validated; no API request was made.".into()),
         Err(error) => ("error",error.to_string()),
     };
@@ -138,15 +138,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub(super) fn new(options: &Value) -> ProtocolResult<Self> {
+    pub(super) async fn new(options: &Value) -> ProtocolResult<Self> {
         let (endpoint, origin) = endpoint(options)?;
         let key = token_env(options);
-        let token = std::env::var(key)
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                format!("PagerDuty authentication requires a non-empty {key} environment variable")
-            })?;
+        let token = crate::credentials::variable(key).await?.ok_or_else(|| {
+            format!("PagerDuty authentication requires a non-empty {key} environment variable")
+        })?;
         let config = ClientConfig::default()
             .timeout(Duration::from_secs(30))
             .read_retries(3, Duration::from_secs(30));

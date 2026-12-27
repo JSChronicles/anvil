@@ -94,7 +94,10 @@ impl Session {
             ))
             .form(&[
                 ("client_id", credential("client_id")?),
-                ("client_secret", credential("client_secret")?),
+                (
+                    "client_secret",
+                    crate::credentials::resolve(credential("client_secret")?).await?,
+                ),
                 ("scope", "https://management.azure.com/.default".into()),
                 ("grant_type", "client_credentials".into()),
             ])

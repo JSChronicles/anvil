@@ -153,6 +153,7 @@ dependencies = [
  "globset",
  "google-cloud-auth",
  "octocrab",
+ "onepassword-sdk",
  "pagerduty-sdk",
  "percent-encoding",
  "reqwest",
@@ -161,6 +162,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -3289,6 +3291,20 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "onepassword-sdk"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f4acee443750de59c596a51f42cca5f03ac48f9b882a589af9a14c9d8240e2b"
+dependencies = [
+ "bytes",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
 
 [[package]]
 name = "openssl-probe"

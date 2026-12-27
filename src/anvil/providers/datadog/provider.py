@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 
 from anvil.descriptors import TargetDescriptor
 from anvil.execution_context import ExecutionContext
 from anvil.provider_profiles import ProviderProfileConfig, ProviderProfileResolver
+from anvil.providers._credentials import credential_env
 from anvil.providers.datadog.config import (
     DATADOG_PROFILE_OPTIONS,
     SUPPORTED_OPTIONS,
@@ -91,8 +91,8 @@ class DatadogExecutionRuntime:
         self._sessions.clear()
         if close_error is not None:
             secrets = (
-                os.environ.get(self._data.settings.api_key_env),
-                os.environ.get(self._data.settings.app_key_env),
+                credential_env(self._data.settings.api_key_env),
+                credential_env(self._data.settings.app_key_env),
             )
             raise RuntimeError(
                 "Datadog runtime could not close an API client: "

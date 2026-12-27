@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+onepassword-sdk = { version = "=0.4.0", default-features = false, features = ["service-account", "files"] }
 anvil-cancellation.workspace = true
 anvil-task-contract.workspace = true
 aws-config = "1"
@@ -50,7 +51,7 @@ reqwest = { version = "0.13", default-features = false, features = ["form", "jso
 serde.workspace = true
 serde_json.workspace = true
 serde-saphyr = "3"
-tokio = { version = "1", features = ["macros", "rt", "sync"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "io-std", "io-util"] }
 aws-sdk-route53domains = "1"
 aws-sdk-cloudfront = "1"
 aws-sdk-wafv2 = "1"
@@ -61,3 +62,4 @@ aws-sdk-apprunner = "1"
 aws-sdk-bedrockagentcorecontrol = "1"
 aws-sdk-amplify = "1"
 csv = "1"
+zeroize = "1"

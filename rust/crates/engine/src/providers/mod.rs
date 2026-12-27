@@ -263,34 +263,36 @@ impl Cloud {
 
     async fn open(&self) -> ProtocolResult<Runtime> {
         if self.provider.name == "jfrogartifactory" {
-            return Ok(Runtime::Artifactory(artifactory::Session::open(self)?));
+            return Ok(Runtime::Artifactory(
+                artifactory::Session::open(self).await?,
+            ));
         }
         if self.provider.name == "pagerduty" {
-            return Ok(Runtime::PagerDuty(pagerduty::Session::new(
-                &self.provider.options,
-            )?));
+            return Ok(Runtime::PagerDuty(
+                pagerduty::Session::new(&self.provider.options).await?,
+            ));
         }
         if self.provider.name == "gitlab" {
-            let client = gitlab::Client::new(&self.provider.options)?;
+            let client = gitlab::Client::new(&self.provider.options).await?;
             client.authenticate().await?;
             return Ok(Runtime::Gitlab(client));
         }
         if self.provider.name == "github" {
-            return Ok(Runtime::Github(Box::new(github::Client::new(
-                &self.provider.options,
-            )?)));
+            return Ok(Runtime::Github(Box::new(
+                github::Client::new(&self.provider.options).await?,
+            )));
         }
         if self.provider.name == "cloudflare" {
-            return Ok(Runtime::Cloudflare(cloudflare::Client::new(
-                &self.provider.options,
-            )?));
+            return Ok(Runtime::Cloudflare(
+                cloudflare::Client::new(&self.provider.options).await?,
+            ));
         }
         if self.provider.name == "azure" {
             return Ok(Runtime::Azure(
                 azure::Session::login(&self.provider.options).await?,
             ));
         }
-        let session = self.settings()?.open(&self.provider.name)?;
+        let session = self.settings()?.open(&self.provider.name).await?;
         if let Session::Datadog(client) = &session {
             client.validate().await?;
         }
@@ -299,10 +301,10 @@ impl Cloud {
 
     pub async fn auth(&self) -> Value {
         if self.provider.name == "pagerduty" {
-            return pagerduty::auth(self);
+            return pagerduty::auth(self).await;
         }
         if self.provider.name == "jfrogartifactory" {
-            return artifactory::auth(self);
+            return artifactory::auth(self).await;
         }
         let source = if self.provider.name == "gcp" {
             "deferred"

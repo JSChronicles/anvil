@@ -23,14 +23,14 @@ pub(crate) enum Session {
 }
 
 impl Settings {
-    pub(crate) fn open(&self, provider: &str) -> ProtocolResult<Session> {
+    pub(crate) async fn open(&self, provider: &str) -> ProtocolResult<Session> {
         let client = Client::builder()
             .timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         match self {
             Self::Datadog(settings) if provider == "datadog" => {
-                Ok(Session::Datadog(settings.open(client)?))
+                Ok(Session::Datadog(settings.open(client).await?))
             }
             Self::Gcp(settings) if provider == "gcp" => Ok(Session::Gcp(settings.open(client)?)),
             _ => Err("native cloud settings do not match the provider".into()),
@@ -57,7 +57,10 @@ struct Operation {
 
 impl Operation {
     async fn run(&self) -> ProtocolResult<Value> {
-        match (self.settings.open(&self.provider)?, self.operation.as_str()) {
+        match (
+            self.settings.open(&self.provider).await?,
+            self.operation.as_str(),
+        ) {
             (Session::Datadog(session), "auth") => {
                 session.validate().await?;
                 Ok(Value::Null)
