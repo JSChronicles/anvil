@@ -115,7 +115,7 @@ jobs:
           workspaces: rust
           shared-key: rust_matrix
           cache-bin: false
-          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/rust' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/rust' }}
 
       - name: Run Clippy
         if: runner.os == 'Linux'
