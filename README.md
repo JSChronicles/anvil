@@ -81,6 +81,8 @@ Anvil is built for teams that need repeatable cloud workflows, such as inventory
 > If you do not need/want the full Anvil framework and only want a simple starting point for small AWS Organization tasks, see: [`templates/aws_multi_account_template.py`](https://opsfoundry.dev/anvil/examples/#standalone-aws-multi-account-template)
 
 
+Native macOS wheels and standalone binaries require macOS 26 or later on Apple Silicon or Intel.
+
 For a standalone installation, use the [Unix installer](scripts/install-anvil.sh) or [Windows installer](scripts/install-anvil.ps1) with a release that includes native archives. For Python extensions, use the same YAML and install the SDKs and plugins in a virtual environment.
 
 1. Install Anvil with the provider SDKs you need:

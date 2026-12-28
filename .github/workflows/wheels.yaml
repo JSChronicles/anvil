@@ -1,25 +1,6 @@
 name: Build and test wheels
 
 on:
-  # Seed caches shared by PRs when the build or dependency graph changes.
-  push:
-    branches: [main, release/rust]
-    paths:
-      - "rust/Cargo.lock"
-      - "rust/**/Cargo.toml"
-      - ".github/workflows/wheels.yaml"
-  pull_request:
-    paths:
-      - "src/**"
-      - "rust/**"
-      - "examples/*-aws-inactive-account-report.yaml"
-      - "scripts/install-anvil.*"
-      - "scripts/bundle_rust_wheel.py"
-      - "scripts/smoke_test_wheel.py"
-      - "pyproject.toml"
-      - "uv.lock"
-      - ".github/workflows/wheels.yaml"
-      - ".github/workflows/publish.yaml"
   workflow_dispatch:
     inputs:
       test-archives:
@@ -28,6 +9,10 @@ on:
         default: true
   workflow_call:
     inputs:
+      host-tests:
+        description: Run Windows and Apple Silicon unit and integration tests with the distribution binaries
+        type: boolean
+        default: false
       ref:
         type: string
         required: true
@@ -76,14 +61,16 @@ jobs:
       matrix:
         include:
           - runner: windows-latest
+            host: true
             platform: win_amd64
             executable: anvil-rust-engine.exe
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             timeout_minutes: 120
-            platform: macosx_13_0_x86_64
+            platform: macosx_26_0_x86_64
             executable: anvil-rust-engine
-          - runner: macos-15
-            platform: macosx_13_0_arm64
+          - runner: macos-26
+            host: true
+            platform: macosx_26_0_arm64
             executable: anvil-rust-engine
           - runner: ubuntu-24.04
             platform: linux_x86_64
@@ -96,6 +83,8 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: "26.0"
+      BUILD_DIR: ${{ matrix.host && 'rust/target' || 'dist/cargo' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -113,22 +102,32 @@ jobs:
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         run: fsutil 8dot3name set 1
 
+      # Match the target path and dependency key used by host-only test runs.
       - uses: Swatinem/rust-cache@v2.9.3
+        if: matrix.host
         with:
           prefix-key: ${{ runner.os == 'Windows' && 'v1-rust-long-paths' || 'v0-rust' }}
+          workspaces: rust
+          shared-key: rust_matrix
+          cache-bin: false
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/rust' }}
+      # Intel and manylinux use distinct toolchains. Restore their base caches
+      # on PRs without saving another copy for each PR merge ref.
+      - uses: Swatinem/rust-cache@v2.9.3
+        if: ${{ !matrix.host }}
+        with:
           workspaces: rust -> ../dist/cargo
           key: wheels-${{ matrix.platform }}-${{ matrix.manylinux || 'host' }}
           cache-bin: false
-          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/rust' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/rust' }}
       - name: Build the Rust workspace on Windows or macOS
         if: runner.os != 'Linux'
         shell: bash
         env:
           CARGO_LOG: ${{ runner.os == 'Windows' && github.event_name == 'pull_request' && 'cargo::compiler::fingerprint=info' || '' }}
-          MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
           cargo +stable build --release --locked --workspace \
-            --manifest-path rust/Cargo.toml --target-dir dist/cargo
+            --manifest-path rust/Cargo.toml --target-dir "$BUILD_DIR"
       - name: Build the Rust engine in the manylinux environment
         if: runner.os == 'Linux'
         env:
@@ -147,6 +146,9 @@ jobs:
             cargo build --release --locked --workspace \
               --manifest-path rust/Cargo.toml --target-dir dist/cargo
           '
+      - name: Run Rust unit and documentation tests
+        if: matrix.host && inputs.host-tests
+        run: cargo +stable test --release --locked --workspace --manifest-path rust/Cargo.toml
       - name: Package the standalone CLI and engine
         shell: bash
         env:
@@ -154,8 +156,8 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           frontend="anvil${ENGINE_NAME#anvil-rust-engine}"
-          "dist/cargo/release/$frontend" --version
-          tar -czf "dist/anvil-$PLATFORM.tar.gz" -C dist/cargo/release "$frontend" "$ENGINE_NAME"
+          "$BUILD_DIR/release/$frontend" --version
+          tar -czf "dist/anvil-$PLATFORM.tar.gz" -C "$BUILD_DIR/release" "$frontend" "$ENGINE_NAME"
           cd dist
           archive="anvil-$PLATFORM.tar.gz"
           if command -v sha256sum >/dev/null; then
@@ -195,20 +197,21 @@ jobs:
           reports=(results/offline/*/reports/html-report.html)
           test -s "${reports[0]}"
       - name: Run CLI integration and parity tests against the installed archive
-        if: inputs.test-archives
+        if: inputs.test-archives || (matrix.host && inputs.host-tests)
         shell: bash
         env:
           ENGINE_NAME: ${{ matrix.executable }}
-          # Reuse release dependencies for the SDK parity harness. Keep the
-          # installed archive binaries in rust/target/release untouched.
-          CARGO_TARGET_DIR: ${{ github.workspace }}/dist/cargo
         run: |
-          # Tests and Python launchers look here. Only the fixture plugin comes from Cargo.
+          # Run the installed binaries with the fixture plugin from this build.
+          # Keep the SDK parity harness in the same Cargo target directory.
           suffix="${ENGINE_NAME#anvil-rust-engine}"
-          mkdir -p rust/target/release
+          if [[ "$BUILD_DIR" != rust/target ]]; then
+            export CARGO_TARGET_DIR="$PWD/$BUILD_DIR"
+            mkdir -p rust/target/release
+            cp "$BUILD_DIR/release/anvil-noop-plugin$suffix" rust/target/release/
+          fi
           cp "$RUNNER_TEMP/anvil-installed/anvil$suffix" \
-            "$RUNNER_TEMP/anvil-installed/$ENGINE_NAME" \
-            "dist/cargo/release/anvil-noop-plugin$suffix" rust/target/release/
+            "$RUNNER_TEMP/anvil-installed/$ENGINE_NAME" rust/target/release/
           bash rust/tests/run-integration.sh
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -224,7 +227,7 @@ jobs:
           wheels=(dist/portable/*.whl)
           test "${#wheels[@]}" -eq 1
           uv run --no-project --python 3.14 scripts/bundle_rust_wheel.py \
-            "${wheels[0]}" "dist/cargo/release/$ENGINE_NAME" "$WHEEL_PLATFORM" \
+            "${wheels[0]}" "$RUNNER_TEMP/anvil-installed/$ENGINE_NAME" "$WHEEL_PLATFORM" \
             --out-dir dist/bundled
       - name: Check Linux ABI compatibility and produce the manylinux wheel
         if: runner.os == 'Linux'

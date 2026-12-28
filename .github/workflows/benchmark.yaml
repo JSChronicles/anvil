@@ -32,7 +32,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: rust
-          shared-key: aws-benchmarks
+          # Reuse Linux test dependencies without publishing a benchmark cache.
+          shared-key: rust_matrix
+          cache-bin: false
+          save-if: "false"
       - run: cargo +stable build --locked --release --manifest-path rust/Cargo.toml
       - name: Benchmark synthetic reports and verify Python and Rust output
         run: |

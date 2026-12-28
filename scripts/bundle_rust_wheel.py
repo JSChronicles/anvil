@@ -26,8 +26,8 @@ def main() -> None:
             "win_amd64",
             "linux_x86_64",
             "linux_aarch64",
-            "macosx_13_0_arm64",
-            "macosx_13_0_x86_64",
+            "macosx_26_0_arm64",
+            "macosx_26_0_x86_64",
         ),
     )
     parser.add_argument("--out-dir", type=Path, required=True)

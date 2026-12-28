@@ -31,6 +31,7 @@ jobs:
     with:
       ref: ${{ inputs.tag || github.sha }}
       test-archives: true
+      host-tests: true
 
   pypi-publish:
     needs: [build-wheels, rust-tests]
@@ -80,7 +81,7 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
           cp scripts/install-anvil.{sh,ps1} dist/
           cd dist
-          for platform in win_amd64 linux_x86_64 linux_aarch64 macosx_13_0_arm64 macosx_13_0_x86_64; do
+          for platform in win_amd64 linux_x86_64 linux_aarch64 macosx_26_0_arm64 macosx_26_0_x86_64; do
             test -s "anvil-$platform.tar.gz"
           done
           sha256sum anvil-*.tar.gz install-anvil.* > SHA256SUMS
