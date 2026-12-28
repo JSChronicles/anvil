@@ -5,6 +5,11 @@ import re
 from collections import Counter
 
 
+def log_lines(output: str) -> list[str]:
+    """Remove terminal styling and cursor controls before matching log fields."""
+    return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output).splitlines()
+
+
 def compare_runs(native, python, record_property):
     def records(directory, engine):
         result = {}
@@ -50,7 +55,7 @@ def compare_runs(native, python, record_property):
 def workflow_logs(output: str) -> Counter[tuple[str, str]]:
     """Strip CLI source locations and the run-specific artifact path."""
     events: Counter[tuple[str, str]] = Counter()
-    for line in output.splitlines():
+    for line in log_lines(output):
         match = re.fullmatch(
             r"(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+(?:\[[^]]+\.py:[^]]+:\d+\] )?(.+?)(?:  \S+\.rs:\d+)?",
             line,
@@ -72,11 +77,11 @@ def compare_log_fragments(
     native: str, python: str, *messages: str, level: str = "INFO"
 ) -> None:
     """Compare event counts without depending on source paths or scheduling order."""
+    python_lines = log_lines(python)
+    native_lines = log_lines(native)
     for message in messages:
-        expected = sum(
-            level in line and message in line for line in python.splitlines()
-        )
-        actual = sum(level in line and message in line for line in native.splitlines())
+        expected = sum(level in line and message in line for line in python_lines)
+        actual = sum(level in line and message in line for line in native_lines)
         assert expected > 0, ("missing Python log", level, message, python)
         assert actual == expected, (level, message, expected, actual, native)
 
@@ -99,7 +104,7 @@ def assert_provider_logs(
         + r"\b( (?:count|selected)=\d+)?"
     )
     events = []
-    for line in output.splitlines():
+    for line in log_lines(output):
         if match := pattern.search(line):
             event = match[1] + (match[2] or "")
             level = "ERROR" if "failed" in event else "INFO"

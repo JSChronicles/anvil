@@ -256,6 +256,11 @@ def test_cli_artifacts_match_python(
     monkeypatch.chdir(tmp_path)
     # Keep Rich log messages on a single line even on narrow CI terminals.
     monkeypatch.setattr("rich.console.Console.size", ConsoleDimensions(200, 40))
+    if failure == "none":
+        # Exercise Rich's colored progress output even in a plain local terminal.
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("TERM", "xterm-256color")
+        monkeypatch.setenv("FORCE_COLOR", "1")
     settings = _configure_provider(provider, request, monkeypatch, tmp_path)
     task = {"id": "check", "name": "noop_fail" if failure == "task" else "noop"}
     if provider == "aws" and failure == "none":
