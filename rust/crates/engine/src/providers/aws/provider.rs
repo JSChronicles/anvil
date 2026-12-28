@@ -188,6 +188,16 @@ impl AwsIdentity {
             .iter()
             .find(|region| !is_region_selector(region))
             .map_or(DEFAULT_REGION, String::as_str);
+        anvil_task_contract::log(
+            "DEBUG",
+            format_args!(
+                "Creating base session using {}",
+                options
+                    .profile
+                    .as_deref()
+                    .unwrap_or("default credential chain")
+            ),
+        );
         let behavior = BehaviorVersion::latest();
         let mut loader = aws_config::defaults(behavior).region(Region::new(bootstrap.to_owned()));
         // Share the SDK's default connection pool across this target's clients,
@@ -350,6 +360,7 @@ impl AwsPlan {
                 .as_deref()
                 .unwrap_or(DEFAULT_ORGANIZATION_ROLE);
             let role_arn = format!("arn:{}:iam::{}:role/{role}", self.partition, account.id);
+            anvil_task_contract::log("DEBUG", format_args!("Assuming role {role_arn}"));
             let mut builder = AssumeRoleProvider::builder(role_arn)
                 .configure(&config)
                 .session_name(
@@ -367,7 +378,14 @@ impl AwsPlan {
                 .identity_cache(IdentityCache::lazy().build())
                 .build();
         }
-        let caller = caller_identity(&config).await?;
+        let caller = caller_identity(&config).await.inspect_err(|_| {
+            if matches!(account.access, Access::AssumeRole) {
+                anvil_task_contract::log(
+                    "ERROR",
+                    format_args!("Failed to verify assumed role for account {}", account.id),
+                );
+            }
+        })?;
         if caller.account() != Some(&account.id) {
             return Err(format!(
                 "execution credentials do not match selected account {}",
@@ -384,6 +402,10 @@ impl AwsPlan {
 
 impl AwsRuntime {
     pub fn open_region(&self, region: &str) -> RegionalSession {
+        anvil_task_contract::log(
+            "DEBUG",
+            format_args!("Creating region-scoped session (region={region})"),
+        );
         let config = self
             .config
             .clone()
@@ -611,6 +633,17 @@ async fn count_vpc(invocation: &Invocation, session: &RegionalSession) -> RunRes
                 .filter_map(|vpc| vpc.vpc_id().filter(|id| !id.is_empty()).map(str::to_owned)),
         );
     }
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Counted {} VPC(s) in account {} ({}), region={}, dry_run={}",
+            vpc_ids.len(),
+            invocation.execution_target_name,
+            invocation.execution_target_id,
+            invocation.region,
+            if invocation.dry_run { "True" } else { "False" }
+        ),
+    );
     let count = vpc_ids.len();
     let mut result = TaskResult::success(
         invocation,

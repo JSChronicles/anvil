@@ -51,13 +51,11 @@ class ApiCalls(list[str]):
         return True
 
 
-def invoke_target(
-    config: Path, env: dict[str, str], engine: str, failed: bool = False
-) -> dict:
-    """Exercise the standalone Rust CLI and its explicit Python fallback."""
+def run_cli(
+    config: Path, env: dict[str, str], engine: str, *options: str
+) -> subprocess.CompletedProcess[str]:
+    """Run either CLI route against the local AWS fixture."""
     assert env["AWS_ENDPOINT_URL"].startswith("http://127.0.0.1:")
-    parent = config.parent / "results/mixed"
-    before = set(parent.glob("*"))
     args = (
         "run",
         "--config-file",
@@ -66,23 +64,41 @@ def invoke_target(
         "off",
         "--engine",
         engine,
+        *options,
     )
     if engine == "rust":
-        result = aws.standalone_cli(config, env, *args)
-    else:
-        result = subprocess.run(
-            [aws.BINARY.with_name("anvil" + aws.BINARY.suffix), *args],
-            env={
-                **env,
-                "ANVIL_PYTHON": sys.executable,
-                "PYTHONPATH": str(aws.ROOT / "src"),
-            },
-            cwd=config.parent,
-            capture_output=True,
-            text=True,
-            timeout=40,
-        )
+        return aws.standalone_cli(config, env, *args)
+    return subprocess.run(
+        [aws.BINARY.with_name("anvil" + aws.BINARY.suffix), *args],
+        env={
+            **env,
+            "ANVIL_PYTHON": sys.executable,
+            "PYTHONPATH": str(aws.ROOT / "src"),
+        },
+        cwd=config.parent,
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+
+
+def invoke_target(
+    config: Path,
+    env: dict[str, str],
+    engine: str,
+    failed: bool = False,
+    *,
+    expected_logs: tuple[str, ...] = (),
+) -> dict:
+    """Exercise the standalone Rust CLI and its explicit Python fallback."""
+    parent = config.parent / "results/mixed"
+    before = set(parent.glob("*"))
+    result = run_cli(config, env, engine)
     assert result.returncode == int(failed), result.stderr
+    for message in expected_logs:
+        assert any(
+            "INFO" in line and message in line for line in result.stderr.splitlines()
+        ), (engine, message, result.stderr)
     (directory,) = set(parent.glob("*")) - before
     target = json.loads((directory / "targets/rust-aws-mixed.json").read_bytes())
     assert target["engine"] == target["provider_engine"] == engine
@@ -94,10 +110,15 @@ def invoke_target(
 
 
 def invoke(
-    config: Path, env: dict[str, str], engine: str, failed: bool = False
+    config: Path,
+    env: dict[str, str],
+    engine: str,
+    failed: bool = False,
+    *,
+    expected_logs: tuple[str, ...] = (),
 ) -> dict:
     """Extract comparable records from the single-region scenarios."""
-    target = invoke_target(config, env, engine, failed)
+    target = invoke_target(config, env, engine, failed, expected_logs=expected_logs)
     records = target["tasks"] + [
         task for entity in target["entities"] for task in entity["tasks"]
     ]
@@ -408,7 +429,21 @@ def test_inventories(
     )
     results = []
     for engine in ("python", "rust"):
-        rows = invoke(workflow_config, aws_environment, engine)
+        rows = invoke(
+            workflow_config,
+            aws_environment,
+            engine,
+            expected_logs=(
+                "Running auth check for target=rust-aws-mixed",
+                "Resolving organization accounts",
+                "subnet(s) across",
+                f"Timing account={ACCOUNT} region=us-east-1",
+                "Scanning Lambda functions",
+                "Found 1 matching Lambda function",
+                "Detecting Lambda functions using deprecated runtimes",
+                "EC2 Instance IDs in ECS but not in ASG",
+            ),
+        )
         timing = rows["count_subnets_with_timings"]["result"].pop("timing")
         assert timing["describe_subnets_retries"] == 0
         assert (

@@ -25,6 +25,17 @@ pub(super) async fn run(task: &Invocation, session: &Handle) -> ProtocolResult<T
             );
     }
     let mut result = TaskResult::success(task, value);
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Counted {} Azure resource group(s) in subscription {} ({}) region={}{}; no mutations are performed by this read-only task",
+            groups.len(),
+            task.execution_target_name,
+            task.execution_target_id,
+            task.region,
+            if task.dry_run { " during dry-run" } else { "" }
+        ),
+    );
     result.actions.push(format!(
         "Counted {} Azure resource group(s) in subscription {} region {}",
         groups.len(),

@@ -103,6 +103,10 @@ pub(super) async fn roles(call: &Invocation, client: &Client) -> RunResult<TaskR
             {
                 continue;
             }
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("Reading last-use details for IAM role {name}"),
+            );
             let response = client
                 .get_role()
                 .role_name(name)
@@ -247,6 +251,15 @@ pub(super) async fn disable(call: &Invocation, client: &Client) -> RunResult<Tas
         Some(names) => names.into_iter().partition(|name| available.contains(name)),
     };
     let now = Utc::now();
+    for name in &missing {
+        anvil_task_contract::log(
+            "WARNING",
+            format_args!(
+                "IAM user {name} does not exist in account {}",
+                call.execution_target_id
+            ),
+        );
+    }
     let mut changes = Vec::new();
     let mut actions = Vec::new();
     let mut failure = None;
@@ -268,6 +281,7 @@ pub(super) async fn disable(call: &Invocation, client: &Client) -> RunResult<Tas
                     format!("Disabled IAM access key {id} for {name}")
                 };
                 changes.push(json!({"user_name":name,"access_key_id":id,"age_days":age,"previous_status":status}));
+                anvil_task_contract::log("INFO", &message);
                 actions.push(message);
             }
             Ok(())

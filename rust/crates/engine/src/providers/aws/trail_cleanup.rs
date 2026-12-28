@@ -492,6 +492,11 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         .filter(|trail| options.selected(trail, region))
         .collect();
     let mut errors = Vec::new();
+    let verb = if call.dry_run {
+        "(dry-run) Would delete"
+    } else {
+        "Deleted"
+    };
     let mut deleted = Vec::new();
     let mut kept = Vec::new();
     let mut linked_count = 0;
@@ -589,14 +594,16 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
             ));
             continue;
         }
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "{verb} trail '{name}' in account {} ({}), region={region}",
+                call.execution_target_name, call.execution_target_id
+            ),
+        );
         linked_count += count;
         deleted.push(entry);
     }
-    let verb = if call.dry_run {
-        "(dry-run) Would delete"
-    } else {
-        "Deleted"
-    };
     let action = format!(
         "{verb} {} non-organization CloudTrail trail(s) and {linked_count} linked resource(s) in account {} region {region}",
         deleted.len(),

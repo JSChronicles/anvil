@@ -120,9 +120,33 @@ fn finding(call: &Invocation, name: &str, arn: &str, runtime: &str, rule: &str) 
     })
 }
 
-pub(super) async fn run(call: &Invocation, session: &RegionalSession,detect:bool) -> RunResult<TaskResult> {
+pub(super) async fn run(
+    call: &Invocation,
+    session: &RegionalSession,
+    detect: bool,
+) -> RunResult<TaskResult> {
     let include = rules(call, "runtimes", detect)?;
     let exclude = rules(call, "exclude_runtimes", false)?;
+    let runtimes: Vec<_> = include.iter().map(|(name, _)| name).collect();
+    if detect {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Detecting Lambda functions using deprecated runtimes {runtimes:?} in account {} region {}",
+                call.execution_target_id, call.region
+            ),
+        );
+    } else {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Scanning Lambda functions for runtimes {runtimes:?} excluding {:?} in account {} region {}",
+                exclude.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+                call.execution_target_id,
+                call.region
+            ),
+        );
+    }
     let mut pages = session
         .client(aws_sdk_lambda::Client::new)
         .list_functions()
@@ -181,6 +205,12 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession,detect:bool
             ),
         )
     } else {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Found {count} matching Lambda function(s) out of {scanned} in account {account} region {region}"
+            ),
+        );
         let counts: Map<_, _> = groups
             .iter()
             .map(|(runtime, functions)| {

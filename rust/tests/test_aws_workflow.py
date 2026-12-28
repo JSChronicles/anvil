@@ -903,6 +903,7 @@ def test_one_workflow_with_all_three_task_backends(
         f"report_vpc_count={installed}",
     )
     assert run.returncode == 0, run.stderr
+    assert run.stderr.count("Running report_vpc_count for") == len(REGIONS)
     (entity,) = json.loads(run.stdout)["entities"]
     tasks = entity["tasks"]
     assert [task["task_id"] for task in tasks] == ["count_vpc", "report", "noop"] * len(

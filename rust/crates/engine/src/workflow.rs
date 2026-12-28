@@ -993,6 +993,19 @@ async fn validate_config(
 async fn authenticate(target: &Target) -> (ProtocolResult<AwsIdentity>, Value) {
     let auth_started_at = timestamp();
     let auth_started = Instant::now();
+    let profile = target
+        .provider
+        .options
+        .profile
+        .as_deref()
+        .unwrap_or("default chain");
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Running auth check for target={} profile={profile}",
+            target.name
+        ),
+    );
     let identity = AwsIdentity::authenticate(&target.provider.options, &target.regions).await;
     let service_error = identity
         .as_ref()
@@ -1054,6 +1067,23 @@ async fn execute(
     };
     progress.emit("resolving", None);
     let resolution = Instant::now();
+    match target.provider.mode {
+        AwsMode::Organization => anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Resolving organization accounts (org={}, regions={:?})",
+                target.name, target.regions
+            ),
+        ),
+        AwsMode::Accounts => anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Resolving explicit accounts (name={}, count={})",
+                target.name,
+                filters.include.as_ref().map_or(0, |ids| ids.len())
+            ),
+        ),
+    }
     let plan = identity
         .plan(
             target.provider.mode,

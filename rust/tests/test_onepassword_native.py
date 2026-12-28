@@ -1,6 +1,7 @@
 """Compare service account workflows using offline SDK and CLI doubles."""
 
 import json
+import logging
 import os
 import sys
 import shutil
@@ -93,11 +94,11 @@ def native(
     assert rows and all(
         r["provider_engine"] == r["task_engine"] == r["engine"] == "rust" for r in rows
     )
-    return rows, (tmp_path / "calls").read_text().splitlines()
+    return rows, (tmp_path / "calls").read_text().splitlines(), result.stderr
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_account_parity(tmp_path, op, sdk_calls, dry_run, record_property):
+def test_account_parity(tmp_path, op, sdk_calls, dry_run, record_property, caplog):
     tasks: list[dict[str, object]] = [
         {
             "name": key.name,
@@ -110,7 +111,8 @@ def test_account_parity(tmp_path, op, sdk_calls, dry_run, record_property):
         for key in sorted(native_components().intersection(python_components()))
         if key.kind == "task" and key.owner == "1password"
     ]
-    rows, calls = native(tmp_path, op, tasks, dry_run=dry_run)
+    rows, calls, stderr = native(tmp_path, op, tasks, dry_run=dry_run)
+    caplog.set_level(logging.INFO, logger="anvil.providers")
     result = run_multiple_targets(
         targets=[
             TargetDescriptor(
@@ -134,6 +136,16 @@ def test_account_parity(tmp_path, op, sdk_calls, dry_run, record_property):
         assert row["actions"] == task.actions
         assert row["result"] == task.result
         record_property("native_comparison", f"task/1password/{task.task_name}")
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("anvil.providers.") and record.levelname == "INFO"
+    ]
+    assert messages
+    for message in messages:
+        assert any(
+            "INFO" in line and message in line for line in stderr.splitlines()
+        ), (message, stderr)
     assert calls.count("whoami --format=json") == 1
     assert (
         calls.count("item delete item-id --archive --vault vault-id")
@@ -147,7 +159,7 @@ def test_archive_rejection(tmp_path, op, missing):
     if not missing:
         (tmp_path / "deny").touch()
     items = ["item-id", "unknown"] if missing else ["item-id"]
-    rows, calls = native(
+    rows, calls, _ = native(
         tmp_path,
         op,
         [{"name": "archive_item", "metadata": {"items": items}}],
@@ -168,7 +180,7 @@ def test_filtered_inventory(tmp_path, op, mode):
             "metadata": {"categories": ["LOGIN"], "tags": ["example"]},
         }
     ]
-    rows, calls = native(tmp_path, op, tasks, mode=mode, exclude=["empty-vault"])
+    rows, calls, _ = native(tmp_path, op, tasks, mode=mode, exclude=["empty-vault"])
     (row,) = rows
     assert row["result"]["vault_ids"] == ["vault-id"]
     assert row["result"]["item_count"] == 1
@@ -177,7 +189,7 @@ def test_filtered_inventory(tmp_path, op, mode):
 
 
 def test_no_selection_expansion(tmp_path, op):
-    rows, calls = native(
+    rows, calls, _ = native(
         tmp_path,
         op,
         [{"name": "list_item", "metadata": {"vaults": ["empty-vault"]}}],

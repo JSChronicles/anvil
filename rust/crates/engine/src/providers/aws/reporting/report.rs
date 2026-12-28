@@ -180,6 +180,14 @@ pub(in crate::providers::aws) fn run(call: &Invocation) -> RunResult<TaskResult>
     for status in ["ACTIVE", "POSSIBLY_INACTIVE", "LIKELY_INACTIVE"] {
         summary[status] = json!(rows.iter().filter(|row| row["status"] == status).count());
     }
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Built inactive-account report for configured target {} for {} accounts",
+            call.execution_target_id,
+            rows.len()
+        ),
+    );
     done(
         call,
         json!({"record_type":"inactive_account_report","summary":summary,"accounts":rows}),

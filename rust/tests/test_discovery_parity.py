@@ -208,7 +208,24 @@ def test_mutation_parity(
     for engine in ("python", "rust"):
         operations.clear()
         # invoke checks exit code, scheduler, provider and every task's provenance.
-        row = simulated.invoke(workflow_config, aws_environment, engine)[mutation.name]
+        row = simulated.invoke(
+            workflow_config,
+            aws_environment,
+            engine,
+            expected_logs=(
+                "(dry-run) Would"
+                if dry_run
+                else {
+                    "remove_iam_user": "Removed IAM user",
+                    "remove_iam_role": "Removed IAM role",
+                    "set_iam_account_alias": "Created IAM alias",
+                    "remove_cloudformation_stack": "Deleted stack",
+                    "remove_idc_user": "Removed Identity Center user",
+                    "remove_missing_group_assignments": "Removed GROUP",
+                    "remove_non_org_cloudtrail": "Deleted trail",
+                }[mutation.name],
+            ),
+        )[mutation.name]
         assert row["status"] == "success" and row["error"] is None
         writes = [
             op
@@ -301,7 +318,16 @@ def test_region_and_dependency_parity(
     results = []
     for engine in ("python", "rust"):
         aws.AwsResponses.calls.clear()
-        data = simulated.invoke_target(workflow_config, aws_environment, engine)
+        data = simulated.invoke_target(
+            workflow_config,
+            aws_environment,
+            engine,
+            expected_logs=(
+                "VPC(s) in account",
+                "No-op task executed for aws",
+                "Resolving organization accounts",
+            ),
+        )
         (entity,) = data["entities"]
         assert entity["id"] == aws.ACCOUNT and entity["status"] == "success"
         assert data["dry_run"] is True

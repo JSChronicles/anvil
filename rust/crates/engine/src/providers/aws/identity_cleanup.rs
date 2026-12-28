@@ -111,6 +111,10 @@ async fn users(
     let mut requests = stream::iter(targets.iter())
         .map(|user| async move {
             let id = user["UserId"].as_str().unwrap();
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("Identity Center user found: {} ({id})", user["UserName"]),
+            );
             if !call.dry_run
                 && let Err(error) = center
                     .store
@@ -135,8 +139,17 @@ async fn users(
         .buffered(3);
     while let Some(row) = requests.next().await {
         match row {
-            Ok(message) => actions.push(message),
-            Err(row) => failed.push(row),
+            Ok(message) => {
+                anvil_task_contract::log("INFO", &message);
+                actions.push(message)
+            }
+            Err(row) => {
+                anvil_task_contract::log(
+                    "WARNING",
+                    format_args!("Failed to remove disabled user {}", row["UserId"]),
+                );
+                failed.push(row)
+            }
         }
     }
     let error = (!failed.is_empty()).then(|| {
@@ -173,7 +186,13 @@ async fn assignments(
             .permission_set()
             .and_then(|permission_set| permission_set.name())
             .unwrap_or(&arn),
-        Err(error) if error.as_service_error().is_some() => &arn,
+        Err(error) if error.as_service_error().is_some() => {
+            anvil_task_contract::log(
+                "WARNING",
+                format_args!("Could not describe permission set '{arn}'"),
+            );
+            &arn
+        }
         Err(error) => return Err(error.to_string().into()),
     };
     let mut rows = Vec::new();
@@ -279,6 +298,13 @@ async fn groups(
             accounts.insert(id.to_owned(), account.name().unwrap_or(id).to_owned());
         }
     }
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Scanning Identity Center instance '{}' in owner account '{}'",
+            center.instance, call.execution_target_id
+        ),
+    );
     let sets = permission_sets(&center.admin, center.instance).await?;
     let batches: Vec<_> = stream::iter(sets)
         .map(|arn| assignments(center, &accounts, arn))
@@ -325,6 +351,24 @@ async fn groups(
         })
         .collect();
     let mut failed = vec![];
+    for row in &missing {
+        anvil_task_contract::log(
+            "WARNING",
+            format_args!(
+                "Missing group {} for permission set {}",
+                row["GroupId"], row["PermissionSetArn"]
+            ),
+        );
+        if call.dry_run {
+            anvil_task_contract::log(
+                "INFO",
+                format_args!(
+                    "(dry-run) Would remove GROUP {} from account {}",
+                    row["GroupId"], row["AccountId"]
+                ),
+            );
+        }
+    }
     if !call.dry_run {
         let mut requests = stream::iter(missing.iter().copied())
             .map(|row| async move { (row, delete_assignment(center, row).await) })
@@ -333,7 +377,22 @@ async fn groups(
             if let Err(error) = result {
                 let mut entry = row.clone();
                 entry["Error"] = json!(error.to_string());
+                anvil_task_contract::log(
+                    "WARNING",
+                    format_args!(
+                        "Failed to remove GROUP {} from account {}",
+                        row["GroupId"], row["AccountId"]
+                    ),
+                );
                 failed.push(entry);
+            } else {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!(
+                        "Removed GROUP {} from account {}",
+                        row["GroupId"], row["AccountId"]
+                    ),
+                );
             }
         }
     }
@@ -363,7 +422,11 @@ async fn groups(
     ))
 }
 
-pub(super) async fn run(call: &Invocation, session: &RegionalSession,remove_users:bool) -> RunResult<TaskResult> {
+pub(super) async fn run(
+    call: &Invocation,
+    session: &RegionalSession,
+    remove_users: bool,
+) -> RunResult<TaskResult> {
     let region = match call
         .metadata
         .get("identity_center_region")
@@ -374,9 +437,11 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession,remove_user
             .ok_or("metadata.identity_center_region must be a string")?,
         None => &call.region,
     };
-    let filters = remove_users
-        .then(|| user_filters(call))
-        .transpose()?;
+    anvil_task_contract::log(
+        "INFO",
+        format_args!("Using Identity Center region '{region}'"),
+    );
+    let filters = remove_users.then(|| user_filters(call)).transpose()?;
     let admin = session.client_in(region, Client::new);
     let reply = admin.list_instances().send().await?;
     let instance = reply
@@ -399,6 +464,13 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession,remove_user
         .ok_or("Missing owner account ID")?
         != call.execution_target_id
     {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Skipping account '{}' because it is not the Identity Center owner",
+                call.execution_target_id
+            ),
+        );
         return Ok(TaskResult::success(call, json!({"skipped": true})));
     }
     let center = Center {

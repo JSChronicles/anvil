@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from test_aws_workflow import BINARY, ROOT
-from parity_artifacts import compare_runs
+from parity_artifacts import compare_logs, compare_runs
 
 CLI = BINARY.with_name("anvil" + BINARY.suffix)
 ACCOUNT = "a" * 32
@@ -194,6 +194,14 @@ def test_cloudflare_workflow(record_property, tmp_path: Path, dry_run: bool) -> 
                     timeout=30,
                 )
                 assert python.returncode == 0, python.stderr
+                compare_logs(
+                    run.stderr,
+                    python.stderr,
+                    "Cloudflare zone(s)",
+                    "Cloudflare DNS record(s)",
+                    "Cloudflare account member(s)",
+                    "Would remove Cloudflare account member",
+                )
                 compare_runs(
                     next((tmp_path / "results/cf").iterdir()),
                     next((tmp_path / "results/comparison").iterdir()),

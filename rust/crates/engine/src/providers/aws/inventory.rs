@@ -75,6 +75,30 @@ pub(super) async fn subnets(call: &Invocation, session: &RegionalSession) -> Run
         "total_run_seconds": seconds(start),
         "describe_subnets_retries": attempts.0.load(Ordering::Relaxed).saturating_sub(count)
     });
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Counted {} subnet(s) across {} VPC(s) in account {} ({}), region={}, dry_run={}",
+            rows.len(),
+            vpcs.len(),
+            call.execution_target_name,
+            call.execution_target_id,
+            call.region,
+            if call.dry_run { "True" } else { "False" }
+        ),
+    );
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Timing account={} region={}: client={}s describe_subnets={}s retries={} total={}s",
+            call.execution_target_id,
+            call.region,
+            timing["client_seconds"],
+            timing["describe_subnets_seconds"],
+            timing["describe_subnets_retries"],
+            timing["total_run_seconds"]
+        ),
+    );
     let mut result = TaskResult::success(
         call,
         json!({"summary":{"total_subnets":rows.len(),"total_vpcs":vpcs.len()},"subnets":rows,"timing":timing}),
@@ -112,17 +136,28 @@ pub(super) async fn compare(call: &Invocation, session: &RegionalSession) -> Run
             .ok_or("metadata.ecs_region must be a string")?,
         None => &call.region,
     };
+    anvil_task_contract::log(
+        "DEBUG",
+        format_args!("Creating AWS clients in region '{region}'"),
+    );
     let scaling = session.client_in(region, aws_sdk_autoscaling::Client::new);
     let ecs = session.client_in(region, aws_sdk_ecs::Client::new);
     let mut rows = Vec::new();
     let (mut missing, mut idle) = (0, 0);
     for cluster in clusters.iter().filter_map(|cluster| cluster.as_str()) {
+        anvil_task_contract::log(
+            "DEBUG",
+            format_args!("Gathering autoscale group information for cluster '{cluster}'"),
+        );
         let group = format!("{cluster}-asg");
         let reply = scaling
             .describe_auto_scaling_groups()
             .auto_scaling_group_names(&group)
             .send()
-            .await?;
+            .await
+            .inspect_err(|_| {
+                anvil_task_contract::log("ERROR", format_args!("Error describing ASG '{group}'"))
+            })?;
         let mut asg = BTreeSet::new();
         for instance in reply
             .auto_scaling_groups()
@@ -136,7 +171,17 @@ pub(super) async fn compare(call: &Invocation, session: &RegionalSession) -> Run
                     .to_owned(),
             );
         }
+        anvil_task_contract::log(
+            "DEBUG",
+            format_args!("Gathering container instance information for cluster '{cluster}'"),
+        );
         let mut registered = BTreeSet::new();
+        anvil_task_contract::log(
+            "DEBUG",
+            format_args!(
+                "Initializing list for instances with 0 running tasks in cluster '{cluster}'"
+            ),
+        );
         let mut zero = BTreeSet::new();
         let mut pages = ecs
             .list_container_instances()
@@ -145,6 +190,10 @@ pub(super) async fn compare(call: &Invocation, session: &RegionalSession) -> Run
             .send();
         while let Some(page) = pages.next().await {
             for chunk in page?.container_instance_arns().chunks(100) {
+                anvil_task_contract::log(
+                    "DEBUG",
+                    format_args!("Gathering ec2InstanceIds for cluster '{cluster}'"),
+                );
                 let response = ecs
                     .describe_container_instances()
                     .cluster(cluster)
@@ -161,6 +210,32 @@ pub(super) async fn compare(call: &Invocation, session: &RegionalSession) -> Run
             }
         }
         let diff: Vec<_> = registered.difference(&asg).collect();
+        if registered.is_empty() {
+            anvil_task_contract::log(
+                "INFO",
+                format_args!("No container instances found in cluster '{cluster}'."),
+            );
+        } else {
+            if diff.is_empty() {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!(
+                        "All ECS instances in cluster '{cluster}' are part of the ASG '{group}'."
+                    ),
+                );
+            } else {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!(
+                        "EC2 Instance IDs in ECS but not in ASG for cluster '{cluster}': {diff:?}"
+                    ),
+                );
+            }
+            anvil_task_contract::log(
+                "INFO",
+                format_args!("ECS instances with 0 running tasks in cluster '{cluster}': {zero:?}"),
+            );
+        }
         missing += diff.len();
         idle += zero.len();
         rows.push(json!({

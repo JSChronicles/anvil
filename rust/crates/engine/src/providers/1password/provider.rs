@@ -293,6 +293,10 @@ fn timestamp(t: chrono::DateTime<chrono::Utc>) -> String {
 }
 fn success(call: &Invocation, value: Value, message: String) -> TaskResult {
     let mut result = TaskResult::success(call, value);
+    anvil_task_contract::log(
+        "INFO",
+        format_args!("{message} for {}", call.execution_target_name),
+    );
     result.actions.push(message);
     result
 }

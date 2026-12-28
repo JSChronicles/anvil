@@ -17,7 +17,10 @@ async fn tags(client: &aws_sdk_organizations::Client, id: &str) -> RunResult<Val
 fn clean(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|trimmed| !trimmed.is_empty())
 }
-pub(in crate::providers::aws) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) async fn run(
+    call: &Invocation,
+    session: &RegionalSession,
+) -> RunResult<TaskResult> {
     let keys = owner_keys(call)?;
     let org = session.client(aws_sdk_organizations::Client::new);
     let contacts = session.client(aws_sdk_account::Client::new);
@@ -80,11 +83,30 @@ pub(in crate::providers::aws) async fn run(call: &Invocation, session: &Regional
             "tags":tags,"ownership_tags":owners,"operations_contact":contact,"warnings":warnings}));
         }
     }
+    for account in &accounts {
+        for warning in account["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            anvil_task_contract::log("WARNING", warning);
+        }
+    }
     accounts.sort_by(|left, right| {
         left["account_id"]
             .as_str()
             .cmp(&right["account_id"].as_str())
     });
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Collected inactive-account context from {} ({}) for {} accounts",
+            call.execution_target_name,
+            call.execution_target_id,
+            accounts.len()
+        ),
+    );
     done(
         call,
         json!({"accounts":accounts}),

@@ -346,9 +346,10 @@ impl Client {
                 }
                 ("removed", "Removed")
             };
-            actions.push(format!(
-                "{verb} Cloudflare account member {member} from account {target}"
-            ));
+            let message =
+                format!("{verb} Cloudflare account member {member} from account {target}");
+            anvil_task_contract::log("INFO", &message);
+            actions.push(message);
             rows.push(json!({"id":member,"status":status}));
         }
         let planned = if call.dry_run { selected.len() } else { 0 };

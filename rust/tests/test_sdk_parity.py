@@ -1,8 +1,10 @@
 """Run discovered task bodies using offline clients in the Rust test build."""
 
 import json
+import logging
 import os
 import subprocess
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
@@ -112,6 +114,7 @@ def native_rows():
                 env={
                     **os.environ,
                     "ANVIL_TEST_PORT": str(server.server_port),
+                    "ANVIL_LOG_EVENTS": "1",
                     "NO_PROXY": "127.0.0.1",
                 },
                 capture_output=True,
@@ -131,7 +134,12 @@ def native_rows():
             assert key not in rows
             rows[key] = row
     assert rows
-    return rows
+    events = [
+        json.loads(line.removeprefix("anvil-log "))
+        for line in run.stderr.splitlines()
+        if line.startswith("anvil-log ")
+    ]
+    return rows, Counter((event["level"], event["message"]) for event in events)
 
 
 @pytest.fixture
@@ -227,7 +235,9 @@ def datadog_session(monkeypatch):
     return SimpleNamespace(client=object())
 
 
-def test_sdk_parity(native_rows, request, record_property):
+def test_sdk_parity(native_rows, request, record_property, caplog):
+    native_rows, native_logs = native_rows
+    caplog.set_level(logging.INFO, logger="anvil.providers")
     owners = {key.owner for key in native_rows}
     assert set(native_rows) == {
         key for key in native_components() if key.kind == "task" and key.owner in owners
@@ -259,3 +269,10 @@ def test_sdk_parity(native_rows, request, record_property):
         assert native["result"] == result, key
         assert "redact-me" not in json.dumps(result)
         record_property("native_comparison", str(key))
+    python_logs = Counter(
+        (record.levelname, record.getMessage())
+        for record in caplog.records
+        if record.name.startswith("anvil.providers.")
+    )
+    assert python_logs
+    assert native_logs == python_logs

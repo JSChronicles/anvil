@@ -61,10 +61,19 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             client
                 .remove_role_from_instance_profile()
                 .role_name(name)
-                .instance_profile_name(profile)
+                .instance_profile_name(&profile)
                 .send()
                 .await
                 .map_err(|error| service_error("RemoveRoleFromInstanceProfile", error))?;
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("Removed role from instance profile: {profile}"),
+            );
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would remove role from instance profile: {profile}"),
+            );
         }
     }
     for arn in resources!(
@@ -78,10 +87,16 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             client
                 .detach_role_policy()
                 .role_name(name)
-                .policy_arn(arn)
+                .policy_arn(&arn)
                 .send()
                 .await
                 .map_err(|error| service_error("DetachRolePolicy", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Detached policy: {arn}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would detach policy: {arn}"),
+            );
         }
     }
     for policy in resources!(
@@ -95,10 +110,16 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             client
                 .delete_role_policy()
                 .role_name(name)
-                .policy_name(policy)
+                .policy_name(&policy)
                 .send()
                 .await
                 .map_err(|error| service_error("DeleteRolePolicy", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Deleted inline policy: {policy}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would delete inline policy: {policy}"),
+            );
         }
     }
     let tags = resources!(
@@ -108,6 +129,12 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
         tag => tag.key()
     );
     count += tags.len();
+    if dry && !tags.is_empty() {
+        anvil_task_contract::log(
+            "DEBUG",
+            format_args!("(dry-run) Would remove tags: {tags:?}"),
+        );
+    }
     if !dry && !tags.is_empty() {
         client
             .untag_role()
@@ -116,6 +143,7 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             .send()
             .await
             .map_err(|error| service_error("UntagRole", error))?;
+        anvil_task_contract::log("DEBUG", format_args!("Removed tags from {name}"));
     }
     match client.get_role().role_name(name).send().await {
         Err(error)
@@ -138,6 +166,12 @@ async fn role(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                         .send()
                         .await
                         .map_err(|error| service_error("DeleteRolePermissionsBoundary", error))?;
+                    anvil_task_contract::log("DEBUG", "Deleted permissions boundary");
+                } else {
+                    anvil_task_contract::log(
+                        "DEBUG",
+                        "(dry-run) Would delete permissions boundary",
+                    );
                 }
             }
         }
@@ -183,6 +217,12 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .send()
                 .await
                 .map_err(|error| service_error("RemoveUserFromGroup", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Removed user from group: {id}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would remove user from group: {id}"),
+            );
         }
     }
     for id in resources!(
@@ -200,6 +240,12 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .send()
                 .await
                 .map_err(|error| service_error("DeleteAccessKey", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Deleted access key: {id}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would delete access key: {id}"),
+            );
         }
     }
     for id in resources!(
@@ -220,11 +266,17 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             if id.starts_with("arn:aws:iam") {
                 client
                     .delete_virtual_mfa_device()
-                    .serial_number(id)
+                    .serial_number(&id)
                     .send()
                     .await
                     .map_err(|error| service_error("DeleteVirtualMFADevice", error))?;
             }
+            anvil_task_contract::log("DEBUG", format_args!("Deactivated MFA device: {id}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would deactivate MFA device: {id}"),
+            );
         }
     }
     for id in resources!(
@@ -242,6 +294,12 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .send()
                 .await
                 .map_err(|error| service_error("DeleteSSHPublicKey", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Deleted SSH key: {id}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would delete SSH key: {id}"),
+            );
         }
     }
     let credentials = match client
@@ -274,6 +332,12 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .send()
                 .await
                 .map_err(|error| service_error("DeleteServiceSpecificCredential", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Deleted service credential: {id}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would delete service credential: {id}"),
+            );
         }
     }
     for id in resources!(
@@ -291,6 +355,12 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .send()
                 .await
                 .map_err(|error| service_error("DeleteSigningCertificate", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Deleted certificate: {id}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would delete certificate: {id}"),
+            );
         }
     }
     for id in resources!(
@@ -308,6 +378,9 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .send()
                 .await
                 .map_err(|error| service_error("DetachUserPolicy", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Detached policy: {id}"));
+        } else {
+            anvil_task_contract::log("DEBUG", format_args!("(dry-run) Would detach policy: {id}"));
         }
     }
     for id in resources!(
@@ -325,6 +398,12 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                 .send()
                 .await
                 .map_err(|error| service_error("DeleteUserPolicy", error))?;
+            anvil_task_contract::log("DEBUG", format_args!("Deleted inline policy: {id}"));
+        } else {
+            anvil_task_contract::log(
+                "DEBUG",
+                format_args!("(dry-run) Would delete inline policy: {id}"),
+            );
         }
     }
     let tags = resources!(
@@ -334,6 +413,12 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
         tag => tag.key()
     );
     count += tags.len();
+    if dry && !tags.is_empty() {
+        anvil_task_contract::log(
+            "DEBUG",
+            format_args!("(dry-run) Would remove tags: {tags:?}"),
+        );
+    }
     if !dry && !tags.is_empty() {
         client
             .untag_user()
@@ -342,6 +427,7 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
             .send()
             .await
             .map_err(|error| service_error("UntagUser", error))?;
+        anvil_task_contract::log("DEBUG", format_args!("Removed tags from {name}"));
     }
     match client.get_login_profile().user_name(name).send().await {
         Err(error)
@@ -359,8 +445,20 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
                     .and_then(|service_error| service_error.code())
                     != Some("NoSuchEntity")
             {
+                anvil_task_contract::log(
+                    "ERROR",
+                    format_args!("Error deleting login profile for {name}"),
+                );
                 return Err(service_error("DeleteLoginProfile", error).into());
             }
+            anvil_task_contract::log(
+                "DEBUG",
+                if dry {
+                    "(dry-run) Would delete login profile"
+                } else {
+                    "Deleted login profile"
+                },
+            );
         }
     }
     if !dry {
@@ -374,7 +472,11 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
     Ok(Some(count))
 }
 
-pub(super) async fn remove(call: &Invocation, session: &RegionalSession,roles:bool) -> RunResult<TaskResult> {
+pub(super) async fn remove(
+    call: &Invocation,
+    session: &RegionalSession,
+    roles: bool,
+) -> RunResult<TaskResult> {
     let kind = if roles { "role" } else { "user" };
     let names = selectors(call, &format!("{kind}s"))?;
     let key = format!("{kind}_name");
@@ -387,13 +489,30 @@ pub(super) async fn remove(call: &Invocation, session: &RegionalSession,roles:bo
             user(&client, name, call.dry_run).await
         };
         match result {
-            Err(error) => failed.push(json!({(key.clone()):name, "error": error.to_string()})),
-            Ok(None) => skipped.push(json!({(key.clone()):name, "reason": "not_found"})),
+            Err(error) => {
+                anvil_task_contract::log(
+                    "WARNING",
+                    format_args!("Failed to remove IAM {kind} '{name}'"),
+                );
+                failed.push(json!({(key.clone()):name, "error": error.to_string()}))
+            }
+            Ok(None) => {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!("IAM {kind} '{name}' does not exist; skipping"),
+                );
+                skipped.push(json!({(key.clone()):name, "reason": "not_found"}))
+            }
             Ok(Some(count)) => {
                 let row = json!({(key.clone()):name, "attached_resource_count": count});
                 if call.dry_run {
+                    anvil_task_contract::log(
+                        "INFO",
+                        format_args!("(dry-run) Would remove IAM {kind} '{name}'"),
+                    );
                     planned.push(row)
                 } else {
+                    anvil_task_contract::log("INFO", format_args!("Removed IAM {kind} '{name}'"));
                     removed.push(row)
                 }
             }
@@ -459,6 +578,10 @@ pub(super) async fn alias(call: &Invocation, session: &RegionalSession) -> RunRe
     let mut pages = client.list_account_aliases().into_paginator().send();
     while let Some(page) = pages.next().await {
         if let Some(existing) = page?.account_aliases().first() {
+            anvil_task_contract::log(
+                "INFO",
+                format_args!("Account {id} already has alias '{existing}'"),
+            );
             return Ok(finish(
                 call,
                 json!({"status": "exists", "alias": existing}),
@@ -507,6 +630,10 @@ pub(super) async fn alias(call: &Invocation, session: &RegionalSession) -> RunRe
         .into());
     }
     if call.dry_run {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!("(dry-run) Would create IAM alias '{alias}' for account {id}"),
+        );
         return Ok(finish(
             call,
             json!({"status": "planned", "alias": alias}),
@@ -523,6 +650,10 @@ pub(super) async fn alias(call: &Invocation, session: &RegionalSession) -> RunRe
             .map(|candidate_prefix| limit(&format!("{candidate_prefix}-{alias}")));
         match fallback {
             Some(other) if other != alias => {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!("Alias '{alias}' is taken; retrying with '{other}'"),
+                );
                 if !create(&client, &other).await? {
                     return Ok(finish(
                         call,
@@ -548,6 +679,10 @@ pub(super) async fn alias(call: &Invocation, session: &RegionalSession) -> RunRe
             }
         }
     }
+    anvil_task_contract::log(
+        "INFO",
+        format_args!("Created IAM alias '{alias}' for account {id}"),
+    );
     let mut value = json!({"status": "created", "alias": alias});
     if retried {
         value["retried_with_prefix"] = json!(true);

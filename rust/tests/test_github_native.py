@@ -12,7 +12,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from parity_artifacts import compare_runs
+from parity_artifacts import compare_logs, compare_runs
 from test_aws_workflow import BINARY, ROOT
 
 CLI = BINARY.with_name("anvil" + BINARY.suffix)
@@ -230,7 +230,7 @@ def test_native_github(record_property, tmp_path: Path, github: list[str]) -> No
     )
     invoke(tmp_path, "validate", "--config-file", "example.yaml", "--auth")
     assert not github
-    invoke(tmp_path, "run", "--config-file", "example.yaml", "--dry-run")
+    native = invoke(tmp_path, "run", "--config-file", "example.yaml", "--dry-run")
     results = next((tmp_path / "results/example").iterdir())
     assert json.loads((results / "summary.json").read_bytes())["engine"] == "rust"
     tasks = {}
@@ -250,7 +250,7 @@ def test_native_github(record_property, tmp_path: Path, github: list[str]) -> No
     }
     assert github.count("/orgs/example/members") == 2
     (tmp_path / "comparison.yaml").write_bytes((tmp_path / "example.yaml").read_bytes())
-    invoke(
+    python = invoke(
         tmp_path,
         "run",
         "--config-file",
@@ -259,6 +259,21 @@ def test_native_github(record_property, tmp_path: Path, github: list[str]) -> No
         "--engine",
         "python",
         python=True,
+    )
+    compare_logs(
+        native.stderr,
+        python.stderr,
+        "Discovering GitHub repositories",
+        "Discovered ",
+        "GitHub member(s)",
+        "GitHub team(s)",
+        "GitHub team membership(s)",
+        "Audited GitHub branch protection",
+        "Audited GitHub repository security settings",
+        "GitHub ruleset(s)",
+        "GitHub code scanning alert(s)",
+        "GitHub secret scanning alert(s)",
+        "GitHub Dependabot alert(s)",
     )
     compare_runs(
         results, next((tmp_path / "results/comparison").iterdir()), record_property
@@ -406,7 +421,7 @@ def test_native_search_and_removal(
         json.dumps({"schema_version": 2, "targets": [org, search, repo]}),
         encoding="utf-8",
     )
-    invoke(
+    native = invoke(
         tmp_path,
         "run",
         "--config-file",
@@ -419,7 +434,7 @@ def test_native_search_and_removal(
     (tmp_path / "comparison.yaml").write_bytes(
         (tmp_path / "remaining.yaml").read_bytes()
     )
-    invoke(
+    python = invoke(
         tmp_path,
         "run",
         "--config-file",
@@ -428,6 +443,12 @@ def test_native_search_and_removal(
         "python",
         *(["--dry-run"] if dry_run else []),
         python=True,
+    )
+    compare_logs(
+        native.stderr,
+        python.stderr,
+        "Searched GitHub code",
+        "Would remove GitHub" if dry_run else "Removed GitHub",
     )
     compare_runs(
         records.parent,

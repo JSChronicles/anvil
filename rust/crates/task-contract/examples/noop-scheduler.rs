@@ -152,6 +152,13 @@ fn main() -> ProtocolResult<()> {
     results.sort_unstable_by_key(|(index, _)| *index);
     let tasks = results.into_iter().flat_map(|(_, tasks)| tasks).collect();
     let execution_seconds = started.elapsed().as_secs_f64();
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Completed {targets} targets across {} regions",
+            regions.len()
+        ),
+    );
 
     let mut worker_requests = 0;
     for worker in workers.into_iter().flatten() {

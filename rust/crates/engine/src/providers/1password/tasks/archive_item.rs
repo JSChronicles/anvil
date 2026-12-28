@@ -75,6 +75,7 @@ pub(super) async fn run(call: &Invocation, session: &Handle) -> ProtocolResult<T
                 format!("Archived item {id} in 1Password vault {vault}"),
             )
         };
+        anvil_task_contract::log("INFO", &message);
         actions.push(message);
         rows.push(json!({"id":id,"status":status}));
     }
