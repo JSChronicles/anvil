@@ -147,17 +147,16 @@ tasks concurrently. Concurrent targets each have their own pool.
 
 ### Running without Python
 
-The standalone distribution includes native implementations of 81 of 85
-built-in provider tasks and all 10 built-in report processors. Native
-providers cover AWS, Azure, Cloudflare, Datadog, GCP, GitHub, GitLab,
-JFrog Artifactory and PagerDuty. The four 1Password tasks require Python.
+The standalone binaries include the built-in Rust providers, tasks and
+processors. Run `anvil list` with the selectors below to check the installed
+build. If Anvil finds a Python environment, the listing also includes its
+extensions. A successful configuration check alone does not guarantee
+Python-free execution.
 
-Check the authentication method as well as the provider, tasks and reports.
-For example, GitHub App authentication and credential lookup through
-`.netrc` or the GitHub CLI require Python. Use the standalone CLI to
-list available components and validate your configuration before running.
-The catalog includes Python components. Configuration validation alone
-does not confirm that a workflow can run without Python.
+Authentication can affect the execution route. GitHub App authentication
+and credentials from `.netrc` or the GitHub CLI require Python. Native
+1Password tasks require the official `op` executable on `PATH`. Without it,
+Anvil can fall back to the Python SDK. See [Inventory and archive tasks](#inventory-and-archive-tasks).
 
 ```console
 anvil list --providers
@@ -478,12 +477,14 @@ verify the requested field exists and has a nonempty value.
 
 #### Inventory and archive tasks
 
-Existing `1password` targets keep their Python SDK and service account.
-The Rust SDK's service account backend is read-only and cannot archive items.
-These tasks alone do not require the official CLI. No migration is needed.
+The Rust engine uses the official [1Password CLI](https://www.1password.dev/cli/get-started/)
+for service account authentication, vault and item summaries, and archiving.
+Install `op` on `PATH` for Python-free execution. If `op` is unavailable,
+Anvil can use the Python provider with the 1Password SDK installed. Select
+`--engine python` to use that SDK explicitly.
 
-Install with `uv sync --extra 1password` from a source checkout or
-`uv pip install "anvil[1password]"`. Set `OP_SERVICE_ACCOUNT_TOKEN` to a
+For Python support, install with `uv sync --extra 1password` from a source
+checkout or `uv pip install "anvil[1password]"`. Set `OP_SERVICE_ACCOUNT_TOKEN` to a
 1Password service account token with read access to the vaults you want to
 inventory. Use mode `account` and run `list_vault` to collect vault IDs and
 titles. Use those IDs in `list_item` to inventory active items in selected vaults. It records
@@ -632,6 +633,81 @@ see [Task workflows](https://opsfoundry.dev/anvil/task-workflows/).
 
 Use target `dry_run: true` to review planned removals before execution.
 
+
+### Built-in Rust components
+
+Cargo discovers components by path when building the workspace. Use the
+component name for the directory or file stem. Prefix private helpers with
+`_`. Adding, renaming or deleting a component takes effect on the next build.
+
+| Component | Path under `rust/crates/` | Contract |
+| --- | --- | --- |
+| Provider | `engine/src/providers/<provider>/provider.rs` | Implement `Driver` on the provider's `Handle`. Keep credentials and shared sessions here. Optional CLI profile settings live in `profile.rs`. |
+| Provider task | `engine/src/providers/<provider>/tasks/<task>.rs` | Declare `SPEC` with the task scope and implement async `run` with the shared session. |
+| Universal task | `engine/src/providers/tasks/<task>.rs` | Declare `TASK_SCOPE` and implement `run` with the invocation. |
+| Processor | `cli/src/processors/<processor>.rs` | Declare `DEFAULT_OUTPUT` and implement `run` for the saved results. |
+
+For example, add a provider task by placing `check_policy.rs` in
+`engine/src/providers/<provider>/tasks/`. Use an existing task in that
+folder as a signature example. Declare its frequency with `TaskSpec::new`
+and choose `Scope::Region`, `Scope::Target` or `Scope::ConfiguredTarget`
+as supported by the provider. Cargo generates the module references and
+checks the handlers. A provider task cannot shadow a universal task.
+
+```console
+cargo build --release --locked --workspace --manifest-path rust/Cargo.toml
+anvil list --providers
+anvil list --tasks
+anvil list --processors
+anvil validate --providers --tasks --processors
+```
+
+Use the newly built `rust/target/release/anvil` for these commands. No
+registration step is required.
+
+### External Rust components
+
+For development, set `ANVIL_DEV_ROOT` to a trusted folder containing
+`providers/` or `processors/`. Use the same provider, task and processor
+paths as above, relative to that folder. External components are executable
+programs with a separate protocol. See the [working folder examples](rust/tests/test_folder_components.py)
+for provider, task and report inputs and outputs.
+
+The CLI compiles selected Rust sources on demand with Cargo. A CLI built
+in its own checkout also searches `src/anvil` by default. An empty
+`ANVIL_DEV_ROOT` disables source discovery. For deployment, the existing
+`anvil build-components --output DIRECTORY` command exports executables
+to a new directory. Set `ANVIL_COMPONENT_ROOT` to that directory on the
+destination host. Compiled extensions require no Rust toolchain at runtime.
+Use only trusted component roots, since validation and execution can run
+code from them.
+
+### Testing component parity
+
+After building the workspace, run `pytest -o addopts= rust/tests -q` with
+the provider dependencies installed. See [the integration runner](rust/tests/run-integration.sh)
+for the extras used in CI. The summary counts successful comparisons in
+the selected tests. Use `-v` to show the names of uncovered tasks.
+
+- Discovery checks compare the standalone listing with the source layout
+  and the Python loaders.
+- Preflight checks use shipped provider examples. Scheduler checks compare
+  task scope, dependencies, dry runs and partial failures with offline callbacks.
+- Direct comparisons exercise both task implementations using local services,
+  SDK doubles or the test-only Rust harness. They check structured results,
+  actions and errors. Python fallback cannot count as native coverage.
+
+A new task gets discovery and scheduling checks automatically when both
+implementations exist. A new provider needs an example target for preflight.
+Extend the offline fixtures when a component needs an API operation or
+scenario they do not cover. Direct comparisons cover only the scenarios exercised.
+
+To run the optional offline memory benchmark, set `ANVIL_SCALE_OUTPUT` to
+a new JSON path and use the benchmark package for mixed-engine tasks.
+
+```console
+uv run --locked --extra aws --with ./benchmarks/plugin --with psutil python -m pytest -o addopts= rust/tests/test_memory_scaling.py -q
+```
 
 ### Extension package discovery
 

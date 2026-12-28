@@ -12,11 +12,7 @@ from threading import Lock
 from time import perf_counter
 from typing import IO, TYPE_CHECKING, TypedDict, cast
 
-from anvil._rust_cloud import (
-    RustDatadogProvider,
-    RustGcpProvider,
-    credential_environment,
-)
+from anvil._rust_cloud import credential_environment
 from anvil._rust_engine import _find_executable, _target_result
 from anvil.execution_journal import current_target
 from anvil.progress import ProgressPhase
@@ -243,26 +239,20 @@ def execute_prepared_provider(
     native_settings = None
     credentials_path = None
     native_tasks: dict[str, bool] = {}
-    if isinstance(provider, RustDatadogProvider | RustGcpProvider):
-        native_settings, credentials_path = provider.native_settings(
+    settings = getattr(provider, "native_settings", None)
+    if callable(settings):
+        native_settings, credentials_path = settings(
             target=target, execution_targets=execution_targets
         )
-        names = (
-            {"list_user", "list_dashboard", "list_monitor", "disable_user"}
-            if isinstance(provider, RustDatadogProvider)
-            else {"get_project_info"}
-        )
+        # Only stock callables are eligible. The engine verifies that it has
+        # a compiled handler before admitting a native invocation.
         native_tasks = {
             task.id: bool(task.dependency_data)
             for task in context.tasks
-            if (
-                task.name in names
-                and task.run.__module__
-                == f"anvil.providers.{target.provider}.tasks.{task.name}"
-            )
-            or (
-                task.name == "noop"
-                and task.run.__module__ == "anvil.providers.tasks.noop"
+            if task.run.__module__
+            in (
+                f"anvil.providers.{target.provider}.tasks.{task.name}",
+                f"anvil.providers.tasks.{task.name}",
             )
         }
     plan: dict[str, object] = {

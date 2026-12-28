@@ -231,7 +231,11 @@ fn adapter(
     worker
         .args(["-P", "-m", "anvil._target_worker"])
         .env("ANVIL_CLI_FRONTEND", env::current_exe()?)
-        .env("ANVIL_CLI_NATIVE", "1");
+        .env("ANVIL_CLI_NATIVE", "1")
+        .env(
+            "ANVIL_CLI_COMPONENTS",
+            serde_json::to_string(&programs.components)?,
+        );
     let (ok, reply) = exchange_with_results(&mut worker, request, live, index, false, journal)?;
     if !ok {
         return Err("Python provider adapter failed".into());
@@ -619,7 +623,7 @@ pub fn run_all(
                 .flat_map(|target| target["post_run"].as_array().into_iter().flatten())
                 .any(|spec| {
                     spec["processor"].as_str().is_some_and(|processor_name| {
-                        !super::REPORTS.contains(&processor_name)
+                        !super::has_processor(processor_name)
                             && !all.iter().any(|component| {
                                 component.kind == "processor" && component.name == processor_name
                             })
@@ -701,7 +705,7 @@ pub fn run_all(
                     {
                         return Err("report path cannot contain '..'".into());
                     }
-                    if !super::REPORTS.contains(&name)
+                    if !super::has_processor(name)
                         && !programs.processors.contains_key(name)
                         && validated.insert(name)
                     {
@@ -853,7 +857,7 @@ fn run_processors(
             record["status"] = json!("error");
             let name = spec["processor"].as_str().ok_or("missing processor")?;
             let program = programs.processors.get(name);
-            if super::REPORTS.contains(&name) || program.is_some() {
+            if super::has_processor(name) || program.is_some() {
                 record["processor_engine"] = if program
                     .is_some_and(|program_path| !programs.compiled.contains(program_path))
                 {
@@ -970,19 +974,10 @@ fn process(program: Option<&Path>, dir: &Path, spec: &Value, target: Option<&Val
         .transpose()?;
     let Some(program) = program else {
         let processor = spec["processor"].as_str().ok_or("missing processor")?;
-        let default = match processor {
-            "html_report" => "html-report.html",
-            "inactive_account_html_report" => "inactive-account-status-report.html",
-            "non_org_cloudtrail_html_report" => "non-org-cloudtrail-report.html",
-            "sarif_report" => "anvil.sarif",
-            "iam_roles_report" => "iam-roles.html",
-            "iam_users_report" => "iam-users.html",
-            "r53_domain_billing_report" => "r53-domain-billing.html",
-            "s3_storage_report" => "s3-storage.html",
-            "sso_permissions_report" => "sso-permissions-explorer.html",
-            "waf_dashboard" => "waf-dashboard.html",
-            _ => return Err("unknown built-in processor".into()),
-        };
+        let (_, default, render) = super::PROCESSORS
+            .iter()
+            .find(|(key, _, _)| *key == processor)
+            .ok_or("unknown built-in processor")?;
         let path = match output {
             Some(path) => path,
             None => output_path(&dir, default, None)?,
@@ -990,25 +985,7 @@ fn process(program: Option<&Path>, dir: &Path, spec: &Value, target: Option<&Val
         let metadata = &spec["metadata"];
         let mut output = io::BufWriter::with_capacity(65536, fs::File::create_new(&path)?);
         let result = (|| -> Result<()> {
-            match processor {
-                "html_report" => super::html::render(&mut output, &results, &summary, metadata)?,
-                "inactive_account_html_report" => {
-                    super::aws_reports::inactive(&mut output, &results, metadata)?
-                }
-                "non_org_cloudtrail_html_report" => {
-                    super::aws_reports::cloudtrail(&mut output, &results, metadata)?
-                }
-                "sarif_report" => {
-                    let report = super::sarif::render(&results, metadata)?;
-                    serde_json::to_writer_pretty(&mut output, &report)?;
-                    output.write_all(b"\n")?;
-                }
-                _ => {
-                    let sidecars = super::audit::render(&mut output, processor, results, metadata)?;
-                    output.flush()?;
-                    sidecars.write(&path)?;
-                }
-            }
+            render(&mut output, results, &summary, metadata, &path)?;
             output.flush()?;
             Ok(())
         })();
@@ -1055,8 +1032,8 @@ pub fn process_existing(args: &Value) -> Result<()> {
     let name = args["processor"].as_str().ok_or("missing processor")?;
     let all = discover()?;
     let program = match (name, find(&all, "processor", "", name)?) {
-        (name, None) if super::REPORTS.contains(&name) => None,
-        (name, Some(_)) if super::REPORTS.contains(&name) => {
+        (name, None) if super::has_processor(name) => None,
+        (name, Some(_)) if super::has_processor(name) => {
             return Err(format!("cannot replace standard {name} processor").into());
         }
         (_, Some(component)) => Some(component.executable()?),

@@ -38,7 +38,13 @@ def child_cpu() -> float:
     return usage.ru_utime + usage.ru_stime
 
 
-def profile(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> dict:
+def profile(
+    args: list[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    *,
+    require_cpu: bool = True,
+) -> dict:
     """Measure one CLI invocation without retaining its stdout, argv or inventory."""
     psutil = import_module("psutil")
     sampled_cpu: dict[tuple[int, float], float] = {}
@@ -84,8 +90,12 @@ def profile(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> di
     if proc.returncode:
         raise RuntimeError(f"Benchmark CLI exited with status {proc.returncode}")
     cpu = child_cpu() - before if os.name == "posix" else sum(sampled_cpu.values())
-    if not peak or cpu <= 0:
-        raise ValueError("Missing process measurements")
+    # A short process tree can finish within one Windows CPU accounting tick.
+    # A memory-only measurement still has valid RSS samples in that case.
+    if not peak or (require_cpu and cpu <= 0):
+        raise ValueError(
+            f"Missing process measurements (peak RSS {peak} bytes, CPU {cpu} s)"
+        )
     return {
         "seconds": elapsed,
         "cpu_seconds": cpu,

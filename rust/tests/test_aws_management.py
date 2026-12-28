@@ -10,7 +10,9 @@ aws_environment = aws.aws_environment
 workflow_config = aws.workflow_config
 
 
-def compare_tasks(config: Path, env: dict[str, str], failed: bool = False) -> dict:
+def compare_tasks(
+    record_property, config: Path, env: dict[str, str], failed: bool = False
+) -> dict:
     """Compare results from Python and the standalone executable without Python."""
     parent = config.parent / "results/mixed"
     outputs = []
@@ -41,11 +43,13 @@ def compare_tasks(config: Path, env: dict[str, str], failed: bool = False) -> di
             }
         )
     assert outputs[0] == outputs[1]
+    record_property("native_comparison", "task/aws/" + outputs[1]["task_name"])
     return outputs[1]
 
 
 @pytest.mark.parametrize("partial", [False, True])
 def test_sso_policies(
+    record_property,
     workflow_config: Path,
     aws_environment: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -109,7 +113,7 @@ def test_sso_policies(
             }
         ],
     )
-    task = compare_tasks(workflow_config, aws_environment, partial)
+    task = compare_tasks(record_property, workflow_config, aws_environment, partial)
     result = task["result"]
     assert result["identity_center_region"] == endpoint
     assert calls.count(("ListInstances", endpoint)) == 2
@@ -121,7 +125,7 @@ def test_sso_policies(
 
 
 def test_sso_rejects_blank_region(
-    workflow_config: Path, aws_environment: dict[str, str]
+    record_property, workflow_config: Path, aws_environment: dict[str, str]
 ) -> None:
     """Fail before constructing the Identity Center client."""
     aws.configure_aws(
@@ -133,12 +137,12 @@ def test_sso_rejects_blank_region(
             }
         ],
     )
-    task = compare_tasks(workflow_config, aws_environment, failed=True)
+    task = compare_tasks(record_property, workflow_config, aws_environment, failed=True)
     assert "identity_center_region" in task["error"]
 
 
 def test_organization_skips_member(
-    workflow_config: Path, aws_environment: dict[str, str]
+    record_property, workflow_config: Path, aws_environment: dict[str, str]
 ) -> None:
     """A member account cannot produce the management account inventory."""
     aws.configure_aws(
@@ -152,12 +156,13 @@ def test_organization_skips_member(
         include=[aws.MEMBER],
         tasks=[{"name": "get_organization_structure"}],
     )
-    task = compare_tasks(workflow_config, aws_environment)
+    task = compare_tasks(record_property, workflow_config, aws_environment)
     assert task["result"] == {"skipped": True}
     assert ("ListRoots", "") not in aws.AwsResponses.calls
 
 
 def test_organization_tree(
+    record_property,
     workflow_config: Path,
     aws_environment: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -249,7 +254,7 @@ def test_organization_tree(
         regions=list(aws.REGIONS[:2]),
         tasks=[{"name": "get_organization_structure"}],
     )
-    result = compare_tasks(workflow_config, aws_environment)["result"]
+    result = compare_tasks(record_property, workflow_config, aws_environment)["result"]
     nested, top = result["organizational_units"]
     assert nested["ParentId"] == top["Id"] == parent
     assert nested["EnabledControls"] == []

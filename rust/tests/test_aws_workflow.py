@@ -6,6 +6,7 @@ import json
 import os
 import re
 import signal
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -363,7 +364,6 @@ def aws_environment(tmp_path: Path) -> Iterator[dict[str, str]]:
                 "AWS_EC2_METADATA_DISABLED": "true",
                 "AWS_MAX_ATTEMPTS": "1",
                 "NO_PROXY": "127.0.0.1,localhost",
-                "ANVIL_TASK_PLUGIN_DIR": str(tmp_path / "task-plugins"),
             }
         finally:
             server.shutdown()
@@ -444,6 +444,34 @@ def test_mixed_workflow_uses_rust_sdk_and_python_worker(
         if operation == "DescribeVpcs"
     ] == [REGIONS[0], *REGIONS]
     assert AwsResponses.calls.count(("DescribeOrganization", "")) == 1
+
+
+def test_python_worker_advertises_only_selected_tasks() -> None:
+    """The worker must not add implicit names or require AWS for universal tasks."""
+    invocation = {
+        "provider": "aws",
+        "task_name": "noop_fail",
+        "task_id": "failure",
+        "execution_target_id": ACCOUNT,
+        "execution_target_name": "fixture",
+        "execution_target_type": "account",
+        "region": REGIONS[0],
+        "dry_run": True,
+        "metadata": {},
+        "dependency_data": {},
+    }
+    requests = [{"type": "run", "invocations": [invocation]}, {"type": "stop"}]
+    process = subprocess.run(
+        [sys.executable, "-m", "anvil._rust_task_worker", invocation["task_name"]],
+        input="".join(json.dumps(message) + "\n" for message in requests),
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    header, reply = map(json.loads, process.stdout.splitlines())
+    assert header["task_names"] == [invocation["task_name"]]
+    assert reply["results"][0]["error"] == "Intentional noop failure for testing"
 
 
 def test_missing_python_is_rejected_before_aws(
@@ -827,7 +855,7 @@ def test_invalid_dependencies_fail_before_aws(
 def test_one_workflow_with_all_three_task_backends(
     tmp_path: Path, aws_environment: dict[str, str]
 ) -> None:
-    """Discover a registered Rust executable by task name in a later process."""
+    """Discover a deployed executable and reject a duplicate universal task."""
     config = tmp_path / "plugin.yaml"
     example = (EXAMPLES / "mixed-plugin-workflow.yaml").read_text(encoding="utf-8")
     config.write_text(
@@ -835,35 +863,45 @@ def test_one_workflow_with_all_three_task_backends(
     )
     assert PLUGIN.is_file(), f"build {PLUGIN.name} in release mode first"
     environment = dict(aws_environment)
-    environment.pop("ANVIL_TASK_PLUGIN_DIR")
-    environment["APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME"] = str(
-        tmp_path / "config-home"
-    )
-    registered = subprocess.run(
-        [str(BINARY), "register-task-plugin", "report_vpc_count", str(PLUGIN)],
+    root = tmp_path / "components"
+    tasks = root / "providers/aws/tasks"
+    tasks.mkdir(parents=True)
+    installed = tasks / f"report_vpc_count{PLUGIN.suffix}"
+    shutil.copy2(PLUGIN, installed)
+    environment["ANVIL_COMPONENT_ROOT"] = str(root)
+    cli = BINARY.with_name("anvil" + BINARY.suffix)
+    listing = subprocess.run(
+        [cli, "list", "--tasks"],
+        cwd=tmp_path,
         env=environment,
-        cwd=ROOT,
         capture_output=True,
         text=True,
-        timeout=10,
-        check=False,
+        timeout=30,
     )
-    assert registered.returncode == 0, registered.stderr
-    registry = tmp_path / "config-home/anvil/task-plugins"
-    assert (registry / "report_vpc_count.json").is_file()
-    duplicate = subprocess.run(
-        [str(BINARY), "register-task-plugin", "report_vpc_count", str(PLUGIN)],
+    assert listing.returncode == 0 and "report_vpc_count" in listing.stdout
+    universal = root / "providers/tasks"
+    universal.mkdir()
+    duplicate = universal / installed.name
+    shutil.copy2(installed, duplicate)
+    collision = subprocess.run(
+        [cli, "list", "--tasks"],
+        cwd=tmp_path,
         env=environment,
-        cwd=ROOT,
         capture_output=True,
         text=True,
-        timeout=10,
-        check=False,
+        timeout=30,
     )
-    assert duplicate.returncode != 0
-    assert sorted(path.name for path in registry.iterdir()) == ["report_vpc_count.json"]
+    assert collision.returncode != 0 and "duplicate task" in collision.stderr
+    duplicate.unlink()
     assert AwsResponses.calls == []
-    run = run_workflow(config, environment, "--python", sys.executable)
+    run = run_workflow(
+        config,
+        environment,
+        "--python",
+        sys.executable,
+        "--task-component",
+        f"report_vpc_count={installed}",
+    )
     assert run.returncode == 0, run.stderr
     (entity,) = json.loads(run.stdout)["entities"]
     tasks = entity["tasks"]
@@ -882,13 +920,11 @@ def test_one_workflow_with_all_three_task_backends(
 def test_unregistered_task_fails_before_aws(
     workflow_config: Path, aws_environment: dict[str, str]
 ) -> None:
-    """Report a missing registration without starting AWS discovery."""
+    """Report an unknown task without starting AWS discovery."""
     set_tasks(workflow_config, [{"name": "report_vpc_count"}])
     result = run_workflow(workflow_config, aws_environment)
     assert result.returncode != 0
-    assert (
-        "unregistered task" in result.stderr and "register-task-plugin" in result.stderr
-    )
+    assert "unknown task" in result.stderr and "folder task" in result.stderr
     assert AwsResponses.calls == []
 
 
@@ -2002,6 +2038,7 @@ def test_inline_policy_uses_each_accounts_credentials(
 
 @pytest.mark.parametrize("partial", [False, True])
 def test_native_inline_policy_parity(
+    record_property,
     workflow_config: Path,
     aws_environment: dict[str, str],
     tmp_path: Path,
@@ -2106,6 +2143,7 @@ def test_native_inline_policy_parity(
             }
         )
     assert results[0] == results[1]
+    record_property("native_comparison", "task/aws/" + task["task_name"])
 
 
 @pytest.mark.parametrize("types", [[], "user", [""], [1], ["unsupported"]])

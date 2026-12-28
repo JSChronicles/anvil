@@ -25,7 +25,7 @@ pub fn can_plan(handler: arguments::Command, args: &Value) -> bool {
         arguments::Command::Results => {
             args["processor"].is_null()
                 || args["processor"].as_str().is_some_and(|name| {
-                    extensions::REPORTS.contains(&name)
+                    extensions::has_processor(name)
                         || extensions::discover().is_ok_and(|items| {
                             items
                                 .iter()
@@ -90,7 +90,7 @@ pub(crate) fn execute(
     }
 }
 
-fn load(path: &Path) -> Result<Value> {
+pub(crate) fn load(path: &Path) -> Result<Value> {
     let input = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut config: Value = serde_saphyr::from_str(&input)
         .map_err(|error| format!("{}: invalid YAML: {error}", path.display()))?;

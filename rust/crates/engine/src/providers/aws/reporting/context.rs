@@ -17,7 +17,7 @@ async fn tags(client: &aws_sdk_organizations::Client, id: &str) -> RunResult<Val
 fn clean(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|trimmed| !trimmed.is_empty())
 }
-pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let keys = owner_keys(call)?;
     let org = session.client(aws_sdk_organizations::Client::new);
     let contacts = session.client(aws_sdk_account::Client::new);

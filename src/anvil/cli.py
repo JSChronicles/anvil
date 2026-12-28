@@ -25,8 +25,6 @@ from typing import Protocol
 import yaml
 from anvil._cli_launcher import package_version as _package_version
 from anvil._components import DiscoveryIssue as DiscoveryIssue
-from anvil._rust_catalog import select_tasks as select_native_tasks
-from anvil._rust_catalog import task_listing as native_task_listing
 from anvil import _cancellation
 from anvil.execution_journal import current_run, recording
 from anvil.descriptors import LoadedConfig, TargetDescriptor
@@ -475,12 +473,12 @@ def _run_single_config_file(*, config_file: Path, args: argparse.Namespace) -> i
                 )
             mixed_rust_targets = frozenset()
             if rust_plan is not None and rust_plan.mixed:
-                from anvil._rust_engine import RUST_PROVIDERS
+                from anvil._rust_engine import supports_rust_scheduler
 
                 mixed_rust_targets = frozenset(
                     target.name
                     for target in loaded_config.targets
-                    if target.provider in RUST_PROVIDERS
+                    if supports_rust_scheduler(target.provider)
                 )
                 target_engines = _target_engines(
                     loaded_config.targets, mixed_rust_targets
@@ -747,22 +745,12 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     if args.tasks is not None:
         if args.detail:
-            descriptors = discover_tasks().tasks
-            selected = select_native_tasks(descriptors, args.tasks, detail=True)
-            if selected is None:
-                _print_single_detail(
-                    descriptors=descriptors, name=args.tasks[0], label="task"
-                )
-            else:
-                print(_detail_text(descriptor=selected[0]))
+            _print_single_detail(
+                descriptors=discover_tasks().tasks, name=args.tasks[0], label="task"
+            )
             return 0
 
-        descriptors = list_tasks()
-        listing = native_task_listing(descriptors)
-        if listing is None:
-            _print_grouped_listing(label="tasks", descriptors=descriptors)
-        else:
-            print(listing, end="")
+        _print_grouped_listing(label="tasks", descriptors=list_tasks())
         return 0
 
     if getattr(args, "providers", False):
@@ -793,9 +781,6 @@ def _raise_validation_errors(errors: list[str]) -> None:
 def _select_task_descriptors(
     *, descriptors: list[TaskDescriptor], task_names: list[str]
 ) -> list[TaskDescriptor]:
-    selected = select_native_tasks(descriptors, task_names)
-    if selected is not None:
-        return selected
     available_names = {descriptor.name for descriptor in descriptors}
     unknown_names = [name for name in task_names if name not in available_names]
 
@@ -1546,13 +1531,13 @@ def _cmd_results_rerun(args: argparse.Namespace) -> int:
             else:
                 mixed_rust_targets = frozenset()
                 if per_target:
-                    from anvil._rust_engine import RUST_PROVIDERS
+                    from anvil._rust_engine import supports_rust_scheduler
 
                     mixed_rust_targets = frozenset(
                         target.name
                         for target in rerun_targets
                         if target.name in rust_failure_targets
-                        and target.provider in RUST_PROVIDERS
+                        and supports_rust_scheduler(target.provider)
                     )
                     target_engines = _target_engines(rerun_targets, mixed_rust_targets)
                 if rust_plan is not None and rust_plan.compatibility_reason:

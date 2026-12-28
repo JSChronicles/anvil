@@ -27,6 +27,8 @@ fn select(value: &mut Value, allowed: &HashSet<String>) {
 impl Session {
     async fn waf_page(&self, url: &str, body: &Value) -> ProtocolResult<Value> {
         let url = management_url(url)?;
+        #[cfg(test)]
+        let url=if let Some(origin)=&self.offline{reqwest::Url::parse(&format!("{origin}{}",url.path()))?}else{url};
         let request = if body.is_null() {
             self.client.get(url)
         } else {

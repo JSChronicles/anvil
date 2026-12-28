@@ -1,22 +1,13 @@
 //! Provider policy for the standalone scheduler. Credentials stay in the engine.
-mod artifactory;
-pub(crate) mod aws;
-mod azure;
-mod cloudflare;
-mod datadog;
-mod gcp;
-mod github;
-mod gitlab;
 pub(crate) mod native_cloud;
-mod pagerduty;
 pub(crate) mod regions;
+use crate::workflow::Scope;
 use std::collections::BTreeMap;
 
 use anvil_task_contract::{Invocation, ProtocolResult, TaskResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use native_cloud::{Session, Settings};
 use regions::{is_region_selector, select_regions};
 
 #[derive(Deserialize)]
@@ -50,46 +41,223 @@ struct Provider {
     options: Value,
 }
 
-pub enum Runtime {
-    Cloud(Session),
-    Github(Box<github::Client>),
-    Gitlab(gitlab::Client),
-    Cloudflare(cloudflare::Client),
-    Azure(azure::Session),
-    Artifactory(artifactory::Session),
-    PagerDuty(pagerduty::Session),
-}
-impl Runtime {
-    pub async fn task(&self, call: &Invocation) -> TaskResult {
-        match self {
-            Self::Artifactory(session) => session
-                .run(call)
-                .await
-                .unwrap_or_else(|error| TaskResult::failure(call, error.to_string())),
-            Self::PagerDuty(session) => session
-                .run(call)
-                .await
-                .unwrap_or_else(|error| TaskResult::failure(call, error.to_string())),
-            Self::Gitlab(client) => client
-                .run(call)
-                .await
-                .unwrap_or_else(|err| TaskResult::failure(call, err.to_string())),
-            Self::Github(client) => client
-                .run(call)
-                .await
-                .unwrap_or_else(|err| TaskResult::failure(call, err.to_string())),
-            Self::Cloudflare(client) => client
-                .run(call)
-                .await
-                .unwrap_or_else(|error| TaskResult::failure(call, error.to_string())),
-            Self::Cloud(session) => session.run(call).await,
-            Self::Azure(session) => session
-                .run(call)
-                .await
-                .unwrap_or_else(|err| TaskResult::failure(call, err.to_string())),
+// The build script supplies only names and source paths. These references
+// enforce the same signatures for every discovered implementation.
+macro_rules! universal {
+    ($(($module:ident,$name:literal,$file:literal),)*) => {
+        $(#[path=$file] mod $module;)*
+        fn universal_scope(name:&str)->Option<Scope> {
+            match name {
+                $($name => Some($module::TASK_SCOPE),)*
+                _ => None,
+            }
+        }
+        pub(crate) fn is_universal(name:&str)->bool {
+            universal_scope(name).is_some()
+        }
+        pub(crate) fn universal_task(call:&Invocation)->TaskResult {
+            match call.task_name.as_str() {
+                $($name => $module::run(call),)*
+                _ => TaskResult::failure(call,"unknown universal task".into()),
+            }
         }
     }
 }
+
+/// Provider tasks own their scope and optional preflight checks.
+pub(crate) struct TaskSpec {
+    pub scope: Scope,
+    pub validate: fn(&Value, &Value) -> ProtocolResult<()>,
+    pub target_kind: Option<&'static str>,
+}
+
+impl TaskSpec {
+    pub const fn new(scope: Scope) -> Self {
+        Self {
+            scope,
+            validate: |_, _| Ok(()),
+            target_kind: None,
+        }
+    }
+}
+
+macro_rules! scoped_tasks {
+    ($(($module:ident,$name:literal,$file:literal),)*) => {
+        $(#[path=$file] mod $module;)*
+        #[cfg(test)]
+        #[allow(dead_code)] // AWS has a dedicated scheduler fixture.
+        pub(super) const TASK_NAMES:&[&str]=&[$($name),*];
+        pub(crate) fn task_spec(name:&str)->Option<crate::providers::TaskSpec> {
+            match name {
+                $($name => Some($module::SPEC),)*
+                _ => None,
+            }
+        }
+        pub(super) async fn dispatch(call:&anvil_task_contract::Invocation, session:&Handle)
+            -> anvil_task_contract::ProtocolResult<anvil_task_contract::TaskResult> {
+            match call.task_name.as_str() {
+                $($name => $module::run(call,session).await,)*
+                _ => Err(format!("unknown {} task {}",call.provider,call.task_name).into()),
+            }
+        }
+    }
+}
+
+type Policy = (&'static [&'static str], &'static str);
+
+trait Driver {
+    #[cfg(test)]
+    fn offline(_endpoint: &str) -> Option<(&'static str, Self)>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    const MODES: &'static [&'static str];
+    const ALLOW_EMPTY: bool = false;
+    const AUTH_MESSAGE: &'static str = "Authenticated successfully.";
+
+    fn configure(
+        plan: &mut Cloud,
+        target: &Value,
+        include: Option<&[String]>,
+        exclude: Option<&[String]>,
+    ) -> ProtocolResult<Policy>;
+    fn check_filters(_plan: &Cloud) -> ProtocolResult<()> {
+        Ok(())
+    }
+    async fn open(plan: &Cloud) -> ProtocolResult<Self>
+    where
+        Self: Sized;
+    async fn prepared(_settings: &Value) -> ProtocolResult<Self>
+    where
+        Self: Sized,
+    {
+        Err("provider has no native adapter for prepared settings".into())
+    }
+    async fn operation(
+        &self,
+        _operation: &str,
+        _project_id: Option<&str>,
+    ) -> ProtocolResult<Value> {
+        Err("unsupported native cloud provider operation".into())
+    }
+    async fn targets(&self, plan: &Cloud) -> ProtocolResult<Vec<ScopedTarget>>;
+    async fn auth(plan: &Cloud) -> Value
+    where
+        Self: Sized,
+    {
+        let error = Self::open(plan).await.err().map(|error| error.to_string());
+        json!({"target":plan.name,"source":"native","status":if error.is_some() {"error"} else {"success"},
+            "message":error.unwrap_or_else(||Self::AUTH_MESSAGE.into())})
+    }
+}
+
+macro_rules! clouds {
+    ($(($module:ident,$variant:ident,$name:literal,$file:literal,[$($tasks:tt)*]),)*) => {
+        $(mod $module {
+            include!($file);
+            scoped_tasks!($($tasks)*);
+        })*
+        // Pytest supplies one loopback server for SDKs with configurable endpoints.
+        // All invocations go through the same typed dispatch as a standalone run.
+        #[cfg(test)]
+        #[tokio::test]
+        #[ignore = "run by the offline pytest fixture"]
+        async fn offline_parity() {
+            let port=std::env::var("ANVIL_TEST_PORT").unwrap().parse::<u16>().unwrap();
+            let url=format!("http://127.0.0.1:{port}");
+            $(
+                if let Some((kind,session))=<$module::Handle as Driver>::offline(&url) {
+                    for name in $module::TASK_NAMES {
+                        let mut call=native_cloud::tests::invocation($name,name,kind);
+                        call.dry_run=true;
+                        call.metadata.insert("users".into(),json!(["fixture-user"]));
+                        let result=$module::dispatch(&call,&session).await.unwrap();
+                        println!("ANVIL_CASE {}",json!({"call":call,"response":result}));
+                    }
+                }
+            )*
+        }
+        pub enum Runtime {
+            $($variant($module::Handle),)*
+        }
+        pub(crate) fn is_cloud(name:&str)->bool {
+            [$($name),*].contains(&name)
+        }
+        pub(crate) fn scope(provider:&str,task:&str)->Option<Scope> {
+            if let Some(scope) = universal_scope(task) {return Some(scope);}
+            match provider {
+                "aws"=>aws::task_spec(task).map(|spec|spec.scope),
+                $($name=>$module::task_spec(task).map(|spec|spec.scope),)*
+                _=>None,
+            }
+        }
+        impl Runtime {
+            pub(crate) async fn prepared(provider:&str, settings:&Value)->ProtocolResult<Self> {
+                if settings["provider"] != provider {
+                    return Err("native cloud settings do not match the provider".into());
+                }
+                match provider {
+                    $($name => Ok(Self::$variant(<$module::Handle as Driver>::prepared(settings).await?)),)*
+                    _ => Err("unknown provider".into()),
+                }
+            }
+            async fn operation(&self,operation:&str,project_id:Option<&str>)->ProtocolResult<Value>{
+                match self {
+                    $(Self::$variant(session)=> Driver::operation(session,operation,project_id).await,)*
+                }
+            }
+            pub async fn task(&self,call:&Invocation)->TaskResult {
+                match self {
+                    $(Self::$variant(session)=>$module::dispatch(call,session).await,)*
+                }.unwrap_or_else(|error|TaskResult::failure(call,error.to_string()))
+            }
+        }
+        impl Cloud {
+            fn configure(&mut self,target:&Value,include:Option<&[String]>,exclude:Option<&[String]>) -> ProtocolResult<(Policy,bool)> {
+                match self.provider.name.as_str() {
+                    $($name if $module::Handle::MODES.contains(&self.provider.mode.as_str()) =>
+                        {
+                            let policy=<$module::Handle as Driver>::configure(self,target,include,exclude)?;
+                            for task in target["tasks"].as_array().into_iter().flatten() {
+                                if let Some(spec)=$module::task_spec(task["name"].as_str().unwrap_or_default()) {
+                                    (spec.validate)(target,task)?;
+                                }
+                            }
+                            Ok((policy, $module::Handle::ALLOW_EMPTY))
+                        },)*
+                    _ => Err("unsupported native cloud provider mode".into()),
+                }
+            }
+            fn check_filters(&self)->ProtocolResult<()> {
+                match self.provider.name.as_str() {
+                    $($name => <$module::Handle as Driver>::check_filters(self),)*
+                    _=>Err("unknown provider".into()),
+                }
+            }
+            pub async fn auth(&self)->Value {
+                match self.provider.name.as_str() {
+                    $($name => <$module::Handle as Driver>::auth(self).await,)*
+                    _=>json!({"status":"error","message":"unknown provider"}),
+                }
+            }
+            pub async fn resolve(&self)->ProtocolResult<(Runtime,Vec<ScopedTarget>)> {
+                match self.provider.name.as_str() {
+                    $($name => {
+                        let session=<$module::Handle as Driver>::open(self).await?;
+                        let targets=Driver::targets(&session,self).await?;
+                        Ok((Runtime::$variant(session),targets))
+                    },)*
+                    _=>Err("unknown provider".into()),
+                }
+            }
+        }
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/providers.rs"));
 
 impl Cloud {
     pub fn parse(
@@ -98,104 +266,8 @@ impl Cloud {
         exclude: Option<&[String]>,
     ) -> ProtocolResult<Self> {
         let mut plan: Self = serde_json::from_value(target.clone())?;
+        let ((allowed, default), allow_empty) = plan.configure(target, include, exclude)?;
         let options = &plan.provider.options;
-        let (allowed, default): (&[&str], &str) =
-            match (plan.provider.name.as_str(), plan.provider.mode.as_str()) {
-                ("github", "organizations" | "repositories") => {
-                    plan.organization_tasks = github::validate(&plan, target)?;
-                    (github::OPTIONS, "global")
-                }
-                ("gitlab", "groups" | "projects") => {
-                    plan.discover = plan.include.is_none();
-                    gitlab::validate(&plan)?;
-                    (gitlab::OPTIONS, "global")
-                }
-                ("cloudflare", "accounts" | "zones") => {
-                    plan.discover = plan.include.is_none();
-                    cloudflare::validate(&plan, target)?;
-                    (cloudflare::OPTIONS, "global")
-                }
-                ("jfrogartifactory", "instance") => {
-                    artifactory::validate(&plan, target)?;
-                    plan.discover = plan.include.is_none();
-                    (&["url", "token_env"], "global")
-                }
-                ("pagerduty", "account") => {
-                    if include.is_some()
-                        || exclude.is_some()
-                        || plan.include.is_some()
-                        || plan.exclude.is_some()
-                        || (!plan.regions.is_empty() && plan.regions != ["global"])
-                    {
-                        return Err("PagerDuty requires global and no target filters".into());
-                    }
-                    pagerduty::validate(target)?;
-                    (pagerduty::OPTIONS, "global")
-                }
-                ("datadog", "organization") => {
-                    if plan.include.is_some()
-                        || plan.exclude.is_some()
-                        || include.is_some()
-                        || exclude.is_some()
-                        || (!plan.regions.is_empty() && plan.regions != ["global"])
-                    {
-                        return Err("Datadog requires global and no target filters".into());
-                    }
-                    if let Settings::Datadog(settings) = plan.settings()? {
-                        settings.validate_settings()?;
-                    }
-                    for task in target["tasks"].as_array().into_iter().flatten() {
-                        let name = task["name"].as_str().unwrap_or_default();
-                        let field = |key: &str| {
-                            task["metadata"]
-                                .get(key)
-                                .or_else(|| target["metadata"].get(key))
-                        };
-                        if name == "disable_user"
-                            || (name == "list_user" && field("users").is_some())
-                        {
-                            let users = field("users").and_then(Value::as_array);
-                            if users.is_none_or(|items| {
-                                items.is_empty()
-                                    || items.iter().any(|item| {
-                                        item.as_str().is_none_or(|text| text.trim().is_empty())
-                                    })
-                            }) {
-                                return Err(
-                                    format!("{name} requires nonempty metadata.users").into()
-                                );
-                            }
-                        }
-                        if matches!(name, "list_user" | "list_monitor" | "list_dashboard")
-                            && field("max_results")
-                                .is_some_and(|count| count.as_u64().unwrap_or_default() == 0)
-                        {
-                            return Err(
-                                format!("{name} requires a positive metadata.max_results").into()
-                            );
-                        }
-                    }
-                    (&["site", "api_key_env", "app_key_env"], "global")
-                }
-                ("gcp", "projects") => {
-                    plan.discover = plan.include.is_none();
-                    (&["quota_project_id", "credentials_path"], "us-central1")
-                }
-                ("azure", mode @ ("subscriptions" | "tenant")) => {
-                    plan.discover = mode == "tenant";
-                    if !plan.discover && plan.include.as_ref().is_none_or(Vec::is_empty) {
-                        return Err("Azure subscriptions requires include".into());
-                    }
-                    if options.get("client_secret").is_some() != options.get("tenant_id").is_some()
-                        || options.get("client_secret").is_some()
-                            && options.get("client_id").is_none()
-                    {
-                        return Err("Azure client_secret requires tenant_id and client_id".into());
-                    }
-                    (&["tenant_id", "client_id", "client_secret"], "eastus")
-                }
-                _ => return Err("unsupported native cloud provider mode".into()),
-            };
         if let Some(map) = options.as_object() {
             for (key, value) in map {
                 if !allowed.contains(&key.as_str())
@@ -226,9 +298,7 @@ impl Cloud {
             }
             if let Some(filter) = include {
                 ids.retain(|id| filter.contains(id));
-                if ids.is_empty()
-                    && !matches!(plan.provider.name.as_str(), "gitlab" | "jfrogartifactory")
-                {
+                if ids.is_empty() && !allow_empty {
                     return Err("no configured target matches --include".into());
                 }
             }
@@ -236,147 +306,19 @@ impl Cloud {
         if plan.include.is_some() && plan.exclude.is_some() {
             return Err("include and exclude are mutually exclusive".into());
         }
-        if plan.provider.name == "cloudflare" {
-            cloudflare::validate_ids(&plan)?;
-        }
-        if plan.provider.name == "gitlab" {
-            gitlab::validate(&plan)?;
-        }
+        plan.check_filters()?;
         Ok(plan)
     }
 
-    fn settings(&self) -> ProtocolResult<Settings> {
-        let options = &self.provider.options;
-        let site = options["site"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| std::env::var("DD_SITE").ok())
-            .unwrap_or_else(|| "datadoghq.com".into());
-        Ok(serde_json::from_value(if self.provider.name == "gcp" {
-            json!({"provider":"gcp","quota_project_id":options["quota_project_id"]})
-        } else {
-            json!({"provider":"datadog","site":site.trim().to_ascii_lowercase(),
-                "api_key_env":options["api_key_env"].as_str().unwrap_or("DD_API_KEY"),
-                "app_key_env":options["app_key_env"].as_str().unwrap_or("DD_APP_KEY")})
-        })?)
-    }
-
-    async fn open(&self) -> ProtocolResult<Runtime> {
-        if self.provider.name == "jfrogartifactory" {
-            return Ok(Runtime::Artifactory(
-                artifactory::Session::open(self).await?,
-            ));
-        }
-        if self.provider.name == "pagerduty" {
-            return Ok(Runtime::PagerDuty(
-                pagerduty::Session::new(&self.provider.options).await?,
-            ));
-        }
-        if self.provider.name == "gitlab" {
-            let client = gitlab::Client::new(&self.provider.options).await?;
-            client.authenticate().await?;
-            return Ok(Runtime::Gitlab(client));
-        }
-        if self.provider.name == "github" {
-            return Ok(Runtime::Github(Box::new(
-                github::Client::new(&self.provider.options).await?,
-            )));
-        }
-        if self.provider.name == "cloudflare" {
-            return Ok(Runtime::Cloudflare(
-                cloudflare::Client::new(&self.provider.options).await?,
-            ));
-        }
-        if self.provider.name == "azure" {
-            return Ok(Runtime::Azure(
-                azure::Session::login(&self.provider.options).await?,
-            ));
-        }
-        let session = self.settings()?.open(&self.provider.name).await?;
-        if let Session::Datadog(client) = &session {
-            client.validate().await?;
-        }
-        Ok(Runtime::Cloud(session))
-    }
-
-    pub async fn auth(&self) -> Value {
-        if self.provider.name == "pagerduty" {
-            return pagerduty::auth(self).await;
-        }
-        if self.provider.name == "jfrogartifactory" {
-            return artifactory::auth(self).await;
-        }
-        let source = if self.provider.name == "gcp" {
-            "deferred"
-        } else {
-            "native"
-        };
-        let error = if source == "deferred" {
-            None
-        } else {
-            self.open().await.err().map(|error| error.to_string())
-        };
-        let success_message = match self.provider.name.as_str() {
-            "gcp" => "GCP authentication is validated at runtime.",
-            "github" => "GitHub token configured. Access is verified on the first request.",
-            _ => "Authenticated successfully.",
-        };
-        json!({"target":self.name,"source":source,"status":if error.is_some() {"error"} else {"success"},
-            "message":error.unwrap_or_else(||success_message.into())})
-    }
-
-    pub async fn resolve(&self) -> ProtocolResult<(Runtime, Vec<ScopedTarget>)> {
-        let session = self.open().await?;
-        if let Runtime::Artifactory(_) = &session {
-            let target = ScopedTarget {
-                id: self.name.clone(),
-                name: self.name.clone(),
-                kind: "instance".into(),
-                regions: self.regions.clone(),
-                metadata: Default::default(),
-            };
-            return Ok((session, vec![target]));
-        }
-        if let Runtime::PagerDuty(client) = &session {
-            let target = client.target(self);
-            return Ok((session, vec![target]));
-        }
-        if let Runtime::Github(client) = &session {
-            let targets = client.resolve(self).await?;
-            return Ok((session, targets));
-        }
-        if let Runtime::Gitlab(client) = &session {
-            let targets = client.resolve(self).await?;
-            return Ok((session, targets));
-        }
-        if let Runtime::Cloudflare(client) = &session {
-            let targets = client.resolve(self).await?;
-            return Ok((session, targets));
-        }
-        if self.provider.name == "datadog" {
-            let settings = self.settings()?;
-            let Settings::Datadog(dd) = settings else {
-                unreachable!()
-            };
-            let target = ScopedTarget {
-                id: self.name.clone(),
-                name: self.name.clone(),
-                kind: "organization".into(),
-                regions: self.regions.clone(),
-                metadata: serde_json::from_value(
-                    json!({"datadog_organization":self.name,"datadog_site":dd.site}),
-                )?,
-            };
-            return Ok((session, vec![target]));
-        }
-        let azure = self.provider.name == "azure";
+    async fn locations(
+        &self,
+        azure: bool,
+        list: impl AsyncFnOnce() -> ProtocolResult<Vec<Value>>,
+        regions: impl AsyncFn(&str) -> ProtocolResult<Vec<Value>>,
+    ) -> ProtocolResult<Vec<ScopedTarget>> {
         let mut ids = BTreeMap::new();
         if self.discover {
-            let rows = match &session {
-                Runtime::Cloud(Session::Gcp(client)) => client.projects().await?,
-                Runtime::Azure(client) => client.subscriptions().await?,
-                _ => unreachable!(),
-            };
+            let rows = list().await?;
             for row in rows {
                 if let Some(id) = row[if azure { "subscriptionId" } else { "projectId" }]
                     .as_str()
@@ -406,11 +348,7 @@ impl Cloud {
                 continue;
             }
             let regions = if self.regions.iter().any(|region| is_region_selector(region)) {
-                let rows = match &session {
-                    Runtime::Cloud(Session::Gcp(client)) => client.regions(&id).await?,
-                    Runtime::Azure(client) => client.locations(&id).await?,
-                    _ => unreachable!(),
-                };
+                let rows = regions(&id).await?;
                 let available = rows
                     .iter()
                     .filter_map(|row| {
@@ -440,6 +378,6 @@ impl Cloud {
                 regions,
             });
         }
-        Ok((session, targets))
+        Ok(targets)
     }
 }

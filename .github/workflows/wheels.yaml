@@ -199,6 +199,9 @@ jobs:
         shell: bash
         env:
           ENGINE_NAME: ${{ matrix.executable }}
+          # Reuse release dependencies for the SDK parity harness. Keep the
+          # installed archive binaries in rust/target/release untouched.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/dist/cargo
         run: |
           # Tests and Python launchers look here. Only the fixture plugin comes from Cargo.
           suffix="${ENGINE_NAME#anvil-rust-engine}"

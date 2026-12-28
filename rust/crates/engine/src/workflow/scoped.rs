@@ -17,7 +17,7 @@ use super::{
 use crate::providers::aws::{Account, AwsPlan, AwsRuntime, RegionalSession};
 
 #[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Scope {
+pub(crate) enum Scope {
     #[default]
     Region,
     Target,

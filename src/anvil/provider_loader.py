@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.metadata import EntryPoint, entry_points
@@ -171,3 +172,12 @@ def load_provider(provider_name: str) -> Provider:
         kind=ComponentKind.PROVIDER, catalog=_provider_catalog(), error_type=ValueError
     )
     return resolver.load(provider_name)
+
+
+def prepared_factory(provider_name: str) -> Callable[[], Provider] | None:
+    """Look up the optional preparation hook on the selected stock package."""
+    rows = _provider_catalog().inventory.get(provider_name, ())
+    if len(rows) != 1 or rows[0].source.origin != ComponentOrigin.STOCK:
+        return None
+    module = importlib.import_module(f"{_STOCK_PROVIDER_PACKAGE}.{provider_name}")
+    return getattr(module, "create_rust_provider_instance", None)

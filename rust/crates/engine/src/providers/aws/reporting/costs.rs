@@ -94,7 +94,7 @@ fn cents(amount: f64) -> f64 {
     format!("{amount:.2}").parse().expect("formatted float")
 }
 
-pub(super) async fn trails(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) async fn trails(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let include = call
         .metadata
         .get("include_cost")
@@ -193,7 +193,7 @@ fn score(values: &[Decimal], avg: Decimal) -> (i32, i32, &'static str) {
     };
     ((base + adjustment).min(100), adjustment, trend)
 }
-pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let accounts = accounts(call)?;
     let monthly = collect(session, &period(3), None).await;
     let mut signals = json!({});

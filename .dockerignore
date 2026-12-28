@@ -10,10 +10,16 @@
 !src/**
 
 !rust/
+rust/*
 !rust/Cargo.toml
 !rust/Cargo.lock
 !rust/crates/
 !rust/crates/**
 !rust/examples/
+rust/examples/*
 !rust/examples/noop-plugin/
 !rust/examples/noop-plugin/**
+
+**/__pycache__
+**/*.pyc
+**/target

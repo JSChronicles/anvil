@@ -120,8 +120,7 @@ fn finding(call: &Invocation, name: &str, arn: &str, runtime: &str, rule: &str) 
     })
 }
 
-pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let detect = call.task_name.starts_with("detect_");
+pub(super) async fn run(call: &Invocation, session: &RegionalSession,detect:bool) -> RunResult<TaskResult> {
     let include = rules(call, "runtimes", detect)?;
     let exclude = rules(call, "exclude_runtimes", false)?;
     let mut pages = session

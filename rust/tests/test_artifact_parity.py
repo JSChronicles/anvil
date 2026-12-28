@@ -14,6 +14,7 @@ import yaml
 
 from anvil import _rust_cloud, _rust_engine, _rust_provider, cli, runner
 from anvil._rust_engine import _find_executable
+from anvil.provider_loader import list_providers
 from anvil.providers.azure.provider import AzureSessionFactory
 from anvil.providers.cloudflare.session import CloudflareSessionFactory
 from anvil.providers.datadog.session import DatadogSessionFactory
@@ -187,13 +188,16 @@ def _configure_provider(
                 },
             }
         }
-    request.getfixturevalue("clouds")
     if provider == "azure":
+        request.getfixturevalue("clouds")
         return {
             "provider": {"name": "azure", "mode": "subscriptions"},
             "include": ["sub-a"],
             "regions": ["eastus"],
         }
+    if provider != "gcp":
+        pytest.skip(f"Missing offline scheduler fixture for {provider}")
+    request.getfixturevalue("clouds")
     credentials = tmp_path / "fixture-adc.json"
     credentials.write_text(
         json.dumps(
@@ -224,12 +228,15 @@ def _configure_provider(
     ("provider", "failure"),
     [
         (provider, failure)
-        for provider in ("aws", "azure", "datadog", "gcp")
+        for descriptor in list_providers()
+        if _rust_engine.supports_rust_scheduler(descriptor.name)
+        for provider in [descriptor.name]
         for failure in ("none", "task", "auth")
         if (provider, failure) != ("gcp", "auth")
     ],
 )
 def test_cli_artifacts_match_python(
+    record_property,
     provider: str,
     failure: str,
     request: pytest.FixtureRequest,
@@ -282,6 +289,7 @@ def test_cli_artifacts_match_python(
     parent = tmp_path / "results/workflow"
     previous: set[Path] = set()
     artifacts = {}
+    dispatched = {}
     for engine in ("python", "rust"):
         config.write_text(yaml.safe_dump(document), encoding="utf-8")
         assert _invoke(
@@ -305,6 +313,11 @@ def test_cli_artifacts_match_python(
         )
         capsys.readouterr()
         results_file = str(run / "results.jsonl")
+        dispatched[engine] = {
+            row["task_name"]
+            for row in map(json.loads, Path(results_file).read_bytes().splitlines())
+            if row["record_type"] == "task" and row.get("task_engine") == engine
+        }
         assert (
             _invoke(monkeypatch, "results", "--results-file", results_file, "--jsonl")
             == 0
@@ -333,6 +346,8 @@ def test_cli_artifacts_match_python(
             )
         artifacts[engine] = (records, query, rerun)
     assert artifacts["rust"] == artifacts["python"]
+    for name in dispatched["rust"] & dispatched["python"]:
+        record_property("native_comparison", f"task/{provider}/{name}")
 
 
 def test_mixed_aws_azure_and_cloudflare_run_and_rerun(

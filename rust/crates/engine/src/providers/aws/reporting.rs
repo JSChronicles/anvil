@@ -2,11 +2,11 @@
 use super::{Invocation, RegionalSession, RunResult, TaskResult, service_error};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-mod activity;
-mod context;
-mod costs;
-mod report;
-mod resources;
+pub(super) mod activity;
+pub(super) mod context;
+pub(super) mod costs;
+pub(super) mod report;
+pub(super) mod resources;
 
 fn accounts(call: &Invocation) -> RunResult<&[Value]> {
     let accounts = call
@@ -61,15 +61,4 @@ fn done(call: &Invocation, value: Value, action: String) -> RunResult<TaskResult
     let mut result = TaskResult::success(call, value);
     result.actions.push(action);
     Ok(result)
-}
-pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    match call.task_name.as_str() {
-        "list_non_org_cloudtrail" => costs::trails(call, session).await,
-        "inactive_account_context" => context::run(call, session).await,
-        "inactive_account_cost_signal" => costs::run(call, session).await,
-        "inactive_account_resource_signal" => resources::run(call, session).await,
-        "inactive_account_cloudtrail_signal" => activity::run(call, session).await,
-        "inactive_account_report" => report::run(call),
-        _ => Err("unsupported AWS task".into()),
-    }
 }

@@ -51,7 +51,7 @@ class ApiCalls(list[str]):
         return True
 
 
-def invoke(
+def invoke_target(
     config: Path, env: dict[str, str], engine: str, failed: bool = False
 ) -> dict:
     """Exercise the standalone Rust CLI and its explicit Python fallback."""
@@ -90,6 +90,17 @@ def invoke(
         task for entity in target["entities"] for task in entity["tasks"]
     ]
     assert records and all(task["task_engine"] == engine for task in records)
+    return target
+
+
+def invoke(
+    config: Path, env: dict[str, str], engine: str, failed: bool = False
+) -> dict:
+    """Extract comparable records from the single-region scenarios."""
+    target = invoke_target(config, env, engine, failed)
+    records = target["tasks"] + [
+        task for entity in target["entities"] for task in entity["tasks"]
+    ]
     return {
         task["task_name"]: {
             key: task[key] for key in ("result", "error", "actions", "status")
@@ -372,7 +383,10 @@ def operations(monkeypatch: pytest.MonkeyPatch) -> ApiCalls:
 
 
 def test_inventories(
-    workflow_config: Path, aws_environment: dict[str, str], operations: list[str]
+    record_property,
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    operations: list[str],
 ) -> None:
     """Match inventory rows, versions, actions, and SARIF data."""
     rules = {
@@ -407,6 +421,8 @@ def test_inventories(
         )
         results.append(rows)
     assert results[0] == results[1]
+    for name in rows:
+        record_property("native_comparison", f"task/aws/{name}")
 
 
 CLEANUP_CASES = {
@@ -474,6 +490,7 @@ def test_lost_cleanup_response(
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_cleanup(
+    record_property,
     workflow_config: Path,
     aws_environment: dict[str, str],
     operations: list[str],
@@ -555,6 +572,8 @@ def test_cleanup(
         )
         results.append(rows)
     assert results[0] == results[1]
+    for name in rows:
+        record_property("native_comparison", f"task/aws/{name}")
 
 
 @pytest.mark.parametrize(

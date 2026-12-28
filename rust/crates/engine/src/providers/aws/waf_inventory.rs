@@ -124,7 +124,7 @@ async fn acl_list(client: &Waf, scope: Scope) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 
-async fn cloudfront(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn cloudfront(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let client = session.client_in("us-east-1", aws_sdk_cloudfront::Client::new);
     let waf = session.client_in("us-east-1", Waf::new);
     let mut errors = Vec::new();
@@ -552,7 +552,7 @@ async fn amplify(session: &RegionalSession) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 
-async fn regional(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn regional(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
     let mut rows = Vec::new();
     let mut errors = Vec::new();
     let mut skipped = Vec::new();
@@ -701,11 +701,4 @@ async fn regional(call: &Invocation, session: &RegionalSession) -> RunResult<Tas
         vec![action],
         None,
     ))
-}
-pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    if call.task_name == "list_waf_cloudfront_resource" {
-        cloudfront(call, session).await
-    } else {
-        regional(call, session).await
-    }
 }

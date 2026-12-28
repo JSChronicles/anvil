@@ -374,8 +374,7 @@ async fn user(client: &Client, name: &str, dry: bool) -> RunResult<Option<usize>
     Ok(Some(count))
 }
 
-pub(super) async fn remove(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let roles = call.task_name == "remove_iam_role";
+pub(super) async fn remove(call: &Invocation, session: &RegionalSession,roles:bool) -> RunResult<TaskResult> {
     let kind = if roles { "role" } else { "user" };
     let names = selectors(call, &format!("{kind}s"))?;
     let key = format!("{kind}_name");

@@ -363,7 +363,7 @@ async fn groups(
     ))
 }
 
-pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn run(call: &Invocation, session: &RegionalSession,remove_users:bool) -> RunResult<TaskResult> {
     let region = match call
         .metadata
         .get("identity_center_region")
@@ -374,7 +374,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
             .ok_or("metadata.identity_center_region must be a string")?,
         None => &call.region,
     };
-    let filters = (call.task_name == "remove_idc_user")
+    let filters = remove_users
         .then(|| user_filters(call))
         .transpose()?;
     let admin = session.client_in(region, Client::new);
