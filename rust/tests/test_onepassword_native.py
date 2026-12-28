@@ -8,6 +8,7 @@ import shutil
 import subprocess
 
 import pytest
+from parity_artifacts import assert_provider_logs
 from test_aws_workflow import BINARY, ROOT, standalone_cli
 from test_discovery_parity import native_components, python_components
 from tests.providers import test_onepassword_provider as offline
@@ -58,7 +59,15 @@ fn main(){
 
 
 def native(
-    tmp_path, op, tasks, *, dry_run=True, mode="account", failed=False, **options
+    tmp_path,
+    op,
+    tasks,
+    *,
+    dry_run=True,
+    mode="account",
+    failed=False,
+    discovery_failed=False,
+    **options,
 ):
     binary = tmp_path / op.name
     shutil.copy2(op, binary)
@@ -80,7 +89,7 @@ def native(
         "--config-file",
         config.name,
     )
-    assert result.returncode == int(failed), result.stderr
+    assert result.returncode == int(failed or discovery_failed), result.stderr
     (log,) = (tmp_path / "results/local").glob("*/results.jsonl")
     for value in ("test-token", "secret"):
         assert value not in result.stderr + result.stdout + log.read_text(
@@ -91,7 +100,8 @@ def native(
         for r in map(json.loads, log.read_bytes().splitlines())
         if r["record_type"] == "task"
     ]
-    assert rows and all(
+    assert bool(rows) is not discovery_failed
+    assert all(
         r["provider_engine"] == r["task_engine"] == r["engine"] == "rust" for r in rows
     )
     return rows, (tmp_path / "calls").read_text().splitlines(), result.stderr
@@ -112,7 +122,7 @@ def test_account_parity(tmp_path, op, sdk_calls, dry_run, record_property, caplo
         if key.kind == "task" and key.owner == "1password"
     ]
     rows, calls, stderr = native(tmp_path, op, tasks, dry_run=dry_run)
-    caplog.set_level(logging.INFO, logger="anvil.providers")
+    caplog.set_level(logging.INFO, logger="anvil")
     result = run_multiple_targets(
         targets=[
             TargetDescriptor(
@@ -136,6 +146,8 @@ def test_account_parity(tmp_path, op, sdk_calls, dry_run, record_property, caplo
         assert row["actions"] == task.actions
         assert row["result"] == task.result
         record_property("native_comparison", f"task/1password/{task.task_name}")
+    for output in (stderr, caplog.text):
+        assert_provider_logs(output, "1password", "fixture", 1)
     messages = [
         record.getMessage()
         for record in caplog.records
@@ -180,12 +192,42 @@ def test_filtered_inventory(tmp_path, op, mode):
             "metadata": {"categories": ["LOGIN"], "tags": ["example"]},
         }
     ]
-    rows, calls, _ = native(tmp_path, op, tasks, mode=mode, exclude=["empty-vault"])
+    rows, calls, stderr = native(
+        tmp_path, op, tasks, mode=mode, exclude=["empty-vault"]
+    )
+    assert_provider_logs(
+        stderr, "1password", "fixture", 1, candidates=2 if mode == "vaults" else None
+    )
     (row,) = rows
     assert row["result"]["vault_ids"] == ["vault-id"]
     assert row["result"]["item_count"] == 1
     assert calls.count("vault list --format=json") == 1
     assert not any("empty-vault" in call for call in calls)
+
+
+def test_discovery_failure(tmp_path, op, sdk_calls, caplog):
+    """Unknown vaults fail during discovery after a successful auth check."""
+    tasks: list[dict[str, object]] = [{"name": "list_item"}]
+    _, _, stderr = native(
+        tmp_path, op, tasks, mode="vaults", exclude=["unknown"], discovery_failed=True
+    )
+    caplog.set_level(logging.INFO, logger="anvil")
+    result = run_multiple_targets(
+        targets=[
+            TargetDescriptor(
+                name="fixture", provider="1password", mode="vaults", tasks=tasks
+            )
+        ],
+        max_parallel_targets=1,
+        cli_dry_run=True,
+        cli_include=None,
+        cli_exclude=["unknown"],
+    )
+    assert result.has_target_failures
+    for output in (stderr, caplog.text):
+        assert_provider_logs(
+            output, "1password", "fixture", candidates=2, discovery_failed=True
+        )
 
 
 def test_no_selection_expansion(tmp_path, op):

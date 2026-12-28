@@ -26,7 +26,7 @@ use crate::providers::aws::{
     Account, AwsIdentity, AwsMode, AwsOptions, AwsPlan, AwsRuntime, OrganizationDiscoveryCache,
     RegionalSession, default_regions, is_account_id, is_management_alias, run_native_task,
 };
-use crate::providers::{Cloud, regions::is_region_selector};
+use crate::providers::{Cloud, ProviderLog, regions::is_region_selector};
 use dependencies::{DataReference, TaskGraph};
 pub(crate) use scoped::Scope;
 use workers::WorkerPool;
@@ -993,6 +993,11 @@ async fn validate_config(
 async fn authenticate(target: &Target) -> (ProtocolResult<AwsIdentity>, Value) {
     let auth_started_at = timestamp();
     let auth_started = Instant::now();
+    let log = ProviderLog {
+        target: &target.name,
+        provider: "aws",
+    };
+    log.auth_start();
     let profile = target
         .provider
         .options
@@ -1000,13 +1005,14 @@ async fn authenticate(target: &Target) -> (ProtocolResult<AwsIdentity>, Value) {
         .as_deref()
         .unwrap_or("default chain");
     anvil_task_contract::log(
-        "INFO",
+        "DEBUG",
         format_args!(
-            "Running auth check for target={} profile={profile}",
+            "AWS authentication for target={} profile={profile}",
             target.name
         ),
     );
     let identity = AwsIdentity::authenticate(&target.provider.options, &target.regions).await;
+    log.auth_end(identity.is_ok(), false);
     let service_error = identity
         .as_ref()
         .err()
@@ -1067,6 +1073,11 @@ async fn execute(
     };
     progress.emit("resolving", None);
     let resolution = Instant::now();
+    let log = ProviderLog {
+        target: &target.name,
+        provider: "aws",
+    };
+    log.discovery_start();
     match target.provider.mode {
         AwsMode::Organization => anvil_task_contract::log(
             "INFO",
@@ -1098,6 +1109,7 @@ async fn execute(
     let plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
+            log.discovery_end(None);
             return Ok((
                 false,
                 target_result(
@@ -1112,6 +1124,10 @@ async fn execute(
             ));
         }
     };
+    if let Some(count) = plan.discovered_count {
+        log.candidates(count);
+    }
+    log.discovery_end(Some(plan.accounts.len()));
     let organization_lock = plan
         .organization_key
         .as_ref()

@@ -112,8 +112,8 @@ def describe_auth_service_error(
 def auth_check(
     *, target_name: str, profile: str | None, auth_source: AuthSource
 ) -> AuthResult:
-    __LOGGER__.info(
-        f"Running auth check for target={target_name} profile={profile} auth_source={auth_source}"
+    __LOGGER__.debug(
+        f"AWS authentication for target={target_name} profile={profile} auth_source={auth_source}"
     )
 
     started_perf: int | float = time.perf_counter()

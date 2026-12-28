@@ -195,9 +195,14 @@ pub fn format_line(line: &str) -> Option<String> {
 
 #[track_caller]
 pub fn info(message: &str) {
+    event("INFO", message);
+}
+
+#[track_caller]
+pub fn event(level: &str, message: &str) {
     let source = std::panic::Location::caller();
     if let Some(text) = settings().render(Record {
-        level: "INFO".into(),
+        level: level.into(),
         message: message.into(),
         file: Some(source.file().into()),
         line: Some(source.line()),

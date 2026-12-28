@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from parity_artifacts import compare_logs, compare_runs
+from parity_artifacts import compare_log_fragments, compare_runs
 import test_aws_workflow
 import pytest
 import yaml
@@ -232,7 +232,7 @@ def test_reports(
             comparison, aws_environment, engine="python"
         )
         assert python.returncode == 0, python.stderr
-        compare_logs(
+        compare_log_fragments(
             result.stderr,
             python.stderr,
             "Collected inactive-account context",

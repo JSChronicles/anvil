@@ -5,6 +5,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from parity_artifacts import assert_provider_logs
+
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "rust/target/release" / ("anvil.exe" if os.name == "nt" else "anvil")
 
@@ -59,12 +61,15 @@ def test_instance_validation(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert validate().returncode == 0
-    assert validate("--auth").returncode == 1
+    missing = validate("--auth")
+    assert missing.returncode == 1
+    assert_provider_logs(missing.stderr, "jfrogartifactory", "fixture", auth="failed")
     env["JFROG_FIXTURE"] = "fixture-secret"
     result = validate("--auth", "--include", "public")
     assert (
         result.returncode == 0 and "fixture-secret" not in result.stdout + result.stderr
     )
+    assert_provider_logs(result.stderr, "jfrogartifactory", "fixture")
     assert validate("--auth", "--exclude", "public").returncode == 1
     profile.write_text(
         '[providers.jfrogartifactory.fixture]\nurl="https://user:fixture-secret@example.invalid"\n',

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import inspect
+import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -13,6 +14,13 @@ from anvil.regions import ALL_REGION_SELECTOR, is_region_selector
 from anvil.results import ExecutionStatus
 
 _SECRET_FINGERPRINT_KEY = secrets.token_bytes(32)
+
+
+def log_discovery_candidates(target: TargetDescriptor, count: int) -> None:
+    """Report an enumerated population before include or exclude filtering."""
+    logging.getLogger(__name__).info(
+        f"Discovery candidates for target={target.name} provider={target.provider} count={count}"
+    )
 
 
 def secret_fingerprint(secret: str | None) -> str | None:

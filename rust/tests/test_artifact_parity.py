@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import yaml
+from parity_artifacts import assert_provider_logs
+from rich.console import ConsoleDimensions
 
 from anvil import _rust_cloud, _rust_engine, _rust_provider, cli, runner
 from anvil._rust_engine import _find_executable
@@ -250,6 +254,8 @@ def test_cli_artifacts_match_python(
     except FileNotFoundError:
         pytest.skip("build the Rust workflow executable first")
     monkeypatch.chdir(tmp_path)
+    # Keep Rich log messages on a single line even on narrow CI terminals.
+    monkeypatch.setattr("rich.console.Console.size", ConsoleDimensions(200, 40))
     settings = _configure_provider(provider, request, monkeypatch, tmp_path)
     task = {"id": "check", "name": "noop_fail" if failure == "task" else "noop"}
     if provider == "aws" and failure == "none":
@@ -290,6 +296,8 @@ def test_cli_artifacts_match_python(
     previous: set[Path] = set()
     artifacts = {}
     dispatched = {}
+    auth_outcome = "deferred" if provider == "gcp" else "passed"
+    candidates = 1 if provider == "aws" else None
     for engine in ("python", "rust"):
         config.write_text(yaml.safe_dump(document), encoding="utf-8")
         assert _invoke(
@@ -311,7 +319,15 @@ def test_cli_artifacts_match_python(
             has_target=failure != "auth",
             has_report=failure != "auth",
         )
-        capsys.readouterr()
+        output = capsys.readouterr().err
+        assert_provider_logs(
+            output,
+            provider,
+            "fixture",
+            None if failure == "auth" else 1,
+            candidates=candidates,
+            auth="failed" if failure == "auth" else auth_outcome,
+        )
         results_file = str(run / "results.jsonl")
         dispatched[engine] = {
             row["task_name"]
@@ -341,6 +357,14 @@ def test_cli_artifacts_match_python(
                 )
                 == 0
             )
+            assert_provider_logs(
+                capsys.readouterr().err,
+                provider,
+                "fixture",
+                1,
+                auth=auth_outcome,
+                candidates=candidates,
+            )
             rerun = _read_artifacts(
                 _latest_run(parent, previous), engine=engine, has_report=False
             )
@@ -348,6 +372,65 @@ def test_cli_artifacts_match_python(
     assert artifacts["rust"] == artifacts["python"]
     for name in dispatched["rust"] & dispatched["python"]:
         record_property("native_comparison", f"task/{provider}/{name}")
+
+
+@pytest.mark.parametrize("engine", ["rust", "python"])
+def test_singleton_provider_logs(tmp_path: Path, engine: str) -> None:
+    """Exercise both provider clients without making API calls."""
+    root = Path(__file__).resolve().parents[2]
+    cli_path = (
+        root / "rust/target/release" / ("anvil.exe" if os.name == "nt" else "anvil")
+    )
+    targets = [
+        {
+            "name": name,
+            "provider": {
+                "name": name,
+                "mode": mode,
+                "options": {"token_env": "TEST_ANVIL_TOKEN", **options},
+            },
+            "tasks": [{"name": "noop"}],
+        }
+        for name, mode, options in [
+            ("pagerduty", "account", {}),
+            (
+                "jfrogartifactory",
+                "instance",
+                {"url": "https://example.invalid/artifactory"},
+            ),
+        ]
+    ]
+    config = tmp_path / "singleton.yaml"
+    config.write_text(
+        yaml.safe_dump({"schema_version": 2, "targets": targets}), encoding="utf-8"
+    )
+    run = subprocess.run(
+        [
+            cli_path,
+            "run",
+            "--config-file",
+            config.name,
+            "--engine",
+            engine,
+            "--dry-run",
+        ],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "ANVIL_PYTHON": sys.executable
+            if engine == "python"
+            else str(tmp_path / "missing"),
+            "PYTHONPATH": str(root / "src"),
+            "TEST_ANVIL_TOKEN": "fixture-secret",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "fixture-secret" not in run.stderr + run.stdout
+    for name in ("pagerduty", "jfrogartifactory"):
+        assert_provider_logs(run.stderr, name, name, 1)
 
 
 def test_mixed_aws_azure_and_cloudflare_run_and_rerun(

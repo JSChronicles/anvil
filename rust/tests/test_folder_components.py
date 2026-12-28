@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from parity_artifacts import assert_provider_logs
 from test_aws_workflow import ACCOUNT, aws_environment  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -148,7 +149,9 @@ def test_edit_and_deploy(tmp_path: Path, folders: dict[str, str]) -> None:
 
     assert "Building" in run_cli(tmp_path, env, *args).stderr
     first = check(1)
-    assert "Building" not in run_cli(tmp_path, env, *args).stderr
+    cached = run_cli(tmp_path, env, *args)
+    assert "Building" not in cached.stderr
+    assert_provider_logs(cached.stderr, "localdemo", "fixture", 1, candidates=2)
     check(1)
     task = tmp_path / "providers/localdemo/tasks/inspect_device.rs"
     helper = task.with_name("_version.rs")

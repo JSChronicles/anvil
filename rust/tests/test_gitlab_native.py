@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from parity_artifacts import compare_logs
+from parity_artifacts import assert_provider_logs, compare_logs
 from test_aws_workflow import BINARY
 
 CLI = BINARY.with_name("anvil" + BINARY.suffix)
@@ -313,6 +313,9 @@ def test_gitlab_workflow(
     assert removal["planned_count"] == (2 if dry_run else 0)
     assert removal["removed_count"] == removal["failed_count"] == (0 if dry_run else 1)
     if compare_sdk:
+        for output in (run.stderr, python_run.stderr):
+            assert_provider_logs(output, "gitlab", "project", 1)
+            assert_provider_logs(output, "gitlab", "group", 1, candidates=2)
         compare_logs(
             run.stderr,
             python_run.stderr,

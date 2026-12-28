@@ -8,7 +8,7 @@ import pytest
 import test_aws_workflow as aws
 from botocore.serialize import RpcV2CBORSerializer
 from botocore.session import get_session
-from parity_artifacts import compare_logs
+from parity_artifacts import compare_log_fragments
 from test_native_aws_tasks import (
     ACCOUNT,
     GROUP,
@@ -356,14 +356,14 @@ def test_aws_log_levels(
         assert run.returncode == 0, run.stderr
         assert not run.stdout
         logs[engine] = run.stderr
-    compare_logs(
+    compare_log_fragments(
         logs["rust"],
         logs["python"],
         "Reading last-use details for IAM role fixture",
         f"Listing IAM users in account {ACCOUNT}",
         level="DEBUG",
     )
-    compare_logs(
+    compare_log_fragments(
         logs["rust"], logs["python"], "IAM user missing does not exist", level="WARNING"
     )
     quiet = run_cli(workflow_config, aws_environment, "rust", "--log-level", "ERROR")

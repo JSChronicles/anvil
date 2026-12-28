@@ -174,14 +174,22 @@ impl Driver for Handle {
             .await?
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| format!("Set {key} to a 1Password token"))?;
-        let mut handle = Self {
+        let handle = Self {
             op: executable::find().ok_or("1Password CLI (op) unavailable")?,
             token: Zeroizing::new(token.trim().to_owned()),
             selection: None,
         };
         handle.request(&["whoami", "--format=json"]).await?;
+        Ok(handle)
+    }
+
+    async fn select(
+        &mut self,
+        plan: &Cloud,
+        log: Option<&super::ProviderLog<'_>>,
+    ) -> ProtocolResult<()> {
         if let Some(ids) = &plan.include {
-            handle.selection = Some(
+            self.selection = Some(
                 ids.iter()
                     .map(|id| Vault {
                         id: id.clone(),
@@ -190,17 +198,23 @@ impl Driver for Handle {
                     .collect(),
             );
         } else if plan.provider.mode == "vaults" || plan.exclude.is_some() {
-            let mut vaults = handle.vaults().await?;
+            let mut vaults = self.vaults().await?;
+            if plan.provider.mode == "vaults"
+                && let Some(log) = log
+            {
+                log.candidates(vaults.len());
+            }
             if let Some(ids) = &plan.exclude {
                 if ids.iter().any(|id| !vaults.iter().any(|v| &v.id == id)) {
                     return Err("Unknown or inaccessible 1Password vault IDs".into());
                 }
                 vaults.retain(|v| !ids.contains(&v.id));
             }
-            handle.selection = Some(vaults);
+            self.selection = Some(vaults);
         }
-        Ok(handle)
+        Ok(())
     }
+
     async fn targets(&self, plan: &Cloud) -> ProtocolResult<Vec<ScopedTarget>> {
         let target = |id: &str, name: &str, kind: &str| ScopedTarget {
             id: id.into(),

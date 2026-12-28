@@ -314,6 +314,13 @@ and redirected output, which retain normal line-oriented logging. Use
 `--progress bar` to force the live display or `--progress off` to disable it.
 The table shows each target's effective dry-run setting as `true` or `false`.
 
+Python and Rust log the start and outcome of each target's authentication
+check. A deferred check means the provider validates credentials at runtime.
+During a run, discovery logs the number of execution targets selected after
+filtering. Providers that enumerate candidates also log the count before
+filtering. These events identify the target and provider without including
+credentials.
+
 ```yaml
 # orgs.yaml example
 schema_version: 2
@@ -700,10 +707,17 @@ the selected tests. Use `-v` to show the names of uncovered tasks.
   and the Python loaders.
 - Preflight checks use shipped provider examples. Scheduler checks compare
   task scope, dependencies, dry runs and partial failures with offline callbacks.
+  For every shared task, both schedulers must deliver the expected log levels,
+  messages and counts per execution target and region. Skipped callbacks must
+  emit nothing.
+- Each shared provider gets lifecycle logging checks. Offline drivers exercise
+  authentication failure, discovery failure and filtered selection. AWS uses
+  its own scheduler against a local API fixture.
 - Direct comparisons exercise both task implementations using local services,
   SDK doubles or the test-only Rust harness. They check structured results,
-  actions and errors. Logging checks compare levels and messages for selected
-  scenarios across both engines. Python fallback cannot count as native coverage.
+  actions and errors. The SDK harness compares log levels, messages and counts
+  separately for each task. Paired CLI runs compare diagnostics independently
+  of concurrent task order. Python fallback cannot count as native coverage.
 
 A new task gets discovery and scheduling checks automatically when both
 implementations exist. A new provider needs an example target for preflight.

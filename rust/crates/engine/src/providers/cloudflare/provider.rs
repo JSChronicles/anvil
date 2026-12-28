@@ -254,6 +254,9 @@ impl Client {
         if plan.include.is_none() {
             targets.sort_by(|left, right| left.id.cmp(&right.id));
         }
+        if plan.include.is_none() {
+            plan.diagnostics().candidates(targets.len());
+        }
         if let Some(exclude) = &plan.exclude {
             if exclude
                 .iter()

@@ -21,6 +21,7 @@ from anvil.providers.base import (
     ProviderPreparationCache,
     ProviderRegion,
     configured_or_default_regions,
+    log_discovery_candidates,
     narrow_include,
     validate_region_selectors,
     validate_string_options,
@@ -411,6 +412,7 @@ class GcpProvider:
 
         if target.include is None:
             projects = self._discover_projects(provider_options=target.provider_options)
+            log_discovery_candidates(target, len(projects))
             project_ids = self._filter_discovered_project_ids(
                 projects=projects, include=include, exclude=exclude
             )

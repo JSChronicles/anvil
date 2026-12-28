@@ -151,6 +151,7 @@ pub struct AwsPlan {
     partition: String,
     pub organization_key: Option<String>,
     pub accounts: Vec<Account>,
+    pub discovered_count: Option<usize>,
     pub configured_account: Option<Account>,
     pub regions: Vec<String>,
 }
@@ -250,6 +251,7 @@ impl AwsIdentity {
             caller_id,
             partition,
         } = self;
+        let mut discovered_count = None;
         let (accounts, configured_account, regions, organization_key) = match mode {
             AwsMode::Organization => {
                 let client = aws_sdk_organizations::Client::new(&base);
@@ -284,6 +286,7 @@ impl AwsIdentity {
                         discovery
                     })
                     .await?;
+                discovered_count = Some(discovery.accounts.len());
                 (
                     filter_accounts(
                         &discovery.accounts,
@@ -326,6 +329,7 @@ impl AwsIdentity {
             base,
             partition,
             organization_key,
+            discovered_count,
             accounts,
             configured_account,
             regions,

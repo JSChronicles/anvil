@@ -134,12 +134,22 @@ def native_rows():
             assert key not in rows
             rows[key] = row
     assert rows
-    events = [
-        json.loads(line.removeprefix("anvil-log "))
-        for line in run.stderr.splitlines()
-        if line.startswith("anvil-log ")
-    ]
-    return rows, Counter((event["level"], event["message"]) for event in events)
+    # The Rust harness runs one task at a time. Preserve task boundaries so
+    # diagnostics from one handler cannot compensate for a missing sibling log.
+    logs = {}
+    current = None
+    for line in run.stderr.splitlines():
+        if line.startswith("ANVIL_TASK "):
+            owner, name = line.removeprefix("ANVIL_TASK ").split("/")
+            current = Identity("task", owner, name)
+            assert current not in logs
+            logs[current] = Counter()
+        elif line.startswith("anvil-log "):
+            assert current is not None
+            event = json.loads(line.removeprefix("anvil-log "))
+            logs[current][event["level"], event["message"]] += 1
+    assert logs.keys() == rows.keys()
+    return rows, logs
 
 
 @pytest.fixture
@@ -246,6 +256,7 @@ def test_sdk_parity(native_rows, request, record_property, caplog):
         call = row["call"]
         session = request.getfixturevalue(key.owner + "_session")
         actions = ActionRecorder([])
+        caplog.clear()
         result = python_components()[key].load()(
             **{
                 k: call[k]
@@ -269,10 +280,11 @@ def test_sdk_parity(native_rows, request, record_property, caplog):
         assert native["result"] == result, key
         assert "redact-me" not in json.dumps(result)
         record_property("native_comparison", str(key))
-    python_logs = Counter(
-        (record.levelname, record.getMessage())
-        for record in caplog.records
-        if record.name.startswith("anvil.providers.")
-    )
-    assert python_logs
-    assert native_logs == python_logs
+        python_logs = Counter(
+            (record.levelname, record.getMessage())
+            for record in caplog.records
+            if record.name.startswith("anvil.providers.")
+        )
+        assert native_logs[key] == python_logs, key
+        record_property("sdk_task_logs", str(key))
+    assert any(native_logs.values())

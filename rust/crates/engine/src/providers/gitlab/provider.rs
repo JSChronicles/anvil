@@ -410,6 +410,9 @@ impl Client {
                 return Err(format!("duplicate GitLab canonical ID {id}").into());
             }
         }
+        if plan.include.is_none() {
+            plan.diagnostics().candidates(targets.len());
+        }
         if let Some(exclude) = &plan.exclude {
             for selector in exclude {
                 if !targets

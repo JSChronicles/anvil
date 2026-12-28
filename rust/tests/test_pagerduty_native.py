@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from parity_artifacts import assert_provider_logs
 
 from anvil.actions import ActionRecorder
 from anvil.providers.pagerduty.tasks import remove_user
@@ -77,6 +78,9 @@ def test_cleanup_parity(
     )
     result = invoke(tmp_path, "run", "--engine", "rust", "--dry-run", *args)
     assert result.returncode == 0, result.stderr
+    assert_provider_logs(missing.stderr, "pagerduty", "example", auth="failed")
+    assert_provider_logs(checked.stderr, "pagerduty", "example")
+    assert_provider_logs(result.stderr, "pagerduty", "example", 1)
     (log,) = (tmp_path / "results/example").glob("*/results.jsonl")
     assert b"fixture-secret" not in log.read_bytes()
     row = next(

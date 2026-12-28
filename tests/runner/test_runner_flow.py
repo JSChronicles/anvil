@@ -486,7 +486,7 @@ def test_run_prepared_target_passes_opaque_preflight_to_provider(monkeypatch):
     assert provider.close_calls == 1
 
 
-def test_run_prepared_target_converts_provider_resolution_errors():
+def test_run_prepared_target_converts_provider_resolution_errors(caplog):
     provider = _Provider(fail_resolution=True)
     target = _target()
     prepared = PreparedTarget(
@@ -501,6 +501,10 @@ def test_run_prepared_target_converts_provider_resolution_errors():
 
     outcome = run_prepared_target(prepared_target=prepared)
 
+    assert (
+        f"Discovery failed for target={target.name} provider={target.provider}"
+        in caplog.messages
+    )
     assert outcome.target_result.error == "resolution failed"
     assert outcome.target_result.entities == []
     assert provider.close_calls == 1

@@ -249,6 +249,7 @@ class GitLabProvider:
         recorder = BenchmarkRecorder(data=benchmark)
         with recorder.phase(f"gitlab_resolve_{target.mode}_seconds"):
             resources = self._target_resolver.resolve(
+                target=target,
                 mode=target.mode,
                 include=include,
                 exclude=exclude,

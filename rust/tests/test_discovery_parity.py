@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
 from argparse import Namespace
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -18,6 +20,7 @@ import pytest
 import test_aws_workflow as aws
 import test_native_aws_tasks as simulated
 from test_native_html import parts
+from parity_artifacts import assert_provider_logs
 
 import yaml
 from anvil import _rust_provider, cli, runner
@@ -26,7 +29,16 @@ from anvil.execution_context import ExecutionContext
 from anvil.processor_loader import discover_processors, load_completed_run_context
 from anvil.processor_validation import validate_processors
 from anvil.provider_loader import discover_providers, load_provider
-from anvil.providers.base import ExecutionTarget, Provider, validate_provider_contract
+from anvil.providers.base import (
+    ExecutionTarget,
+    Provider,
+    ProviderAuthResult,
+    ProviderExecutionPlan,
+    ProviderPreparation,
+    log_discovery_candidates,
+    validate_provider_contract,
+)
+from anvil.results import ExecutionStatus
 from anvil.task_loader import (
     TaskConfigError,
     TaskDiscoveryResult,
@@ -158,6 +170,8 @@ def test_contract(component: Identity, record_property) -> None:
     record_property("native", native)
     if native and descriptor is not None and component.kind == "task":
         record_property("shared_task", str(component))
+    if native and descriptor is not None and component.kind == "provider":
+        record_property("shared_provider", str(component))
     if descriptor is None or not native:
         language = "Python" if descriptor is None else "Rust"
         record_property("missing_counterpart", f"{language} {component}")
@@ -423,17 +437,25 @@ def test_build_discovery_tracks_changes(tmp_path: Path) -> None:
         assert "omega" not in text and "sample_report" not in text
 
 
-def shared_tasks():
-    return sorted(
-        key
-        for key in native_components().intersection(python_components())
-        if key.kind == "task"
+def offline_runtime(**kwargs):
+    return SimpleNamespace(
+        build_session=lambda **kw: kw["region"],
+        record_region_outcome=lambda **kw: None,
+        close=lambda: None,
     )
 
 
-@pytest.mark.parametrize("task", shared_tasks(), ids=str)
+def shared_components(kind: str) -> list[Identity]:
+    return sorted(
+        key
+        for key in native_components().intersection(python_components())
+        if key.kind == kind
+    )
+
+
+@pytest.mark.parametrize("task", shared_components("task"), ids=str)
 @pytest.mark.parametrize("fail", [False, True], ids=["preview", "partial-failure"])
-def test_scheduler_parity(task, fail, monkeypatch, record_property):
+def test_scheduler_parity(task, fail, monkeypatch, record_property, caplog):
     """Execute the two real schedulers with a deterministic offline task adapter.
 
     This checks scheduling and Python worker routing separately from native SDK behavior.
@@ -471,23 +493,22 @@ def test_scheduler_parity(task, fail, monkeypatch, record_property):
         else None
     )
 
-    def prepare(**kwargs):
-        return SimpleNamespace(
-            build_session=lambda **kw: kw["region"],
-            record_region_outcome=lambda **kw: None,
-            close=lambda: None,
-        )
-
     provider = SimpleNamespace(
-        prepare_execution_runtime=prepare,
-        prepare_configured_target_runtime=prepare,
+        prepare_execution_runtime=offline_runtime,
+        prepare_configured_target_runtime=offline_runtime,
         metadata=load_provider(owner).metadata,
     )
 
+    logger = logging.getLogger("anvil.parity.task")
+    caplog.set_level(logging.INFO, logger=logger.name)
+
     def probe(task_id):
         def run(*, provider, execution_target_id, region, dry_run, actions, **kwargs):
+            coordinate = f"{task}/{task_id}/{execution_target_id}/{region}"
+            logger.info("Running %s", coordinate)
             actions.record(f"{task_id}/{execution_target_id}/{region}")
             if fail and task_id == "primary" and execution_target_id != "second":
+                logger.error("Failed %s", coordinate)
                 raise RuntimeError("offline failure")
             return {
                 "provider": provider,
@@ -499,6 +520,7 @@ def test_scheduler_parity(task, fail, monkeypatch, record_property):
         return run
 
     def execute(rust):
+        caplog.clear()
         context = ExecutionContext(
             regions=regions,
             dry_run=not fail,
@@ -548,6 +570,7 @@ def test_scheduler_parity(task, fail, monkeypatch, record_property):
             TaskScope.CONFIGURED_TARGET: 1,
         }[scope]
         assert len(rows) == 2 * count
+        expected_logs = Counter()
         for name, task_id, region, status, actions, data, error, _, engine in rows:
             failed = fail and name != "second"
             expected = (
@@ -559,6 +582,10 @@ def test_scheduler_parity(task, fail, monkeypatch, record_property):
             if status == "skipped":
                 assert engine is None and not actions
             else:
+                coordinate = f"{task}/{task_id}/{name}/{region}"
+                expected_logs["INFO", f"Running {coordinate}"] += 1
+                if status == "error":
+                    expected_logs["ERROR", f"Failed {coordinate}"] += 1
                 assert engine == "python"
                 assert actions == [f"{task_id}/{name}/{region}"]
                 if status == "success":
@@ -570,10 +597,132 @@ def test_scheduler_parity(task, fail, monkeypatch, record_property):
                     }
                 else:
                     assert error and "offline failure" in error
-        return rows
+        logs = Counter(
+            (r.levelname, r.getMessage())
+            for r in caplog.records
+            if r.name == logger.name
+        )
+        assert logs == expected_logs
+        return rows, logs
 
     assert execute(False) == execute(True)
     record_property("scheduler_failure" if fail else "scheduler_preview", str(task))
+
+
+@pytest.fixture(scope="module")
+def native_provider_logs():
+    """Capture one Rust test build for every provider using the cloud driver."""
+    run = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--release",
+            "--locked",
+            "--offline",
+            "--workspace",
+            "--manifest-path",
+            "rust/Cargo.toml",
+            "provider_log_parity",
+            "--",
+            "--ignored",
+            "--nocapture",
+        ],
+        cwd=aws.ROOT,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env={**os.environ, "ANVIL_LOG_EVENTS": "1"},
+    )
+    assert run.returncode == 0, run.stderr
+    events = [
+        json.loads(line.removeprefix("anvil-log "))
+        for line in run.stderr.splitlines()
+        if line.startswith("anvil-log ")
+    ]
+    assert events
+    return "\n".join(f"{e['level']} {e['message']}" for e in events)
+
+
+@pytest.mark.parametrize("identity", shared_components("provider"), ids=str)
+def test_provider_log_parity(identity, request, monkeypatch, caplog, record_property):
+    """Compare the two lifecycle implementations without requiring credentials."""
+    owner = identity.name
+    if owner == "aws":
+        # AWS has its own scheduler. Exercise it against the local Organizations API.
+        config = request.getfixturevalue("workflow_config")
+        env = request.getfixturevalue("aws_environment")
+        aws.set_tasks(config, [{"name": "count_vpc"}])
+        for engine in ("python", "rust"):
+            run = simulated.run_cli(config, env, engine)
+            assert run.returncode == 0, run.stderr
+            assert_provider_logs(run.stderr, owner, "rust-aws-mixed", 1, candidates=1)
+    else:
+        native = request.getfixturevalue("native_provider_logs")
+        caplog.set_level(logging.INFO, logger="anvil")
+
+        def resolve(*, target, **kwargs):
+            if target.name == "unavailable":
+                raise RuntimeError("private-discovery-detail")
+            log_discovery_candidates(target, 2)
+            return ProviderExecutionPlan(
+                execution_targets=[
+                    ExecutionTarget(
+                        id="one",
+                        name="one",
+                        type="entity",
+                        provider=owner,
+                        regions=["global"],
+                    )
+                ]
+            )
+
+        provider = SimpleNamespace(
+            metadata=load_provider(owner).metadata,
+            resolve_target_filters=lambda **kw: (None, None),
+            validate_target=lambda target: None,
+            auth_cache_key=lambda target: None,
+            auth_check=lambda target: ProviderAuthResult(
+                status=ExecutionStatus.ERROR
+                if target.name == "denied"
+                else ExecutionStatus.SUCCESS,
+                source="offline",
+                message="private-auth-detail",
+            ),
+            prepare_target=lambda **kw: ProviderPreparation(),
+            resolve_execution_targets=resolve,
+            prepare_execution_runtime=offline_runtime,
+            close=lambda: None,
+        )
+        monkeypatch.setattr(runner, "_load_provider", lambda name: provider)
+        result = runner.run_multiple_targets(
+            targets=[
+                TargetDescriptor(
+                    name=name,
+                    provider=owner,
+                    mode="offline",
+                    regions=["global"],
+                    tasks=[],
+                )
+                for name in ("denied", "unavailable", "filtered")
+            ],
+            max_parallel_targets=1,
+            cli_dry_run=True,
+            cli_include=None,
+            cli_exclude=None,
+        )
+        assert {r.target_name: r.has_errors for r in result.target_results} == {
+            "unavailable": True,
+            "filtered": False,
+        }
+        for output in (native, caplog.text):
+            assert_provider_logs(output, owner, "denied", auth="failed")
+            assert_provider_logs(output, owner, "unavailable", discovery_failed=True)
+            assert_provider_logs(output, owner, "filtered", 1, candidates=2)
+            assert (
+                "private-auth-detail" not in output
+                and "private-discovery-detail" not in output
+            )
+    record_property("provider_logs", str(identity))
 
 
 @cache
@@ -586,7 +735,7 @@ def example_targets():
     return targets
 
 
-@pytest.mark.parametrize("task", shared_tasks(), ids=str)
+@pytest.mark.parametrize("task", shared_components("task"), ids=str)
 def test_offline_preflight(task, tmp_path, monkeypatch, record_property):
     """Resolve a provider target through Python and the Python-free native CLI."""
     monkeypatch.delenv("ANVIL_CLI_NATIVE", raising=False)
