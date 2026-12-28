@@ -11,7 +11,7 @@ on:
         type: string
         required: true
       unit-only:
-        description: "Keep lint and Rust tests here when wheels.yaml tests the installed archives"
+        description: "Run Linux lint and unit tests while wheels.yaml tests the release platforms"
         type: boolean
         default: false
 
@@ -23,17 +23,74 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      wheels: ${{ steps.changes.outputs.wheels }}
+      runners: ${{ steps.changes.outputs.runners }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        if: ${{ !inputs.unit-only && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Select packaging and test jobs
+        id: changes
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT: ${{ inputs.unit-only && 'publish' || github.event_name }}
+        run: |
+          wheels=false
+          case "$EVENT" in
+            pull_request)
+              # Compare the PR head with its merge base, including deletions.
+              git diff --quiet --no-renames "$BASE...$HEAD_SHA" -- \
+                src rust 'examples/*-aws-inactive-account-report.yaml' \
+                'scripts/install-anvil.*' scripts/bundle_rust_wheel.py scripts/smoke_test_wheel.py \
+                pyproject.toml uv.lock .github/workflows/{rust,wheels,publish}.yaml || wheels=true
+              ;;
+            push)
+              # Seed distribution caches on dependency changes. Build conservatively
+              # when the old commit is unavailable (new branch or force push).
+              git diff --quiet --no-renames "$BASE" "$HEAD_SHA" -- rust/Cargo.lock \
+                ':(glob)rust/**/Cargo.toml' .github/workflows/{rust,wheels}.yaml || wheels=true
+              ;;
+          esac
+          echo "wheels=$wheels" >> "$GITHUB_OUTPUT"
+          # Windows and Apple Silicon run the same suites in their packaging jobs.
+          # Linux still needs host Clippy and unit tests outside manylinux.
+          # Publish calls the wheel workflow separately with archive tests enabled.
+          if [[ "$wheels" == true || "$EVENT" == publish ]]; then
+            echo 'runners=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runners=["ubuntu-latest","macos-26","windows-latest"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  distributions:
+    needs: plan
+    if: needs.plan.outputs.wheels == 'true'
+    uses: ./.github/workflows/wheels.yaml
+    with:
+      ref: ${{ github.sha }}
+      test-archives: false
+      host-tests: true
+
   rust_matrix:
+    needs: plan
     name: Rust (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: ${{ matrix.runner == 'windows-latest' && 120 || 75 }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-latest, windows-latest]
+        runner: ${{ fromJSON(needs.plan.outputs.runners) }}
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: "26.0"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -56,6 +113,8 @@ jobs:
         with:
           prefix-key: ${{ runner.os == 'Windows' && 'v1-rust-long-paths' || 'v0-rust' }}
           workspaces: rust
+          shared-key: rust_matrix
+          cache-bin: false
           save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/rust' }}
 
       - name: Run Clippy
@@ -81,13 +140,20 @@ jobs:
   rust:
     name: rust
     if: always()
-    needs: rust_matrix
+    needs: [plan, rust_matrix, distributions]
     runs-on: ubuntu-latest
     steps:
       - name: Require all Rust checks to pass
         env:
+          PLAN: ${{ needs.plan.result }}
+          WHEELS: ${{ needs.plan.outputs.wheels }}
+          PACKAGES: ${{ needs.distributions.result }}
           MATRIX_RESULT: ${{ needs.rust_matrix.result }}
         run: |
+          [[ "$PLAN" == success ]]
+          if [[ "$WHEELS" == true ]]; then
+            [[ "$PACKAGES" == success ]]
+          fi
           if [[ "$MATRIX_RESULT" != "success" ]]; then
             echo "::error::Rust matrix result: $MATRIX_RESULT"
             exit 1

@@ -6,7 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const OPTIONS: [&str; 3] = ["site", "api_key_env", "app_key_env"];
+pub(super) struct Profile {
+    fields: &'static [&'static str],
+    pub python_auth: fn(&Value) -> Option<&'static str>,
+}
+include!(concat!(env!("OUT_DIR"), "/profiles.rs"));
 
 fn read(path: &Path) -> Result<toml::Table> {
     let source = match fs::read_to_string(path) {
@@ -108,37 +112,12 @@ pub fn resolve(jobs: &mut [(PathBuf, Value)]) -> Result<()> {
     let mut profiles = std::collections::HashMap::new();
     for (_, config) in jobs {
         for target in config["targets"].as_array_mut().ok_or("missing targets")? {
-            let (provider, allowed): (&str, &[&str]) = match target["provider"]["name"].as_str() {
-                Some("github") => (
-                    "github",
-                    &[
-                        "api_url",
-                        "api_version",
-                        "token_env",
-                        "app_id",
-                        "private_key_env",
-                        "private_key_path",
-                    ],
-                ),
-                Some("pagerduty") => (
-                    "pagerduty",
-                    &[
-                        "api_url",
-                        "auth_type",
-                        "from_email",
-                        "subdomain",
-                        "token_env",
-                    ],
-                ),
-                Some("jfrogartifactory") => ("jfrogartifactory", &["url", "token_env"]),
-                Some("datadog") => ("datadog", &OPTIONS),
-                Some("gitlab") => ("gitlab", &["url", "auth_type", "token_env", "ca_cert_path"]),
-                Some("cloudflare") => (
-                    "cloudflare",
-                    &["api_token_env", "api_key_env", "api_email_env", "base_url"],
-                ),
-                _ => continue,
+            let Some((provider, profile)) =
+                profile(target["provider"]["name"].as_str().unwrap_or_default())
+            else {
+                continue;
             };
+            let allowed = profile.fields;
             let options = &mut target["provider"]["options"];
             if options.is_null() {
                 *options = Value::Object(Map::new());

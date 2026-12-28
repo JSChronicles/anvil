@@ -3,13 +3,15 @@
 import json
 import os
 import subprocess
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from test_aws_workflow import BINARY
+from test_aws_workflow import BINARY, ROOT
+from parity_artifacts import compare_runs
 
 CLI = BINARY.with_name("anvil" + BINARY.suffix)
 ACCOUNT = "a" * 32
@@ -17,7 +19,7 @@ ZONE = "b" * 32
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
+def test_cloudflare_workflow(record_property, tmp_path: Path, dry_run: bool) -> None:
     """Test filtered discovery, both credential types and partial failures."""
     deletes = []
     requests = []
@@ -25,6 +27,7 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
     class Fixture(BaseHTTPRequestHandler):
         def respond(self, body: dict, status: int = 200) -> None:
             self.send_response(status)
+            self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps(body).encode())
 
@@ -82,8 +85,8 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
             self.respond(
                 {
                     "success": True,
-                    "result": result,
-                    "result_info": {"total_pages": pages},
+                    "result": result if page <= pages else [],
+                    "result_info": {"page": page, "total_pages": pages},
                 }
             )
 
@@ -166,6 +169,36 @@ def test_cloudflare_workflow(tmp_path: Path, dry_run: bool) -> None:
                 text=True,
                 timeout=25,
             )
+            if dry_run:
+                (tmp_path / "comparison.yaml").write_bytes(
+                    (tmp_path / "cf.yaml").read_bytes()
+                )
+                python = subprocess.run(
+                    [
+                        CLI,
+                        "run",
+                        "--config-file",
+                        "comparison.yaml",
+                        "--engine",
+                        "python",
+                        "--dry-run",
+                    ],
+                    cwd=tmp_path,
+                    env={
+                        **env,
+                        "ANVIL_PYTHON": sys.executable,
+                        "PYTHONPATH": str(ROOT / "src"),
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                assert python.returncode == 0, python.stderr
+                compare_runs(
+                    next((tmp_path / "results/cf").iterdir()),
+                    next((tmp_path / "results/comparison").iterdir()),
+                    record_property,
+                )
         finally:
             server.shutdown()
             thread.join()

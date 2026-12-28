@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 use super::dependencies::TaskGraph;
 use super::scoped::{Scope, ScopedExecution};
 use super::{Task, timestamp};
-use crate::providers::{Cloud, ScopedTarget, native_cloud};
+use crate::providers::{Cloud, Runtime, ScopedTarget};
 
 #[derive(Deserialize)]
 struct Plan {
@@ -30,7 +30,7 @@ struct Plan {
     max_parallel_regions: usize,
     #[serde(default)]
     native_tasks: HashMap<String, bool>,
-    native_settings: Option<native_cloud::Settings>,
+    native_settings: Option<Value>,
     #[serde(default)]
     notify_coordinate_complete: bool,
 }
@@ -184,6 +184,7 @@ pub async fn run() -> ProtocolResult<()> {
             },
             async |_, target, _, invocation, dependencies| {
                 if let Some(settings) = &plan.native_settings
+                    && super::scope(&plan.provider, &invocation.task_name).is_some()
                     && let Some(validate_inputs) = plan.native_tasks.get(&invocation.task_id)
                 {
                     if *validate_inputs {
@@ -196,21 +197,13 @@ pub async fn run() -> ProtocolResult<()> {
                     }
                     let session = native_session
                         .get_or_init(|| async {
-                            settings
-                                .open(&plan.provider).await
+                            Runtime::prepared(&plan.provider,settings).await
                                 .map_err(|error| error.to_string())
                         })
                         .await;
                     let result = match session {
-                        Ok(_) if invocation.task_name == "noop" => TaskResult::success(
-                            &invocation,
-                            json!({
-                                "message": "noop",
-                                "execution_target_id": invocation.execution_target_id,
-                                "dry_run": invocation.dry_run,
-                            }),
-                        ),
-                        Ok(session) => session.run(&invocation).await,
+                        Ok(_) if super::is_universal(&invocation.task_name) => super::universal_task(&invocation),
+                        Ok(session) => session.task(&invocation).await,
                         Err(error) => return (TaskResult::failure(&invocation, error.clone()), None),
                     };
                     return (result, Some("rust"));
@@ -298,7 +291,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
         .tasks
         .iter()
         .map(|task| {
-            if matches!(task.name.as_str(), "noop" | "noop_fail")
+            if super::is_universal(&task.name)
                 || (session.is_some() && !executables.contains_key(&task.name))
             {
                 return Ok(None);
@@ -323,21 +316,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
         scopes: &plan
             .tasks
             .iter()
-            .map(|task| {
-                if (plan.provider == "jfrogartifactory"
-                    && matches!(
-                        task.name.as_str(),
-                        "list_repository" | "list_artifact" | "list_build" | "list_permission"
-                    ))
-                    || plan.provider == "azure"
-                        && (task.name == "count_resource_groups"
-                            || task.name.starts_with("list_waf_"))
-                {
-                    Scope::Target
-                } else {
-                    Scope::Region
-                }
-            })
+            .map(|task| super::scope(&plan.provider, &task.name).unwrap_or_default())
             .collect::<Vec<_>>(),
         metadata: &metadata,
         max_workers: plan.max_workers,
@@ -383,7 +362,7 @@ pub async fn run_extensions() -> ProtocolResult<()> {
             |_, _, _| {},
             async |index, _, _, invocation, _| match &pools[index] {
                 Some(pool) => (pool.run(&invocation).await, Some("external")),
-                None if matches!(invocation.task_name.as_str(), "noop" | "noop_fail") => {
+                None if super::is_universal(&invocation.task_name) => {
                     (super::universal_task(&invocation), Some("rust"))
                 }
                 None => (

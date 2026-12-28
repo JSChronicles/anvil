@@ -16,18 +16,13 @@ mod dependencies;
 mod html;
 mod runtime;
 mod sarif;
-pub const REPORTS: &[&str] = &[
-    "html_report",
-    "iam_roles_report",
-    "iam_users_report",
-    "inactive_account_html_report",
-    "non_org_cloudtrail_html_report",
-    "r53_domain_billing_report",
-    "s3_storage_report",
-    "sarif_report",
-    "sso_permissions_report",
-    "waf_dashboard",
-];
+type Render =
+    fn(&mut std::io::BufWriter<fs::File>, Vec<Value>, &Value, &Value, &Path) -> Result<()>;
+include!(concat!(env!("OUT_DIR"), "/processors.rs"));
+
+pub fn has_processor(name: &str) -> bool {
+    PROCESSORS.iter().any(|(key, _, _)| *key == name)
+}
 pub use runtime::{process_existing, run_all};
 
 #[derive(Clone, Debug, Serialize)]
@@ -200,25 +195,6 @@ pub fn find<'a>(
     Ok(first)
 }
 
-pub fn operation(prepare: bool) -> Result<()> {
-    let entries = discover()?;
-    if prepare {
-        let request: Value = serde_json::from_reader(io::stdin().lock())?;
-        let item = entries
-            .iter()
-            .find(|component| {
-                request["path"]
-                    .as_str()
-                    .is_some_and(|requested_path| component.path == Path::new(requested_path))
-            })
-            .ok_or("component is no longer installed")?;
-        serde_json::to_writer(io::stdout().lock(), &item.executable()?)?;
-    } else {
-        serde_json::to_writer(io::stdout().lock(), &entries)?;
-    }
-    Ok(())
-}
-
 /// Export the same folder layout with only executables, without overwriting an installation.
 pub fn export(directory: &Path) -> Result<()> {
     let entries = discover()?;
@@ -281,6 +257,7 @@ pub(crate) use inventory::catalog;
 pub struct Programs {
     // Classify only executables we compiled from trusted Rust sources.
     pub(crate) compiled: HashSet<PathBuf>,
+    pub(crate) components: Vec<Component>,
     pub python: Option<std::ffi::OsString>,
     pub python_path: Option<std::ffi::OsString>,
     pub dependency_seconds: f64,
@@ -314,17 +291,12 @@ impl<'a> Plan<'a> {
             let provider = target["provider"]["name"]
                 .as_str()
                 .ok_or("missing provider")?;
-            // GitHub App signing, netrc and gh credentials still use PyGithub.
-            if provider == "github" && needs_auth {
-                let options = &target["provider"]["options"];
-                let implicit = options.get("token_env").is_none()
-                    && !["GITHUB_TOKEN", "GH_TOKEN"]
-                        .iter()
-                        .any(|key| env::var(key).is_ok_and(|setting| !setting.trim().is_empty()));
-                if options.get("app_id").is_some() || implicit {
-                    adapters.insert(index);
-                    missing.get_or_insert_with(|| "GitHub requires GITHUB_TOKEN, GH_TOKEN, token_env or Python authentication".into());
-                }
+            if needs_auth
+                && let Some((_, profile)) = crate::profiles::profile(provider)
+                && let Some(reason) = (profile.python_auth)(&target["provider"]["options"])
+            {
+                adapters.insert(index);
+                missing.get_or_insert_with(|| reason.to_owned());
             }
             if provider == "aws" {
                 if !matches!(
@@ -375,7 +347,7 @@ impl<'a> Plan<'a> {
             for spec in target["post_run"].as_array().into_iter().flatten() {
                 let name = spec["processor"].as_str().ok_or("missing processor")?;
                 if let Some(component) = find(all, "processor", "", name)? {
-                    if REPORTS.contains(&name) {
+                    if has_processor(name) {
                         return Err(format!("cannot replace standard {name} processor").into());
                     }
                     components.push(("", component));
@@ -412,9 +384,49 @@ impl Programs {
                 if component.source {
                     programs.compiled.insert(program.clone());
                 }
+                // A universal component can be selected by several providers.
+                if !programs.components.iter().any(|c| c.path == program) {
+                    programs.components.push(Component {
+                        path: program.clone(),
+                        ..component.clone()
+                    });
+                }
                 map.insert(component.name.clone(), program);
             }
         }
         Ok(programs)
     }
+}
+
+/// Pass selected executables to the Python scheduler in the existing command
+/// handoff. Never compile unrelated files or ask Python to rescan a trusted root.
+pub fn prepare_python(command: &mut std::process::Command, args: &Value) -> Result<()> {
+    command.env_remove("ANVIL_CLI_COMPONENTS");
+    command.env("ANVIL_CLI_TASKS", serde_json::to_string(inventory::TASKS)?);
+    let Some(paths) = args["config_file"].as_array() else {
+        return Ok(());
+    };
+    let all = discover()?;
+    if all.is_empty() {
+        return Ok(());
+    }
+    let mut selected = BTreeMap::new();
+    for path in paths {
+        let config =
+            crate::standalone::load(Path::new(path.as_str().ok_or("invalid config path")?))?;
+        for (_, component) in Plan::resolve(&config, &all, false)?.components {
+            selected.insert(component.path.clone(), component.clone());
+        }
+    }
+    let prepared = selected
+        .into_values()
+        .map(|component| {
+            Ok(Component {
+                path: component.executable()?,
+                ..component.clone()
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    command.env("ANVIL_CLI_COMPONENTS", serde_json::to_string(&prepared)?);
+    Ok(())
 }

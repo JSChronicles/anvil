@@ -18,3 +18,10 @@ def __getattr__(name: str) -> Any:
         }[name]
 
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def create_rust_provider_instance() -> Any:
+    """Prepare this provider for the Rust scheduler."""
+    from anvil.providers.azure.provider import AzureProvider
+
+    return AzureProvider()

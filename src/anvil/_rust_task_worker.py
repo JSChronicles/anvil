@@ -120,14 +120,13 @@ def _aws_task(name: str) -> Callable[..., object]:
     )
 
 
-def worker(task_names: list[str] | None = None) -> None:
+def worker(task_names: list[str]) -> None:
     """Serve supported AWS tasks through the shared task protocol."""
     from anvil.actions import ActionRecorder
-    from anvil.providers.tasks.noop import run as noop
     from anvil.results import TaskResult, WireTaskResult
     from anvil.task_errors import TaskExecutionError
 
-    supported = {"noop", *(task_names or [])}
+    supported = set(task_names)
 
     def invoke(invocation: Invocation) -> dict[str, object]:
         actions: list[str] = []
@@ -150,8 +149,8 @@ def worker(task_names: list[str] | None = None) -> None:
                     else TaskResult.from_wire(cast("WireTaskResult", payload))
                 )
             with redirect_stdout(sys.stderr):
-                if invocation["task_name"] == "noop":
-                    run = noop
+                run = _aws_task(invocation["task_name"])
+                if "aws_session" not in invocation:
                     scoped_session = nullcontext({"region": invocation["region"]})
                 else:
                     wire_options = invocation["aws_session"]
@@ -162,7 +161,6 @@ def worker(task_names: list[str] | None = None) -> None:
                         role_session_name=wire_options["role_session_name"],
                         external_id=wire_options["external_id"],
                     )
-                    run = _aws_task(invocation["task_name"])
                     runtime = _aws_runtime(
                         invocation["execution_target_id"],
                         wire_options.get("bootstrap_region") or invocation["region"],

@@ -473,11 +473,11 @@ async fn remove(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
     Ok(finish(call, result, actions, failure))
 }
 
-pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    if call.task_name == "list_sso_permission_assignment" {
-        inventory(call, session, &session.client(Client::new)).await
-    } else {
-        let region = option(call, "identity_center_region")?.unwrap_or(&call.region);
-        remove(call, &session.client_in(region, Client::new)).await
-    }
+
+pub(super) async fn list(call: &Invocation,session:&RegionalSession)->RunResult<TaskResult>{
+  inventory(call, session, &session.client(Client::new)).await
+}
+pub(super) async fn cleanup(call:&Invocation,session:&RegionalSession)->RunResult<TaskResult>{
+ let region = option(call, "identity_center_region")?.unwrap_or(&call.region);
+ remove(call, &session.client_in(region, Client::new)).await
 }

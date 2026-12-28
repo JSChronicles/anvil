@@ -42,7 +42,7 @@ percent-encoding = "2"
 aws-sdk-ec2 = "1"
 aws-sdk-organizations = "1"
 aws-sdk-sts = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 octocrab = { version = "0.55.6", default-features = false, features = ["default-client", "rustls", "rustls-aws-lc-rs", "rustls-webpki-tokio", "timeout"] }
 globset = "0.4"
@@ -51,7 +51,7 @@ reqwest = { version = "0.13", default-features = false, features = ["form", "jso
 serde.workspace = true
 serde_json.workspace = true
 serde-saphyr = "3"
-tokio = { version = "1", features = ["macros", "rt", "sync", "io-std", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "io-std", "io-util", "process", "time"] }
 aws-sdk-route53domains = "1"
 aws-sdk-cloudfront = "1"
 aws-sdk-wafv2 = "1"

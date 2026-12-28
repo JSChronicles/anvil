@@ -1,7 +1,6 @@
 mod benchmark;
 mod credentials;
 mod providers;
-mod task_plugins;
 mod workflow;
 
 use std::collections::HashSet;
@@ -44,13 +43,6 @@ async fn main() -> RunResult<()> {
                     .await
                     .map_err(|error| error.to_string().into());
             }
-            "aws-task-names" if options.is_empty() => {
-                let names: Vec<_> = anvil_task_contract::aws_tasks()
-                    .chain(["noop", "noop_fail"])
-                    .collect();
-                serde_json::to_writer(io::stdout().lock(), &names)?;
-                return Ok(());
-            }
             "run" => return workflow::run(options, false).await,
             "validate" => return workflow::validate(options, false).await,
             "check-auth" => return workflow::validate(options, true).await,
@@ -59,7 +51,6 @@ async fn main() -> RunResult<()> {
             "provider-operation" if options.is_empty() => {
                 return providers::native_cloud::operation().await;
             }
-            "register-task-plugin" => return task_plugins::register(options),
             "benchmark-workflow" => {
                 wait_for_benchmark_controller()?;
                 return workflow::run(options, true).await;

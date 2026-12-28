@@ -12,6 +12,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from parity_artifacts import compare_runs
 from test_aws_workflow import BINARY, ROOT
 
 CLI = BINARY.with_name("anvil" + BINARY.suffix)
@@ -46,7 +47,26 @@ def github(tmp_path: Path) -> Iterator[list[str]]:
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, data: object, status: int = 200) -> None:
+            if isinstance(data, list):
+                for item in data:
+                    if "login" in item:
+                        item.update(id=None, name=None, email=None)
+                    if "slug" in item:
+                        item.update(
+                            name=None,
+                            description=None,
+                            privacy=None,
+                            url=f"http://127.0.0.1:{server.server_port}/api/v3/orgs/example/teams/engineering",
+                        )
             self.send_response(status)
+            if (
+                self.path.startswith("/api/v3/orgs/example/members")
+                and "page=2" not in self.path
+            ):
+                self.send_header(
+                    "Link",
+                    f'<http://127.0.0.1:{server.server_port}/api/v3/orgs/example/members?page=2>; rel="next"',
+                )
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
@@ -82,7 +102,10 @@ def github(tmp_path: Path) -> Iterator[list[str]]:
                         "omit": True,
                     }
                 )
-            elif path == "/repos/example/project/branches/feature%2Ftest/protection":
+            elif path in {
+                "/repos/example/project/branches/feature%2Ftest/protection",
+                "/repos/example/project/branches/feature/test/protection",
+            }:
                 self.reply({"message": "not protected"}, 404)
             elif path == "/repos/example/project/rulesets":
                 assert query["includes_parents"] == ["false"]
@@ -97,7 +120,7 @@ def github(tmp_path: Path) -> Iterator[list[str]]:
             elif path == "/orgs/example/teams":
                 self.reply([{"id": 2, "slug": "engineering", "ignore": False}])
             elif path == "/orgs/example/members":
-                page = int(query["page"][0])
+                page = int(query.get("page", ["1"])[0])
                 self.reply(
                     [{"login": f"member{member_index}"} for member_index in range(100)]
                     if page == 1
@@ -174,7 +197,7 @@ def target(name: str, tasks: list[str], **metadata: object) -> dict:
     }
 
 
-def test_native_github(tmp_path: Path, github: list[str]) -> None:
+def test_native_github(record_property, tmp_path: Path, github: list[str]) -> None:
     """Verify all native tasks, bounded pagination, and public result fields."""
     audits = [
         "audit_repo_security_settings",
@@ -226,6 +249,20 @@ def test_native_github(tmp_path: Path, github: list[str]) -> None:
         "unmatched_members": ["unknown"],
     }
     assert github.count("/orgs/example/members") == 2
+    (tmp_path / "comparison.yaml").write_bytes((tmp_path / "example.yaml").read_bytes())
+    invoke(
+        tmp_path,
+        "run",
+        "--config-file",
+        "comparison.yaml",
+        "--dry-run",
+        "--engine",
+        "python",
+        python=True,
+    )
+    compare_runs(
+        results, next((tmp_path / "results/comparison").iterdir()), record_property
+    )
     assert tasks["list_team_member"]["memberships"] == [
         {"team": {"id": 2, "slug": "engineering"}, "member": {"login": "Alex"}}
     ]
@@ -344,7 +381,7 @@ def test_direct_repository(tmp_path: Path, github: list[str]) -> None:
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_native_search_and_removal(
-    tmp_path: Path, github: list[str], dry_run: bool
+    record_property, tmp_path: Path, github: list[str], dry_run: bool
 ) -> None:
     """Exercise the remaining four native GitHub tasks against the fixture."""
     org = target(
@@ -379,6 +416,24 @@ def test_native_search_and_removal(
     deletes = [path for path in github if path.startswith("DELETE")]
     assert len(deletes) == (0 if dry_run else 3)
     records = next((tmp_path / "results/remaining").iterdir()) / "targets"
+    (tmp_path / "comparison.yaml").write_bytes(
+        (tmp_path / "remaining.yaml").read_bytes()
+    )
+    invoke(
+        tmp_path,
+        "run",
+        "--config-file",
+        "comparison.yaml",
+        "--engine",
+        "python",
+        *(["--dry-run"] if dry_run else []),
+        python=True,
+    )
+    compare_runs(
+        records.parent,
+        next((tmp_path / "results/comparison").iterdir()),
+        record_property,
+    )
     for file in records.glob("*.json"):
         entity = json.loads(file.read_bytes())["entities"][0]
         for task in entity["tasks"]:

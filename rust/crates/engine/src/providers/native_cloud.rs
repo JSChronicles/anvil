@@ -3,78 +3,34 @@
 use std::io;
 use std::time::Duration;
 
-use anvil_task_contract::{Invocation, ProtocolResult, TaskResult, read_message, write_message};
+use anvil_task_contract::{ProtocolResult, read_message, write_message};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{datadog, gcp};
+use super::Runtime;
 
-#[derive(Deserialize)]
-#[serde(tag = "provider", rename_all = "snake_case")]
-pub(crate) enum Settings {
-    Datadog(datadog::Settings),
-    Gcp(gcp::Settings),
-}
-
-pub(crate) enum Session {
-    Datadog(datadog::Session),
-    Gcp(gcp::Session),
-}
-
-impl Settings {
-    pub(crate) async fn open(&self, provider: &str) -> ProtocolResult<Session> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        match self {
-            Self::Datadog(settings) if provider == "datadog" => {
-                Ok(Session::Datadog(settings.open(client).await?))
-            }
-            Self::Gcp(settings) if provider == "gcp" => Ok(Session::Gcp(settings.open(client)?)),
-            _ => Err("native cloud settings do not match the provider".into()),
-        }
-    }
-}
-
-impl Session {
-    pub(crate) async fn run(&self, task: &Invocation) -> TaskResult {
-        match self {
-            Self::Datadog(session) => session.run(task).await,
-            Self::Gcp(session) => session.run(task).await,
-        }
-    }
+pub(super) fn client() -> ProtocolResult<Client> {
+    Ok(Client::builder()
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
 }
 
 #[derive(Deserialize)]
 struct Operation {
     provider: String,
-    settings: Settings,
+    settings: Value,
     operation: String,
     project_id: Option<String>,
 }
 
 impl Operation {
     async fn run(&self) -> ProtocolResult<Value> {
-        match (
-            self.settings.open(&self.provider).await?,
-            self.operation.as_str(),
-        ) {
-            (Session::Datadog(session), "auth") => {
-                session.validate().await?;
-                Ok(Value::Null)
-            }
-            (Session::Gcp(session), "projects") => Ok(json!(session.projects().await?)),
-            (Session::Gcp(session), "regions") => {
-                let project_id = self
-                    .project_id
-                    .as_deref()
-                    .ok_or("GCP regions require a project ID")?;
-                Ok(json!(session.regions(project_id).await?))
-            }
-            _ => Err("unsupported native cloud provider operation".into()),
-        }
+        Runtime::prepared(&self.provider, &self.settings)
+            .await?
+            .operation(&self.operation, self.project_id.as_deref())
+            .await
     }
 }
 

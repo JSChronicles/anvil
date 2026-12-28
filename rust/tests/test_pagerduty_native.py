@@ -44,7 +44,9 @@ def invoke(
         ("https://custom.invalid:8443", "bearer"),
     ],
 )
-def test_cleanup_parity(tmp_path: Path, origin: str, auth: str) -> None:
+def test_cleanup_parity(
+    record_property, tmp_path: Path, origin: str, auth: str
+) -> None:
     """Compare planned removals and action order without contacting PagerDuty."""
     (tmp_path / "anvil.toml").write_text(
         f'[providers.pagerduty.demo]\ntoken_env="FIXTURE_TOKEN"\napi_url="{origin}/"\nauth_type="{auth}"\nsubdomain="Acme"\n',
@@ -97,6 +99,7 @@ def test_cleanup_parity(tmp_path: Path, origin: str, auth: str) -> None:
     )
     assert row["result"] == expected and row["actions"] == actions.actions
     assert row["task_engine"] == row["provider_engine"] == "rust"
+    record_property("native_comparison", "task/pagerduty/" + row["task_name"])
     assert row["entity_metadata"] == {
         "pagerduty_account": "acme",
         "pagerduty_api_url": origin,

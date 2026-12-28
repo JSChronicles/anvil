@@ -121,7 +121,7 @@ def expect(message: str) -> None:
 def main() -> None:
     """Select the baseline runner or persistent worker."""
     if sys.argv[1:] == ["worker"]:
-        worker()
+        worker(["noop"])
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", type=int)

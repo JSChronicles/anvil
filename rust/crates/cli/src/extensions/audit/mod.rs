@@ -185,18 +185,10 @@ fn collect(targets: Vec<Value>, task_name: &str) -> (Vec<Inventory>, Vec<Value>,
 pub(super) fn render(
     writer: &mut impl Write,
     processor: &str,
+    task: &str,
     targets: Vec<Value>,
     metadata: &Value,
 ) -> Result<Sidecars> {
-    let task = match processor {
-        "iam_roles_report" => "list_iam_role",
-        "iam_users_report" => "list_iam_user",
-        "s3_storage_report" => "list_storage_lens_usage",
-        "r53_domain_billing_report" => "list_route53_domain",
-        "sso_permissions_report" => "list_sso_permission_assignment",
-        "waf_dashboard" => "waf_dashboard",
-        _ => return Err("unknown built-in processor".into()),
-    };
     let now = Utc::now();
     let generated = now.to_rfc3339_opts(SecondsFormat::Micros, false);
     let (inventory, errors, found) = collect(targets, task);

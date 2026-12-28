@@ -9,7 +9,7 @@ import pytest
 
 from anvil import result_query
 from anvil._cli_launcher import _find_frontend
-from anvil._rust_catalog import select_tasks, task_listing
+from anvil.cli import _select_task_descriptors, _print_grouped_listing
 from anvil.descriptors import LoadedConfig, TargetDescriptor
 from anvil.task_loader import discover_tasks
 
@@ -21,16 +21,22 @@ def native_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANVIL_CLI_NATIVE", "1")
 
 
-def test_task_catalog_uses_discovered_descriptors() -> None:
+def test_task_catalog_uses_discovered_descriptors(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     tasks = discover_tasks().tasks
     expected = [task for task in tasks if task.name == "noop"]
     assert expected
-    assert select_tasks(tasks, ["noop", "noop"]) == expected
-    listing = task_listing(tasks)
+    assert (
+        _select_task_descriptors(descriptors=tasks, task_names=["noop", "noop"])
+        == expected
+    )
+    _print_grouped_listing(label="tasks", descriptors=tasks)
+    listing = capsys.readouterr().out
     assert listing is not None and listing.startswith("Available tasks:\n")
     assert "  - noop\n" in listing
     with pytest.raises(ValueError, match=r"Unknown task\(s\): xyz, abc\."):
-        select_tasks(tasks, ["xyz", "abc"])
+        _select_task_descriptors(descriptors=tasks, task_names=["xyz", "abc"])
 
 
 def test_results_native_filter_honors_limit_before_invalid_line(

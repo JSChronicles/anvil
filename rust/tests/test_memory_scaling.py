@@ -63,7 +63,7 @@ def test_memory_scaling(tmp_path: Path, aws_environment: dict[str, str]) -> None
                 ]
                 print(root.name, flush=True)
                 try:
-                    metrics = profile(command, root, env)
+                    metrics = profile(command, root, env, require_cpu=False)
                 except RuntimeError:
                     for result_path in root.glob("results/scale/*/targets/*.json"):
                         report = json.loads(result_path.read_text(encoding="utf-8"))

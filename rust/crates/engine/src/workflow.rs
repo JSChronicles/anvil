@@ -27,9 +27,8 @@ use crate::providers::aws::{
     RegionalSession, default_regions, is_account_id, is_management_alias, run_native_task,
 };
 use crate::providers::{Cloud, regions::is_region_selector};
-use crate::task_plugins::registered_executable;
 use dependencies::{DataReference, TaskGraph};
-use scoped::Scope;
+pub(crate) use scoped::Scope;
 use workers::WorkerPool;
 
 const USAGE: &str = "run --config-file PATH [--include ACCOUNT ... | --exclude ACCOUNT ...] [--dry-run] [--python EXECUTABLE] [--task-executable TASK_ID=PATH]...";
@@ -244,27 +243,13 @@ enum Backend {
     Executable(String),
 }
 
-fn standard_backend(name: &str) -> Option<Backend> {
-    match name {
-        name if anvil_task_contract::aws_tasks().any(|task_name| task_name == name) => {
-            Some(Backend::Rust)
-        }
-        "noop" => Some(Backend::Python),
-        _ => None,
-    }
-}
-
-pub fn is_standard_task(name: &str) -> bool {
-    standard_backend(name).is_some()
-}
-
 impl Task {
     fn id(&self) -> &str {
         self.id.as_deref().unwrap_or(&self.name)
     }
 
     fn backend(&self, options: &Options<'_>) -> ProtocolResult<Backend> {
-        if matches!(self.name.as_str(), "noop" | "noop_fail")
+        if is_universal(&self.name)
             && (options.python.is_none() || !options.python_tasks.is_empty())
             && !options.python_tasks.contains(self.name.as_str())
             && !options.executables.contains_key(self.id())
@@ -274,20 +259,20 @@ impl Task {
         if let Some(&path) = options.executables.get(self.id()) {
             return Ok(Backend::Executable(path.to_owned()));
         }
-        if let Some(backend) = standard_backend(&self.name) {
-            return Ok(backend);
+        if crate::providers::aws::task_spec(&self.name).is_some() {
+            return Ok(Backend::Rust);
+        }
+        if is_universal(&self.name) {
+            return Ok(Backend::Python);
         }
         if let Some(&path) = options.components.get(self.name.as_str()) {
             return Ok(Backend::Executable(path.to_owned()));
-        }
-        if let Some(executable) = registered_executable(&self.name)? {
-            return Ok(Backend::Executable(executable));
         }
         if options.python_tasks.contains(self.name.as_str()) {
             return Ok(Backend::Python);
         }
         Err(format!(
-            "unregistered task {:?}; use register-task-plugin to install it",
+            "unknown task {:?}; install a provider or universal folder task",
             self.name
         )
         .into())
@@ -592,29 +577,7 @@ impl TaskDispatch {
     }
 }
 
-fn universal_task(invocation: &Invocation) -> TaskResult {
-    if invocation.task_name == "noop_fail" {
-        return TaskResult::failure(invocation, "Intentional noop failure for testing".into());
-    }
-    anvil_task_contract::log(
-        "INFO",
-        format_args!(
-            "No-op task executed for {} {} {} ({}), region={}, dry_run={}",
-            invocation.provider,
-            invocation.execution_target_type,
-            invocation.execution_target_name,
-            invocation.execution_target_id,
-            invocation.region,
-            if invocation.dry_run { "True" } else { "False" }
-        ),
-    );
-    TaskResult::success(
-        invocation,
-        json!({
-            "message":"noop", "execution_target_id": invocation.execution_target_id, "dry_run": invocation.dry_run
-        }),
-    )
-}
+use crate::providers::{is_universal, scope, universal_task};
 
 impl Execution<'_> {
     fn invocation(&self, index: usize, account: &Account, region: &str) -> Invocation {
@@ -656,7 +619,7 @@ impl Execution<'_> {
         let result = match &self.dispatch.backends[index] {
             Dispatch::Universal => universal_task(&invocation),
             Dispatch::Python(worker) | Dispatch::Executable(worker) => {
-                if invocation.task_name != "noop" {
+                if !is_universal(&invocation.task_name) {
                     invocation.aws_session =
                         Some(plan.worker_session(account, &self.target.provider.options));
                 }
@@ -852,7 +815,6 @@ fn prepare_target<'a>(
         .filter_map(|(backend, task)| {
             matches!(backend, Backend::Python).then_some(task.name.as_str())
         })
-        .filter(|name| *name != "noop")
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -891,11 +853,8 @@ fn prepare_target<'a>(
         .tasks
         .iter()
         .map(|task| {
-            if anvil_task_contract::AWS_CONFIGURED_TASKS.contains(&task.name.as_str()) {
-                return Scope::ConfiguredTarget;
-            }
-            if anvil_task_contract::AWS_ACCOUNT_TASKS.contains(&task.name.as_str()) {
-                return Scope::Target;
+            if let Some(scope) = scope("aws", &task.name) {
+                return scope;
             }
             options
                 .task_scopes
@@ -999,9 +958,10 @@ async fn validate_config(
             target.validate()?;
             let filters = AccountFilters::resolve(&target, options)?;
             if matches!(target.provider.mode, AwsMode::Accounts)
-                && target.tasks.iter().any(|task| {
-                    anvil_task_contract::AWS_CONFIGURED_TASKS.contains(&task.name.as_str())
-                })
+                && target
+                    .tasks
+                    .iter()
+                    .any(|task| scope("aws", &task.name) == Some(Scope::ConfiguredTarget))
                 && filters.include.as_ref().map_or(0, Vec::len) != 1
             {
                 return Err(
@@ -1019,19 +979,7 @@ async fn validate_config(
             if target["include"].is_array() && target["exclude"].is_array() {
                 return Err("include and exclude filters are mutually exclusive".into());
             }
-            if matches!(
-                target["provider"]["name"].as_str(),
-                Some(
-                    "gcp"
-                        | "datadog"
-                        | "azure"
-                        | "cloudflare"
-                        | "github"
-                        | "gitlab"
-                        | "jfrogartifactory"
-                        | "pagerduty"
-                )
-            ) {
+            if crate::providers::is_cloud(target["provider"]["name"].as_str().unwrap_or_default()) {
                 let cloud = Cloud::parse(target, options.include, options.exclude)?;
                 if auth {
                     checks.push(cloud.auth().await);

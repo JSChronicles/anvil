@@ -1,6 +1,5 @@
 mod arguments;
 mod artifacts;
-mod catalog;
 mod extensions;
 mod logging;
 mod profiles;
@@ -113,6 +112,10 @@ fn main() {
                 if let Some(command) = &mut bridge {
                     command.args(["-c", handler.python_handler()]).args(args);
                     command.env("ANVIL_CLI_ARGUMENTS", request.to_string());
+                    if !native && let Err(error) = extensions::prepare_python(command, &request) {
+                        eprintln!("anvil: {error}");
+                        process::exit(1);
+                    }
                 }
                 if bridge.is_none() || native {
                     let quiet = request["quiet"] == true;
@@ -160,9 +163,6 @@ fn console_text(text: &str) -> std::borrow::Cow<'_, str> {
 
 fn run_operation(operation: &str) -> bool {
     let result: Result<(), Box<dyn Error>> = match operation {
-        "--discover-components" => extensions::operation(false),
-        "--prepare-component" => extensions::operation(true),
-        "--task-catalog" => catalog::query_stdin().map_err(Into::into),
         "--query-results" => results::query_stdin(),
         "--render-results" => render::render_stdin().map_err(Into::into),
         "--plan-rerun" => rerun::plan_stdin(),

@@ -5,9 +5,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from parity_artifacts import compare_runs
 import test_aws_workflow
 import pytest
 import yaml
+from botocore.serialize import RpcV2CBORSerializer
+from botocore.session import get_session
 from test_aws_workflow import ACCOUNT, ROOT, BINARY, AwsResponses, standalone_cli
 from anvil.providers.aws.tasks.inactive_account_report import build_report
 
@@ -17,12 +20,22 @@ aws_environment = test_aws_workflow.aws_environment
 
 @pytest.mark.parametrize("unavailable", [False, True])
 def test_reports(
+    record_property,
     unavailable: bool,
     tmp_path: Path,
     aws_environment: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Collect real SDK responses offline, fan in two regions, then render both reports."""
+    tags_model = get_session().get_service_model("resourcegroupstaggingapi")
+    tags: dict[str, object] = {
+        "ResourceTagMappingList": [
+            {
+                "ResourceARN": "arn:aws:ec2:us-east-1:123:instance/a",
+                "Tags": [{"Key": "Owner", "Value": "App"}],
+            }
+        ]
+    }
     original = AwsResponses.do_POST
     calls = []
 
@@ -43,10 +56,18 @@ def test_reports(
         if not target and server.path == "/":
             return original(server)
         body = server.rfile.read(int(server.headers.get("Content-Length", "0")))
-        calls.append(target or server.path)
+        path = {
+            "StartQueryExecution": "/query-executions",
+            "GetQueryExecution": "/query-executions/query",
+            "GetQueryResults": "/query-executions/query/results",
+        }.get(target, server.path)
+        calls.append(path if path != server.path else target or path)
         if server.headers.get("smithy-protocol") == "rpc-v2-cbor":
             assert server.path.endswith("/GetResources")
-            wire = b"\xa0"  # Empty Smithy RPC v2 CBOR map.
+            wire = bytearray()
+            RpcV2CBORSerializer()._serialize_data_item(
+                wire, tags, tags_model.operation_model("GetResources").output_shape
+            )
             server.send_response(200)
             server.send_header("Content-Type", "application/cbor")
             server.send_header("smithy-protocol", "rpc-v2-cbor")
@@ -97,16 +118,16 @@ def test_reports(
                     "EmailAddress": "ops@example.org",
                 }
             }
-        elif server.path == "/query-executions":
+        elif path == "/query-executions":
             assert ACCOUNT in data["QueryString"]
             reply = {"QueryExecutionId": "query"}
-        elif server.path == "/query-executions/query":
+        elif path == "/query-executions/query":
             reply = {
                 "QueryExecution": {
                     "Status": {"State": "FAILED" if unavailable else "SUCCEEDED"}
                 }
             }
-        elif server.path.startswith("/query-executions/query/"):
+        elif path.startswith("/query-executions/query/"):
             rows = []
             if calls.count("/query-executions") == 3:
                 rows = [
@@ -141,14 +162,7 @@ def test_reports(
                 }
             }
         elif target == "GetResources":
-            reply = {
-                "ResourceTagMappingList": [
-                    {
-                        "ResourceARN": "arn:aws:ec2:us-east-1:123:instance/a",
-                        "Tags": [{"Key": "Owner", "Value": "App"}],
-                    }
-                ]
-            }
+            reply = tags
         server.respond_json(reply)
 
     monkeypatch.setattr(AwsResponses, "do_POST", handle)
@@ -210,6 +224,17 @@ def test_reports(
         accounts=context, costs=costs, activity=activity, regional_resources=regional
     )
     assert len(list((run / "reports").glob("*.html"))) == 2
+    if not unavailable:
+        calls.clear()
+        comparison = tmp_path / "comparison.yaml"
+        comparison.write_bytes(config.read_bytes())
+        python = test_aws_workflow.run_anvil_cli(
+            comparison, aws_environment, engine="python"
+        )
+        assert python.returncode == 0, python.stderr
+        compare_runs(
+            run, next((tmp_path / "results/comparison").iterdir()), record_property
+        )
 
 
 def test_native_retry(tmp_path: Path, aws_environment: dict[str, str]) -> None:

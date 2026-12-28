@@ -6,8 +6,8 @@ prefix=${ANVIL_INSTALL_DIR:-"$HOME/.local/anvil/bin"}
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) platform=linux_x86_64 ;;
   Linux-aarch64|Linux-arm64) platform=linux_aarch64 ;;
-  Darwin-x86_64) platform=macosx_13_0_x86_64 ;;
-  Darwin-arm64) platform=macosx_13_0_arm64 ;;
+  Darwin-x86_64) platform=macosx_26_0_x86_64 ;;
+  Darwin-arm64) platform=macosx_26_0_arm64 ;;
   *) echo "Unsupported system or architecture" >&2; exit 1 ;;
 esac
 base=https://github.com/JSChronicles/anvil/releases

@@ -1,6 +1,6 @@
 //! Account-wide IAM inventory and age-based access key cleanup.
 use super::{
-    Invocation, RegionalSession, RunResult, TaskResult,
+    Invocation, RunResult, TaskResult,
     cleanup::{finish, selectors},
     service_error,
 };
@@ -83,7 +83,7 @@ async fn keys(client: &Client, user: &str) -> RunResult<Vec<AccessKeyMetadata>> 
     Ok(keys)
 }
 
-async fn roles(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
+pub(super) async fn roles(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
     let selected = call
         .metadata
         .contains_key("roles")
@@ -128,7 +128,7 @@ async fn roles(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
     ))
 }
 
-async fn user_inventory(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
+pub(super) async fn user_inventory(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
     let selected = call
         .metadata
         .contains_key("users")
@@ -223,7 +223,7 @@ async fn user_inventory(call: &Invocation, client: &Client) -> RunResult<TaskRes
     ))
 }
 
-async fn disable(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
+pub(super) async fn disable(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
     let selected = call
         .metadata
         .contains_key("users")
@@ -285,14 +285,4 @@ async fn disable(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
         actions,
         failure,
     ))
-}
-
-pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let client = session.client(Client::new);
-    match call.task_name.as_str() {
-        "list_iam_role" => roles(call, &client).await,
-        "list_iam_user" => user_inventory(call, &client).await,
-        "disable_old_access_key" => disable(call, &client).await,
-        _ => Err("unknown IAM inventory task".into()),
-    }
 }

@@ -329,6 +329,7 @@ def test_assignment_inventory_retry_policy(
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_remaining_aws_tasks(
+    record_property,
     workflow_config: Path,
     aws_environment: dict[str, str],
     remaining_api: list[str],
@@ -395,6 +396,8 @@ def test_remaining_aws_tasks(
         ].endswith("regional/webacl/fixture/abc")
         results.append(rows)
     assert results[0] == results[1]
+    for name in rows:
+        record_property("native_comparison", f"task/aws/{name}")
 
 
 @pytest.mark.parametrize("first,second", [("rust", "python"), ("python", "rust")])

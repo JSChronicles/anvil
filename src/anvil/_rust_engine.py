@@ -11,7 +11,6 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
-from functools import cache
 from pathlib import Path
 from tempfile import TemporaryFile
 from time import perf_counter
@@ -58,25 +57,28 @@ class WorkflowPlan:
     mixed: bool = False
 
 
-PREPARED_PROVIDERS = frozenset({"azure", "datadog", "gcp"})
-RUST_PROVIDERS = PREPARED_PROVIDERS | {"aws"}
+def supports_rust_scheduler(provider: str) -> bool:
+    """Check for an account scheduler or a provider-owned preparation hook."""
+    from anvil.provider_loader import prepared_factory
+
+    return provider == "aws" or prepared_factory(provider) is not None
 
 
-@cache
-def _native_aws_tasks(executable: str) -> frozenset[str]:
-    """Use the selected engine's built-ins before resolving Python workers."""
-    result = subprocess.run(
-        [executable, "aws-task-names"], capture_output=True, timeout=10, check=False
-    )
-    if result.returncode:
-        raise RuntimeError(
-            "Unable to read native AWS tasks. Install or rebuild the matching "
-            f"anvil-rust-engine binary at {executable}."
-        )
-    names = json.loads(result.stdout)
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        raise ValueError("Invalid AWS task list from anvil-rust-engine")
-    return frozenset(names)
+def _native_aws_tasks() -> set[str]:
+    """Use the frontend's compiled identities, or source conventions in a checkout."""
+    if os.environ.get("ANVIL_CLI_NATIVE") == "1" and "ANVIL_CLI_TASKS" in os.environ:
+        return {
+            name
+            for provider, name in json.loads(os.environ["ANVIL_CLI_TASKS"])
+            if provider in {"", "aws"}
+        }
+    root = Path(__file__).resolve().parents[2] / "rust/crates/engine/src/providers"
+    return {
+        path.stem
+        for folder in (root / "tasks", root / "aws/tasks")
+        for path in folder.glob("*.rs")
+        if not path.stem.startswith("_")
+    }
 
 
 def plan_workflow(config_file: Path) -> WorkflowPlan:
@@ -88,9 +90,10 @@ def plan_workflow(config_file: Path) -> WorkflowPlan:
     validate_config_schema(config=config)
     targets = config["targets"]
     providers = {target["provider"]["name"].strip().lower() for target in targets}
-    if providers and providers <= PREPARED_PROVIDERS:
+    supported = {name for name in providers if supports_rust_scheduler(name)}
+    if providers and "aws" not in providers and providers == supported:
         return WorkflowPlan(prepared_providers=True)
-    if providers.isdisjoint(RUST_PROVIDERS):
+    if not supported:
         return WorkflowPlan(compatibility_reason="this combination of providers")
 
     task_names = {
@@ -100,7 +103,7 @@ def plan_workflow(config_file: Path) -> WorkflowPlan:
         for task in target.get("tasks", [])
     }
     if task_names:
-        task_names.difference_update(_native_aws_tasks(_find_executable()))
+        task_names.difference_update(_native_aws_tasks())
     python_tasks: list[tuple[str, str]] = []
     if task_names:
         from anvil.task_loader import (

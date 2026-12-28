@@ -153,7 +153,7 @@ fn assess(
         "recommendation":recommendation,"warnings":warnings}),
     )
 }
-pub(super) fn run(call: &Invocation) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) fn run(call: &Invocation) -> RunResult<TaskResult> {
     let accounts = accounts(call)?;
     let data = &call.dependency_data;
     let costs = data

@@ -2,112 +2,20 @@
 macro_rules! output {
     ($($arg:tt)*) => { print!("{}",crate::console_text(&format!("{}\n",format_args!($($arg)*)))) };
 }
-use super::{Component, REPORTS, Result, discover};
+use super::{Component, PROCESSORS, Result, discover};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
 
-const CLOUD: &[(&str, &[&str])] = &[
-    (
-        "cloudflare",
-        &[
-            "list_zone",
-            "list_account_member",
-            "list_dns_record",
-            "remove_account_member",
-            "list_account_waf_ruleset",
-            "list_zone_waf_ruleset",
-        ],
-    ),
-    (
-        "github",
-        &[
-            "list_member",
-            "list_team",
-            "list_team_member",
-            "audit_repo_security_settings",
-            "audit_branch_protection",
-            "audit_rulesets",
-            "list_code_scanning_alert",
-            "list_dependabot_alert",
-            "list_secret_scanning_alert",
-            "remove_member",
-            "remove_team",
-            "remove_team_member",
-            "search_code",
-        ],
-    ),
-    (
-        "pagerduty",
-        &[
-            "list_user",
-            "list_team",
-            "list_service",
-            "list_escalation_policy",
-            "remove_user",
-        ],
-    ),
-    (
-        "jfrogartifactory",
-        &[
-            "list_artifact",
-            "list_build",
-            "list_permission",
-            "list_repository",
-        ],
-    ),
-    ("gcp", &["get_project_info"]),
-    (
-        "gitlab",
-        &[
-            "audit_branch_protection",
-            "audit_repo_security_settings",
-            "audit_rulesets",
-            "list_code_scanning_alert",
-            "list_dependabot_alert",
-            "list_member",
-            "list_secret_scanning_alert",
-            "remove_member",
-            "search_code",
-        ],
-    ),
-    (
-        "datadog",
-        &[
-            "list_user",
-            "list_monitor",
-            "list_dashboard",
-            "disable_user",
-        ],
-    ),
-    (
-        "azure",
-        &[
-            "count_resource_groups",
-            "list_waf_policy",
-            "list_waf_frontdoor_resource",
-            "list_waf_application_gateway_resource",
-            "list_waf_web_resource",
-            "list_waf_container_resource",
-            "list_waf_network_resource",
-        ],
-    ),
-];
+include!(concat!(env!("OUT_DIR"), "/components.rs"));
 
 pub(super) fn providers() -> impl Iterator<Item = &'static str> {
-    std::iter::once("aws").chain(CLOUD.iter().map(|&(provider, _)| provider))
+    PROVIDERS.iter().copied()
 }
 
 pub(super) fn tasks() -> impl Iterator<Item = (&'static str, &'static str)> {
-    [("", "noop"), ("", "noop_fail")]
-        .into_iter()
-        .chain(anvil_task_contract::aws_tasks().map(|name| ("aws", name)))
-        .chain(
-            CLOUD
-                .iter()
-                .flat_map(|&(provider, names)| names.iter().map(move |&name| (provider, name))),
-        )
+    TASKS.iter().copied()
 }
 
 #[derive(Deserialize)]
@@ -153,7 +61,7 @@ fn builtins(kind: &str) -> Vec<Descriptor> {
             }
         }
         "processor" => {
-            for name in REPORTS {
+            for (name, _, _) in PROCESSORS {
                 add("", name)
             }
         }

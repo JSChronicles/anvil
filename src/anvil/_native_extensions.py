@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from anvil._cli_launcher import _find_frontend, native_operations_enabled
+from anvil._cli_launcher import native_operations_enabled
 from anvil._components import ComponentDescriptor, ComponentOrigin, ComponentSource
 
 if TYPE_CHECKING:
@@ -64,35 +65,20 @@ class Component:
     source: bool
 
 
-def _operation(flag: str, payload: object) -> bytes:
-    frontend = _find_frontend()
-    if frontend is None:
-        raise RuntimeError("Rust component discovery requires the Anvil frontend")
-    result = subprocess.run(
-        [frontend, flag],
-        input=json.dumps(payload).encode(),
-        stdout=subprocess.PIPE,
-        check=False,
-    )
-    if result.returncode:
-        raise ValueError(f"Native component operation {flag} failed for {payload}")
-    return result.stdout
-
-
 @cache
 def inventory() -> tuple[Component, ...]:
-    """List component paths without building or launching them."""
-    if not native_operations_enabled() or _find_frontend() is None:
+    """Use the frontend's resolved folder candidates for this execution."""
+    if not native_operations_enabled():
         return ()
     return tuple(
-        Component(**row) for row in json.loads(_operation("--discover-components", {}))
+        Component(**row)
+        for row in json.loads(os.environ.get("ANVIL_CLI_COMPONENTS", "[]"))
     )
 
 
-@cache
 def prepare(component: Component) -> Path:
-    """Resolve a selected executable, compiling trusted development sources once."""
-    return Path(json.loads(_operation("--prepare-component", {"path": component.path})))
+    """The frontend already compiled any selected development source."""
+    return Path(component.path)
 
 
 def uses_native_aws_task(config: Path) -> bool:

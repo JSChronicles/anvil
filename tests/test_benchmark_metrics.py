@@ -1,6 +1,7 @@
 """Resource measurement checks for the CLI and its workers."""
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,3 +38,17 @@ def test_worker_resources_are_measured(tmp_path):
     assert row["cpu_percent"] == pytest.approx(
         100 * row["cpu_seconds"] / row["seconds"]
     )
+
+
+def test_memory_only_sampling_accepts_zero_cpu(tmp_path, monkeypatch):
+    psutil = pytest.importorskip("psutil")
+    monkeypatch.setattr("benchmarks.metrics.child_cpu", lambda: 0.0)
+    monkeypatch.setattr(
+        psutil.Process, "cpu_times", lambda self: SimpleNamespace(user=0, system=0)
+    )
+    command = [sys.executable, "-c", "import time; time.sleep(0.2)"]
+    with pytest.raises(ValueError, match="Missing process measurements"):
+        profile(command, tmp_path)
+    row = profile(command, tmp_path, require_cpu=False)
+    assert row["peak_rss_mib"] > 0
+    assert row["cpu_seconds"] == 0

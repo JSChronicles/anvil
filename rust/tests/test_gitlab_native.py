@@ -18,7 +18,9 @@ CLI = BINARY.with_name("anvil" + BINARY.suffix)
 
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("compare_sdk", [False, True])
-def test_gitlab_workflow(tmp_path: Path, dry_run: bool, compare_sdk: bool) -> None:
+def test_gitlab_workflow(
+    record_property, tmp_path: Path, dry_run: bool, compare_sdk: bool
+) -> None:
     """Run all native tasks, including pagination and partial member removal."""
     if compare_sdk:
         pytest.importorskip("gitlab")
@@ -331,3 +333,5 @@ def test_gitlab_workflow(tmp_path: Path, dry_run: bool, compare_sdk: bool) -> No
                             key,
                         )
         assert compared == set(records)
+        for name in compared:
+            record_property("native_comparison", f"task/gitlab/{name}")

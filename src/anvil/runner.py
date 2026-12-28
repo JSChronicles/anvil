@@ -103,12 +103,10 @@ def _load_provider(provider_name: str) -> Provider:
 
 def _load_rust_provider(provider_name: str) -> Provider:
     """Use native cloud API adapters where available for Rust workflows."""
-    if provider_name in {"datadog", "gcp"}:
-        from anvil._rust_cloud import RustDatadogProvider, RustGcpProvider
+    from anvil.provider_loader import prepared_factory
 
-        return (
-            RustDatadogProvider() if provider_name == "datadog" else RustGcpProvider()
-        )
+    if factory := prepared_factory(provider_name):
+        return factory()
     return _load_provider(provider_name)
 
 
