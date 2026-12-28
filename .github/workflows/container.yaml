@@ -212,6 +212,29 @@ jobs:
             --volume "$GITHUB_WORKSPACE/yaml/noop.yaml:/tmp/anvil.yaml:ro" \
             "$IMAGE_REFERENCE" validate --config-file /tmp/anvil.yaml --quiet
 
+      - name: Run offline workflow and verify results
+        env:
+          IMAGE_REFERENCE: ${{ steps.smoke-image.outputs.reference }}
+          PLATFORM: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          docker run --rm -i --platform "$PLATFORM" --network none \
+            --entrypoint sh "$IMAGE_REFERENCE" -eu <<'SH'
+          cat > offline.yaml <<'YAML'
+          schema_version: 2
+          targets:
+            - name: offline
+              provider: {name: cloudflare, mode: accounts, options: {api_token_env: CF_FIXTURE}}
+              include: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]
+              tasks: [{name: noop}]
+              post_run: [{processor: html_report}]
+          YAML
+          CF_FIXTURE=offline anvil run --config-file offline.yaml --dry-run
+          set -- results/offline/*
+          test -s "$1/results.jsonl"
+          test -s "$1/reports/html-report.html"
+          SH
+
       - name: Export platform digest
         if: inputs.push
         env:
