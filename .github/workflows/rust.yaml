@@ -82,7 +82,7 @@ jobs:
     needs: plan
     name: Rust (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: ${{ matrix.runner == 'windows-latest' && 120 || 75 }}
     strategy:
       fail-fast: false
       matrix:

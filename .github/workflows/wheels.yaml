@@ -61,6 +61,8 @@ jobs:
       matrix:
         include:
           - runner: windows-latest
+            # A cold build plus integration tests and cache upload can exceed 75 minutes.
+            timeout_minutes: 120
             host: true
             platform: win_amd64
             executable: anvil-rust-engine.exe
