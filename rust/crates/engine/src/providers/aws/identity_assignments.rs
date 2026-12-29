@@ -117,6 +117,7 @@ async fn principal_name(
                     .and_then(|service_error| service_error.code())
                     == Some("ResourceNotFoundException") =>
             {
+                anvil_task_contract::log("WARNING", format_args!("{kind} {id} not found"));
                 Ok(None)
             }
             Err(error) => Err(service_error("DescribeGroup", error).into()),
@@ -144,6 +145,7 @@ async fn principal_name(
                     .and_then(|service_error| service_error.code())
                     == Some("ResourceNotFoundException") =>
             {
+                anvil_task_contract::log("WARNING", format_args!("{kind} {id} not found"));
                 Ok(None)
             }
             Err(error) => Err(service_error("DescribeUser", error).into()),
@@ -280,8 +282,15 @@ async fn inventory(
         }
         .await;
         match collected {
-            Ok(sets) => result_accounts.push(json!({"account_id":account,"account_name":name,"permission_sets":sets})),
-            Err(error) => errors.push(json!({"account_name":name,"service":format!("account {account}"),"error":format!("ClientError: {error}")})),
+            Ok(sets) => result_accounts
+                .push(json!({"account_id":account,"account_name":name,"permission_sets":sets})),
+            Err(error) => {
+                anvil_task_contract::log(
+                    "ERROR",
+                    format_args!("Identity Center assignments failed for account {account}"),
+                );
+                errors.push(json!({"account_name":name,"service":format!("account {account}"),"error":format!("ClientError: {error}")}))
+            }
         }
     }
     result_accounts.sort_by_key(|account| {
@@ -456,7 +465,13 @@ async fn remove(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
                 removed.push(candidate.clone());
                 actions.push(format!("Removed temporary assignment for {label}"));
             }
-            Ok(false) => skipped.push(candidate.clone()),
+            Ok(false) => {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!("Skipping {label} because it gained an assignment"),
+                );
+                skipped.push(candidate.clone())
+            }
             Err(error) => {
                 recovery = Some(assignment);
                 failure = Some(format!(
@@ -473,11 +488,10 @@ async fn remove(call: &Invocation, client: &Client) -> RunResult<TaskResult> {
     Ok(finish(call, result, actions, failure))
 }
 
-
-pub(super) async fn list(call: &Invocation,session:&RegionalSession)->RunResult<TaskResult>{
-  inventory(call, session, &session.client(Client::new)).await
+pub(super) async fn list(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+    inventory(call, session, &session.client(Client::new)).await
 }
-pub(super) async fn cleanup(call:&Invocation,session:&RegionalSession)->RunResult<TaskResult>{
- let region = option(call, "identity_center_region")?.unwrap_or(&call.region);
- remove(call, &session.client_in(region, Client::new)).await
+pub(super) async fn cleanup(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+    let region = option(call, "identity_center_region")?.unwrap_or(&call.region);
+    remove(call, &session.client_in(region, Client::new)).await
 }

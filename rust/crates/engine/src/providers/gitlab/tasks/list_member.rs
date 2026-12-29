@@ -41,7 +41,15 @@ pub(super) async fn run(call: &Invocation, session: &Handle) -> ProtocolResult<T
             format!("Listed {} GitLab member(s) for {target}", rows.len()),
         )
     };
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Listed {} GitLab member(s) for {}",
+            data["member_count"], call.execution_target_name
+        ),
+    );
     let mut result = TaskResult::success(call, data);
+
     result.actions.push(action);
     Ok(result)
 }

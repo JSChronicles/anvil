@@ -94,7 +94,10 @@ macro_rules! count_pages {
         count
     }};
 }
-pub(in crate::providers::aws) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) async fn run(
+    call: &Invocation,
+    session: &RegionalSession,
+) -> RunResult<TaskResult> {
     let keys = owner_keys(call)?;
     let ec2 = session.client(aws_sdk_ec2::Client::new);
     let ecs = session.client(aws_sdk_ecs::Client::new);
@@ -202,6 +205,9 @@ pub(in crate::providers::aws) async fn run(call: &Invocation, session: &Regional
                 .unwrap_or_default() as usize
         )
     );
+    for warning in &warnings {
+        anvil_task_contract::log("WARNING", warning);
+    }
     done(
         call,
         json!({"account_id":call.execution_target_id,"account_name":call.execution_target_name,"region":call.region,

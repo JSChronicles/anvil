@@ -410,6 +410,9 @@ impl Client {
                 return Err(format!("duplicate GitLab canonical ID {id}").into());
             }
         }
+        if plan.include.is_none() {
+            plan.diagnostics().candidates(targets.len());
+        }
         if let Some(exclude) = &plan.exclude {
             for selector in exclude {
                 if !targets
@@ -453,7 +456,15 @@ impl Client {
                 format!("Listed {} GitLab {label} alert(s) for {target}", rows.len()),
             )
         };
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Listed {} GitLab {label} alert(s) for {}",
+                data["alert_count"], call.execution_target_name
+            ),
+        );
         let mut result = TaskResult::success(call, data);
+
         result.actions.push(action);
         Ok(result)
     }
@@ -494,10 +505,12 @@ impl Client {
                 }
                 ("removed", "Removed")
             };
-            actions.push(format!(
+            let message = format!(
                 "{verb} GitLab member {member} from {}",
                 call.execution_target_id
-            ));
+            );
+            anvil_task_contract::log("INFO", &message);
+            actions.push(message);
             rows.push(json!({"id":member,"status":status}));
         }
         let planned = if call.dry_run { selectors.len() } else { 0 };

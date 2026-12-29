@@ -11,6 +11,13 @@ pub(super) async fn run(call: &Invocation, session: &Handle) -> ProtocolResult<T
     let (data, message) = session
         .organization(call, OrganizationResource::Team)
         .await?;
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Listed {} GitHub team(s) for {}",
+            data["team_count"], call.execution_target_name
+        ),
+    );
     let mut result = TaskResult::success(call, data);
     result
         .actions

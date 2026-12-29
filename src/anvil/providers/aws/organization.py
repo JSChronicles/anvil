@@ -15,6 +15,7 @@ from anvil.providers.aws.config import (
     aws_option,
 )
 from anvil.providers.aws.session import BOTO_CONFIG, SessionFactory, closing_aws_client
+from anvil.providers.base import log_discovery_candidates
 
 __LOGGER__ = logging.getLogger(__name__)
 
@@ -126,6 +127,7 @@ class OrganizationResolver:
         Build executable account objects for all selected target accounts.
         """
         all_accounts = discovered_accounts or self.discover_accounts(base_session)
+        log_discovery_candidates(self.descriptor, len(all_accounts))
         target_accounts = self._filter_accounts(
             all_accounts, management_account_id=management_account_id
         )

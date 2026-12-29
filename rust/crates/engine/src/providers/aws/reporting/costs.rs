@@ -94,7 +94,10 @@ fn cents(amount: f64) -> f64 {
     format!("{amount:.2}").parse().expect("formatted float")
 }
 
-pub(in crate::providers::aws) async fn trails(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) async fn trails(
+    call: &Invocation,
+    session: &RegionalSession,
+) -> RunResult<TaskResult> {
     let include = call
         .metadata
         .get("include_cost")
@@ -125,7 +128,13 @@ pub(in crate::providers::aws) async fn trails(call: &Invocation, session: &Regio
         match collect(session, &dates, Some(region)).await {
             Err(error) => {
                 data["cost_error"] = json!(format!("Cost Explorer unavailable: {error}"));
-                eprintln!("WARNING {}", data["cost_error"]);
+                anvil_task_contract::log(
+                    "WARNING",
+                    format_args!(
+                        "Cost Explorer unavailable: {error} (account {}, region={region})",
+                        call.execution_target_id
+                    ),
+                );
             }
             Ok(monthly) => {
                 let mut usage = BTreeMap::<&str, f64>::new();
@@ -147,6 +156,15 @@ pub(in crate::providers::aws) async fn trails(call: &Invocation, session: &Regio
                 action += &format!("; CloudTrail cost in region for {month}: ${total:.2}");
             }
         }
+    }
+    for trail in &trails {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Non-org trail {} in account {} ({}), region={region}",
+                trail["trail_name"], call.execution_target_name, call.execution_target_id
+            ),
+        );
     }
     data["trails"] = Value::Array(trails);
     done(call, data, action)
@@ -193,9 +211,18 @@ fn score(values: &[Decimal], avg: Decimal) -> (i32, i32, &'static str) {
     };
     ((base + adjustment).min(100), adjustment, trend)
 }
-pub(in crate::providers::aws) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) async fn run(
+    call: &Invocation,
+    session: &RegionalSession,
+) -> RunResult<TaskResult> {
     let accounts = accounts(call)?;
     let monthly = collect(session, &period(3), None).await;
+    if let Err(error) = &monthly {
+        anvil_task_contract::log(
+            "WARNING",
+            format_args!("Cost Explorer unavailable: {error}"),
+        );
+    }
     let mut signals = json!({});
     for account in accounts {
         let id = account["account_id"].as_str().unwrap();

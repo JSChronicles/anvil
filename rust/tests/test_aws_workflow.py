@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, quote
 
 import pytest
 import yaml
+from parity_artifacts import assert_provider_logs
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -903,6 +904,7 @@ def test_one_workflow_with_all_three_task_backends(
         f"report_vpc_count={installed}",
     )
     assert run.returncode == 0, run.stderr
+    assert run.stderr.count("Running report_vpc_count for") == len(REGIONS)
     (entity,) = json.loads(run.stdout)["entities"]
     tasks = entity["tasks"]
     assert [task["task_id"] for task in tasks] == ["count_vpc", "report", "noop"] * len(
@@ -1026,6 +1028,9 @@ def test_organization_filters(
     run = run_workflow(workflow_config, aws_environment, *arguments, include=None)
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
+    assert_provider_logs(
+        run.stderr, "aws", "rust-aws-mixed", len(expected), candidates=2
+    )
     assert [entity["id"] for entity in result["entities"]] == expected
     assert sorted(account for account, _ in AwsResponses.ec2_accounts) == sorted(
         expected
@@ -2414,6 +2419,7 @@ def test_standalone_progress_matches_rich(
 ) -> None:
     """Compare real CLI frames to the same execution counts rendered by Rich."""
     from rich.console import Console
+
     from anvil.progress import ProgressEvent, ProgressPhase, ProgressTarget
     from anvil.terminal import TerminalProgress
 
@@ -2504,6 +2510,7 @@ def test_native_validation_and_auth(
     assert not AwsResponses.calls
     result = cli("--auth")
     assert result.returncode == 0, result.stderr
+    assert_provider_logs(result.stderr, "aws", "rust-aws-mixed")
     assert json.loads(result.stdout)["auth"][0]["status"] == "success"
     assert AwsResponses.calls == [("GetCallerIdentity", "")]
     AwsResponses.deny_base_identity = True

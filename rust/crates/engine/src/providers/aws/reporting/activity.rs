@@ -259,7 +259,10 @@ fn signal(id: &str, rows: &[Vec<Value>; 3], options: &Options<'_>) -> Value {
     "counted_assume_role_count_90d":total-ignored,"ignored_assume_role_count_90d":ignored,"ignored_activity_reasons":reasons,
     "activity_score":recency(last_api.as_deref()),"iam_usage_score":recency(login.as_deref().max(counted.as_deref())),"warnings":[]})
 }
-pub(in crate::providers::aws) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(in crate::providers::aws) async fn run(
+    call: &Invocation,
+    session: &RegionalSession,
+) -> RunResult<TaskResult> {
     let ids: Vec<_> = accounts(call)?
         .iter()
         .filter_map(|account| account["account_id"].as_str())
@@ -298,6 +301,12 @@ pub(in crate::providers::aws) async fn run(call: &Invocation, session: &Regional
         Ok(rows)
     }
     .await;
+    if let Err(error) = &queries {
+        anvil_task_contract::log(
+            "WARNING",
+            format_args!("Centralized CloudTrail activity unavailable: {error}"),
+        );
+    }
     let mut signals = json!({});
     for id in &ids {
         signals[*id] = match &queries {

@@ -213,6 +213,10 @@ impl Client {
         if plan.provider.mode == "organizations" && !plan.organization_tasks {
             let mut discovered = Vec::new();
             for owner in ids {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!("Discovering GitHub repositories visible under owner '{owner}'"),
+                );
                 let root = if self.get(&format!("/orgs/{owner}")).await?.is_some() {
                     "orgs"
                 } else {
@@ -234,6 +238,13 @@ impl Client {
                     }
                     discovered.push(name.to_owned());
                 }
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!(
+                        "Discovered {} GitHub repository target(s) so far",
+                        discovered.len()
+                    ),
+                );
             }
             discovered.sort_by_key(|name| name.to_ascii_lowercase());
             discovered.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
@@ -295,6 +306,16 @@ impl Client {
                 ),
             )
         };
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Listed {} GitHub {label} alert(s) for {} {} region={}",
+                data["alert_count"],
+                call.execution_target_type,
+                call.execution_target_name,
+                call.region
+            ),
+        );
         let mut result = TaskResult::success(call, data);
         result
             .actions
@@ -551,13 +572,17 @@ impl Client {
     ) {
         if call.dry_run {
             row["status"] = json!("planned");
-            actions.push(format!("(dry-run) Would remove {description}"));
+            let message = format!("(dry-run) Would remove {description}");
+            anvil_task_contract::log("INFO", &message);
+            actions.push(message);
         } else if let Some(error) = self.delete(path).await {
             row["status"] = json!("failed");
             row["error"] = json!(error);
         } else {
             row["status"] = json!("removed");
-            actions.push(format!("Removed {description}"));
+            let message = format!("Removed {description}");
+            anvil_task_contract::log("INFO", &message);
+            actions.push(message);
         }
     }
 
@@ -677,6 +702,16 @@ impl Client {
                 break;
             }
         }
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Searched GitHub code for {} {} region={}; returned {} result(s)",
+                call.execution_target_type,
+                call.execution_target_name,
+                call.region,
+                items.len()
+            ),
+        );
         let mut result = TaskResult::success(
             call,
             json!({"query":query,"total_count":total,"incomplete_results":incomplete,"returned_count":items.len(),"items":items}),

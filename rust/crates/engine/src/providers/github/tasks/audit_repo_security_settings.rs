@@ -39,6 +39,13 @@ pub(super) async fn run(call: &Invocation, session: &Handle) -> ProtocolResult<T
             format!("Audited GitHub repository security settings for {target}"),
         )
     };
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Audited GitHub repository security settings for {} region={}",
+            call.execution_target_name, call.region
+        ),
+    );
     let mut result = TaskResult::success(call, data);
     result
         .actions

@@ -183,7 +183,9 @@ impl Session {
         let mut failed = 0;
         for user_id in selected {
             if task.dry_run {
-                actions.push(format!("(dry-run) Would disable Datadog user {user_id}"));
+                let message = format!("(dry-run) Would disable Datadog user {user_id}");
+                anvil_task_contract::log("INFO", &message);
+                actions.push(message);
                 users.push(json!({"id": user_id, "status": "planned"}));
                 continue;
             }
@@ -201,7 +203,9 @@ impl Session {
                 Ok(_) => {
                     disabled += 1;
                     users.push(json!({"id": user_id, "status": "disabled"}));
-                    actions.push(format!("Disabled Datadog user {user_id}"));
+                    let message = format!("Disabled Datadog user {user_id}");
+                    anvil_task_contract::log("INFO", &message);
+                    actions.push(message);
                 }
                 Err(error) => {
                     failed += 1;

@@ -23,6 +23,7 @@ from anvil.providers.base import (
     ProviderPreparationCache,
     ProviderRegion,
     configured_or_default_regions,
+    log_discovery_candidates,
     narrow_include,
     validate_region_selectors,
     validate_string_options,
@@ -595,6 +596,7 @@ class AzureProvider:
         subscriptions = self._discover_subscriptions(
             provider_options=target.provider_options
         )
+        log_discovery_candidates(target, len(subscriptions))
         return self._filter_discovered_subscriptions(
             subscriptions=subscriptions, include=include, exclude=exclude
         )

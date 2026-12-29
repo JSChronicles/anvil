@@ -27,6 +27,15 @@ pub(super) async fn run(task: &Invocation, session: &Handle) -> ProtocolResult<T
         payload["state"] = json!(state.to_string());
     }
     let mut result = TaskResult::success(task, payload);
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Read GCP project metadata for {} ({project}) region={}{}; no mutations are performed by this read-only task",
+            task.execution_target_name,
+            task.region,
+            if task.dry_run { " during dry-run" } else { "" }
+        ),
+    );
     result.actions.push(format!(
         "Read GCP project metadata for project {project} region {}",
         task.region

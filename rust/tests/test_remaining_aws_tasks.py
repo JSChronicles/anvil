@@ -8,7 +8,16 @@ import pytest
 import test_aws_workflow as aws
 from botocore.serialize import RpcV2CBORSerializer
 from botocore.session import get_session
-from test_native_aws_tasks import ACCOUNT, GROUP, INSTANCE, SET, ApiCalls, invoke
+from parity_artifacts import compare_log_fragments
+from test_native_aws_tasks import (
+    ACCOUNT,
+    GROUP,
+    INSTANCE,
+    SET,
+    ApiCalls,
+    invoke,
+    run_cli,
+)
 
 aws_environment = aws.aws_environment
 workflow_config = aws.workflow_config
@@ -324,6 +333,41 @@ def test_assignment_inventory_retry_policy(
         1 if engine == "rust" else 2
     )
     assert row["status"] == ("error" if engine == "rust" else "success")
+    assert not WRITES.intersection(remaining_api)
+
+
+def test_aws_log_levels(
+    workflow_config: Path, aws_environment: dict[str, str], remaining_api: ApiCalls
+) -> None:
+    """Check provider and task diagnostics without exposing them on stdout."""
+    aws.configure_aws(
+        workflow_config,
+        regions=["us-east-1"],
+        dry_run=True,
+        tasks=[
+            {"name": "list_iam_role"},
+            {"name": "list_iam_user"},
+            {"name": "disable_old_access_key", "metadata": {"users": ["missing"]}},
+        ],
+    )
+    logs = {}
+    for engine in ("python", "rust"):
+        run = run_cli(workflow_config, aws_environment, engine, "--log-level", "DEBUG")
+        assert run.returncode == 0, run.stderr
+        assert not run.stdout
+        logs[engine] = run.stderr
+    compare_log_fragments(
+        logs["rust"],
+        logs["python"],
+        "Reading last-use details for IAM role fixture",
+        f"Listing IAM users in account {ACCOUNT}",
+        level="DEBUG",
+    )
+    compare_log_fragments(
+        logs["rust"], logs["python"], "IAM user missing does not exist", level="WARNING"
+    )
+    quiet = run_cli(workflow_config, aws_environment, "rust", "--log-level", "ERROR")
+    assert (quiet.returncode, quiet.stdout, quiet.stderr) == (0, "", "")
     assert not WRITES.intersection(remaining_api)
 
 

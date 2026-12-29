@@ -9,6 +9,13 @@ use anvil_task_contract::{
 use serde_json::json;
 
 fn execute(invocation: &Invocation) -> TaskResult {
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Running {} for {} in {}",
+            invocation.task_name, invocation.execution_target_name, invocation.region
+        ),
+    );
     match invocation.task_name.as_str() {
         "noop" => TaskResult::success(
             invocation,

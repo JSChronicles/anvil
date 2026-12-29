@@ -306,6 +306,34 @@ def _run_cached_provider_auth_check_for_target(
     auth_cache: AuthCheckCache,
     validate_target: bool = True,
 ) -> AuthResult:
+    label = f"target={target.name} provider={target.provider}"
+    __LOGGER__.info(f"Running auth check for {label}")
+    try:
+        result = _provider_auth_result(
+            provider=provider,
+            target=target,
+            auth_cache=auth_cache,
+            validate_target=validate_target,
+        )
+    except Exception:
+        __LOGGER__.error(f"Auth check failed for {label}")
+        raise
+    if result.is_error:
+        __LOGGER__.error(f"Auth check failed for {label}")
+    elif result.source == "deferred":
+        __LOGGER__.info(f"Auth check deferred for {label}")
+    else:
+        __LOGGER__.info(f"Auth check passed for {label}")
+    return result
+
+
+def _provider_auth_result(
+    *,
+    provider: Provider,
+    target: TargetDescriptor,
+    auth_cache: AuthCheckCache,
+    validate_target: bool,
+) -> AuthResult:
     cache_key = provider.auth_cache_key(target)
     if cache_key is None:
         return _run_provider_auth_check_for_target(
@@ -503,6 +531,8 @@ def prepare_target(
         provider_preflight: object | None = None
         preflight_error: str | None = None
         exclusive_execution_keys: tuple[object, ...] = ()
+        label = f"target={effective_target.name} provider={effective_target.provider}"
+        __LOGGER__.info(f"Starting discovery for {label}")
         try:
             preparation = provider.prepare_target(
                 target=effective_target,
@@ -513,6 +543,7 @@ def prepare_target(
                 benchmark=recorder.data,
             )
         except Exception as error:
+            __LOGGER__.error(f"Discovery failed for {label}")
             preflight_error = str(error)
         else:
             provider_preflight = preparation.data
@@ -2061,14 +2092,22 @@ def _run_prepared_target(
     try:
         if context.progress is not None:
             context.progress.emit(ProgressPhase.RESOLVING)
-        with sink.phase("resolve_execution_targets_seconds"):
-            execution_plan = provider.resolve_execution_targets(
-                target=target,
-                regions=context.regions,
-                include=prepared_target.effective_include,
-                exclude=prepared_target.effective_exclude,
-                preparation=prepared_target.provider_preflight,
-            )
+        label = f"target={target.name} provider={target.provider}"
+        try:
+            with sink.phase("resolve_execution_targets_seconds"):
+                execution_plan = provider.resolve_execution_targets(
+                    target=target,
+                    regions=context.regions,
+                    include=prepared_target.effective_include,
+                    exclude=prepared_target.effective_exclude,
+                    preparation=prepared_target.provider_preflight,
+                )
+        except Exception:
+            __LOGGER__.error(f"Discovery failed for {label}")
+            raise
+        __LOGGER__.info(
+            f"Discovery complete for {label} selected={len(execution_plan.execution_targets)}"
+        )
         sink.update(
             {
                 "resolved_execution_target_count": len(

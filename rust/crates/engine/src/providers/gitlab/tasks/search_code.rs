@@ -23,6 +23,13 @@ pub(super) async fn run(call: &Invocation, session: &Handle) -> ProtocolResult<T
             format!("Searched GitLab code for {target}"),
         )
     };
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Found {} GitLab code match(es) for {}",
+            data["match_count"], call.execution_target_name
+        ),
+    );
     let mut result = TaskResult::success(call, data);
     result.actions.push(action);
     Ok(result)

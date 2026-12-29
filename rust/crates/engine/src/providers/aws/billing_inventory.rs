@@ -66,6 +66,14 @@ pub(super) async fn domains(call: &Invocation, session: &RegionalSession) -> Run
         total += cost;
         rows.push(json!({"domain_name":name,"auto_renew":domain.auto_renew().unwrap_or(false),"transfer_lock":domain.transfer_lock().unwrap_or(false),"expiry":domain.expiry().map(iso).transpose()?,"cost":cost,"last_bill_date":record.map(|(date,_)|iso(date)).transpose()?}));
     }
+    anvil_task_contract::log(
+        "DEBUG",
+        format_args!(
+            "Account {} has {} domain(s)",
+            call.execution_target_id,
+            rows.len()
+        ),
+    );
     Ok(finish(
         call,
         json!({"domain_count":rows.len(),"total_cost":round(total),"domains":rows}),
@@ -409,7 +417,17 @@ pub(super) async fn storage(call: &Invocation, session: &RegionalSession) -> Run
         }.await;
         match collected {
             Ok(row) => results.push(row),
-            Err(error) => errors.push(json!({"service":org,"error":error.to_string()})),
+            Err(error) => {
+                if error.to_string().starts_with("No Storage Lens CSV export") {
+                    anvil_task_contract::log("WARNING", &error);
+                } else {
+                    anvil_task_contract::log(
+                        "ERROR",
+                        format_args!("Storage Lens export for {org} failed"),
+                    );
+                }
+                errors.push(json!({"service":org,"error":error.to_string()}))
+            }
         }
     }
     Ok(finish(

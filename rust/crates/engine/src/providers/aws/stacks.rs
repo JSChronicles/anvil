@@ -51,6 +51,7 @@ async fn delete(client: &Client, id: &str, stack: &Stack, retain: bool) -> RunRe
         .send()
         .await
         .map_err(|error| service_error("DeleteStack", error))?;
+    anvil_task_contract::log("INFO", format_args!("Delete initiated for stack '{name}'"));
     let mut retained = Vec::new();
     if let Err(error) = wait(client, id).await {
         if !retain {
@@ -80,6 +81,10 @@ async fn delete(client: &Client, id: &str, stack: &Stack, retain: bool) -> RunRe
         if retained.is_empty() {
             return Err(format!("'{name}' failed to delete and no DELETE_FAILED resources were found to retain: {error}").into());
         }
+        anvil_task_contract::log(
+            "WARNING",
+            format_args!("'{name}' failed to delete; retrying while retaining stuck resources"),
+        );
         client
             .delete_stack()
             .stack_name(id)
@@ -90,6 +95,14 @@ async fn delete(client: &Client, id: &str, stack: &Stack, retain: bool) -> RunRe
         wait(client, id).await.map_err(|error| {
             format!("'{name}' still failed to delete after retaining {retained:?}: {error}")
         })?;
+    }
+    if retained.is_empty() {
+        anvil_task_contract::log("INFO", format_args!("Deleted stack '{name}'"));
+    } else {
+        anvil_task_contract::log(
+            "WARNING",
+            format_args!("Deleted stack '{name}', retaining: {retained:?}"),
+        );
     }
     Ok(json!({
         "stack_id": id,
@@ -131,10 +144,22 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
     for &id in &ids {
         let outcome = match describe(&client, id).await {
             Ok(None) => {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!("Stack '{id}' does not exist; skipping"),
+                );
                 skipped.push(json!({"stack_id": id, "reason": "not_found"}));
                 continue;
             }
-            Ok(Some(_)) if call.dry_run => {
+            Ok(Some(stack)) if call.dry_run => {
+                anvil_task_contract::log(
+                    "INFO",
+                    format_args!(
+                        "(dry-run) Would delete stack '{}' (currently {})",
+                        stack.stack_name().unwrap_or(id),
+                        stack.stack_status().map_or("unknown", |s| s.as_str())
+                    ),
+                );
                 planned += 1;
                 continue;
             }
@@ -143,7 +168,10 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         };
         match outcome {
             Ok(row) => removed.push(row),
-            Err(error) => failed.push(json!({"stack_id": id, "error": error.to_string()})),
+            Err(error) => {
+                anvil_task_contract::log("WARNING", format_args!("Failed to remove stack '{id}'"));
+                failed.push(json!({"stack_id": id, "error": error.to_string()}))
+            }
         }
     }
     let action = if call.dry_run {

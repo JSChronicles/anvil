@@ -6,7 +6,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol, cast
 
-from anvil.providers.base import ProviderPreparationCache
+from anvil.descriptors import TargetDescriptor
+from anvil.providers.base import ProviderPreparationCache, log_discovery_candidates
 from anvil.providers.gitlab.auth import GitLabAuthSettings
 from anvil.providers.gitlab.config import MODE_GROUPS, MODE_PROJECTS
 from anvil.providers.gitlab.session import GitLabSessionFactory
@@ -52,10 +53,12 @@ class GitLabTargetResolver:
         exclude: list[str] | None,
         settings: GitLabAuthSettings,
         cache: ProviderPreparationCache,
+        target: TargetDescriptor | None = None,
     ) -> list[GitLabResource]:
         """Resolve selected GitLab groups or projects deterministically.
 
         Args:
+            target: Configured target for discovery diagnostics.
             mode: Provider-owned ``groups`` or ``projects`` mode.
             include: Explicit numeric IDs or full paths.
             exclude: IDs or full paths excluded from discovery.
@@ -98,6 +101,8 @@ class GitLabTargetResolver:
                     settings=settings,
                     cache=cache,
                 )
+                if target is not None:
+                    log_discovery_candidates(target, len(resources))
                 resources = self._apply_exclude(
                     resources=resources, exclude=exclude, target_type=target_type
                 )

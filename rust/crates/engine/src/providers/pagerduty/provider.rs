@@ -253,10 +253,18 @@ async fn inventory(
     data[count] = json!(n);
     data[field] = Value::Array(items);
     let mut result = TaskResult::success(call, data);
-    result.actions.push(format!(
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Listed {n} PagerDuty {label} for {}",
+            call.execution_target_name
+        ),
+    );
+    let message = format!(
         "Listed {n} PagerDuty {label} for {} region {}",
         call.execution_target_id, call.region
-    ));
+    );
+    result.actions.push(message);
     Ok(result)
 }
 
@@ -279,9 +287,10 @@ async fn remove(
         }
         if call.dry_run {
             rows.push(json!({"id":id,"status":"planned"}));
-            actions.push(format!(
-                "(dry-run) Would remove PagerDuty user {id} from account {account}"
-            ));
+            let message =
+                format!("(dry-run) Would remove PagerDuty user {id} from account {account}");
+            anvil_task_contract::log("INFO", &message);
+            actions.push(message);
             continue;
         }
         // Once submitted a deletion may have succeeded even if the response was lost.
@@ -290,9 +299,9 @@ async fn remove(
             Ok(()) => {
                 removed += 1;
                 rows.push(json!({"id":id,"status":"removed"}));
-                actions.push(format!(
-                    "Removed PagerDuty user {id} from account {account}"
-                ));
+                let message = format!("Removed PagerDuty user {id} from account {account}");
+                anvil_task_contract::log("INFO", &message);
+                actions.push(message);
             }
             Err(error) => {
                 failed += 1;
@@ -300,6 +309,10 @@ async fn remove(
                     .api_failure()
                     .map(|failure| format!("{:?}", failure.kind))
                     .unwrap_or_else(|| "UnknownOutcome".into());
+                anvil_task_contract::log(
+                    "ERROR",
+                    format_args!("Failed to remove PagerDuty user {id}: {kind}"),
+                );
                 rows.push(json!({"id":id,"status":"failed","error":kind}));
             }
         }

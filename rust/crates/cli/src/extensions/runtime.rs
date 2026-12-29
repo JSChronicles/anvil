@@ -125,6 +125,31 @@ fn invoke(path: &Path, request: &Value, live: Option<&Live>) -> Result<Value> {
     Ok(result)
 }
 
+fn provider_label(target: &Value) -> Result<String> {
+    Ok(format!(
+        "target={} provider={}",
+        target["name"].as_str().ok_or("missing target name")?,
+        target["provider"]["name"]
+            .as_str()
+            .ok_or("missing provider")?
+    ))
+}
+
+fn external_auth(provider: &Path, target: &Value, live: Option<&Live>) -> Result<Value> {
+    let label = provider_label(target)?;
+    crate::logging::info(&format!("Running auth check for {label}"));
+    let result = invoke(provider, &json!({"operation":"auth","target":target}), live);
+    if result
+        .as_ref()
+        .is_ok_and(|response| response["status"] == "success")
+    {
+        crate::logging::info(&format!("Auth check passed for {label}"));
+    } else {
+        crate::logging::event("ERROR", &format!("Auth check failed for {label}"));
+    }
+    result
+}
+
 fn coordinates(
     provider: &Path,
     target: &Value,
@@ -140,13 +165,33 @@ fn coordinates(
     if let Some(live) = live {
         live.phase(index, Phase::Preparing, None);
     }
-    let auth = invoke(provider, &json!({"operation":"auth","target":target}), live)?;
+    let auth = external_auth(provider, target, live)?;
     if auth["status"] != "success" {
         return Err(format!("provider authentication failed: {}", auth["error"]).into());
     }
     if let Some(live) = live {
         live.phase(index, Phase::Resolving, None);
     }
+    let label = provider_label(target)?;
+    crate::logging::info(&format!("Starting discovery for {label}"));
+    let resolved = resolve_external(provider, target, args, live, &label);
+    match &resolved {
+        Ok(targets) => crate::logging::info(&format!(
+            "Discovery complete for {label} selected={}",
+            targets.len()
+        )),
+        Err(_) => crate::logging::event("ERROR", &format!("Discovery failed for {label}")),
+    }
+    resolved
+}
+
+fn resolve_external(
+    provider: &Path,
+    target: &Value,
+    args: &Value,
+    live: Option<&Live>,
+    label: &str,
+) -> Result<Vec<Value>> {
     let mut reply = invoke(
         provider,
         &json!({"operation":"resolve","target":target}),
@@ -192,6 +237,10 @@ fn coordinates(
             }
         }
     }
+    crate::logging::info(&format!(
+        "Discovery candidates for {label} count={}",
+        targets.len()
+    ));
     targets.retain(|entity| {
         [target, args].iter().all(|source| {
             source["include"]
@@ -498,6 +547,15 @@ fn check(
                 .args(values.iter().filter_map(Value::as_str));
         }
     }
+    if auth {
+        // Drain diagnostics while the engine reads its request and writes the report.
+        let (success, report) =
+            exchange(&mut command, &serde_json::to_value(config)?, None, 0, true)?;
+        if !success {
+            return Err("engine authentication check failed".into());
+        }
+        return Ok(report);
+    }
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -722,28 +780,26 @@ pub fn run_all(
         }
         if args["command"] == "validate" {
             if args["auth"] == true {
-                let mut report = check(&engine, &config, args, true)?;
-                let checks = report["auth"]
-                    .as_array_mut()
-                    .ok_or("invalid auth response")?;
-                for (target_index, target) in config["targets"]
-                    .as_array()
-                    .ok_or("missing targets")?
-                    .iter()
-                    .enumerate()
-                {
-                    if programs.adapters.contains(&target_index)
+                // Route each check once so a Python adapter never reports a second native outcome.
+                let uses_adapter = |index: usize, target: &Value| {
+                    programs.adapters.contains(&index)
                         && !matches!(
                             target["provider"]["name"].as_str(),
                             Some("gcp" | "datadog" | "azure" | "cloudflare")
                         )
-                    {
-                        if matches!(
-                            target["provider"]["name"].as_str(),
-                            Some("github" | "gitlab" | "pagerduty" | "jfrogartifactory")
-                        ) {
-                            checks.retain(|entry| entry["target"] != target["name"]);
-                        }
+                };
+                let targets = config["targets"].as_array().ok_or("missing targets")?;
+                let native: Vec<_> = targets
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, target)| (!uses_adapter(index, target)).then_some(target))
+                    .collect();
+                let mut report = check(&engine, &json!({"targets": native}), args, true)?;
+                let checks = report["auth"]
+                    .as_array_mut()
+                    .ok_or("invalid auth response")?;
+                for (target_index, target) in targets.iter().enumerate() {
+                    if uses_adapter(target_index, target) {
                         checks.push(adapter(
                             &programs,
                             &adapter_request("auth", target, args),
@@ -757,8 +813,7 @@ pub fn run_all(
                         .as_str()
                         .ok_or("missing provider")?;
                     if let Some(provider) = programs.providers.get(name) {
-                        let mut result =
-                            invoke(provider, &json!({"operation":"auth","target":target}), None)?;
+                        let mut result = external_auth(provider, target, None)?;
                         if !result.is_object() {
                             return Err("invalid provider authentication response".into());
                         }

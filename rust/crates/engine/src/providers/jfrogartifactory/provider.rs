@@ -363,6 +363,14 @@ fn finish(
         result.status = TaskStatus::Interrupted;
         result.error = Some("Artifactory inventory interrupted".into());
     } else {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Listed {} Artifactory {label} for {}",
+                rows.len(),
+                call.execution_target_name
+            ),
+        );
         result
             .actions
             .push(format!("Listed {} Artifactory {label}", rows.len()));

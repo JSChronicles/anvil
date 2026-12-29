@@ -29,11 +29,25 @@ pub(super) async fn run(call: &Invocation, session: &Handle) -> ProtocolResult<T
         let protection = session
             .get(&format!("{path}/branches{}/protection", url.path()))
             .await?;
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Audited GitHub branch protection for repository {} branch={branch} protected={} region={}",
+                call.execution_target_name,
+                if protection.is_some() {
+                    "True"
+                } else {
+                    "False"
+                },
+                call.region
+            ),
+        );
         (
             json!({"branch":branch,"protected":protection.is_some(),"protection":protection}),
             format!("Audited GitHub branch protection for repository {target} branch {branch}"),
         )
     };
+
     let mut result = TaskResult::success(call, data);
     result
         .actions

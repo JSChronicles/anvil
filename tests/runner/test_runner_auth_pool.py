@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from types import SimpleNamespace
@@ -164,7 +165,8 @@ def test_run_auth_checks_preserves_mixed_results_in_input_order(monkeypatch):
 
 
 @pytest.mark.parametrize("status", [ExecutionStatus.SUCCESS, ExecutionStatus.ERROR])
-def test_run_auth_checks_reuses_same_provider_cache_key(monkeypatch, status):
+def test_run_auth_checks_reuses_same_provider_cache_key(monkeypatch, status, caplog):
+    caplog.set_level(logging.INFO, logger="anvil.runner")
     targets = [
         _target(name="target-a", profile="shared"),
         _target(name="target-b", profile="shared"),
@@ -180,6 +182,11 @@ def test_run_auth_checks_reuses_same_provider_cache_key(monkeypatch, status):
     result = run_auth_checks(targets=targets)
 
     assert calls == ["target-a"]
+    outcome = "passed" if status is ExecutionStatus.SUCCESS else "failed"
+    for target in targets:
+        label = f"target={target.name} provider=test"
+        assert caplog.messages.count(f"Running auth check for {label}") == 1
+        assert caplog.messages.count(f"Auth check {outcome} for {label}") == 1
     assert [item.target_name for item in result.auth_results] == [
         "target-a",
         "target-b",

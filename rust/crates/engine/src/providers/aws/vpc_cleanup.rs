@@ -356,6 +356,10 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
             .as_object()
             .is_some_and(|map| !map.is_empty())
         {
+            anvil_task_contract::log(
+                "WARNING",
+                format_args!("Skipping default VPC {id}: {}", finding["blockers"]),
+            );
             finding["status"] = json!("blocked");
         } else if call.dry_run {
             finding["status"] = json!("planned");

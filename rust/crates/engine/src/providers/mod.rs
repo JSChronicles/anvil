@@ -1,4 +1,6 @@
 //! Provider policy for the standalone scheduler. Credentials stay in the engine.
+#[cfg(test)]
+mod log_tests;
 pub(crate) mod native_cloud;
 pub(crate) mod regions;
 use crate::workflow::Scope;
@@ -9,6 +11,56 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use regions::{is_region_selector, select_regions};
+
+/// Log configured target names only. Credentials and SDK errors stay out of these events.
+pub(crate) struct ProviderLog<'a> {
+    pub provider: &'a str,
+    pub target: &'a str,
+}
+
+impl std::fmt::Display for ProviderLog<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "target={} provider={}", self.target, self.provider)
+    }
+}
+
+impl ProviderLog<'_> {
+    pub fn auth_start(&self) {
+        anvil_task_contract::log("INFO", format_args!("Running auth check for {self}"));
+    }
+
+    pub fn auth_end(&self, success: bool, deferred: bool) {
+        let (level, outcome) = if !success {
+            ("ERROR", "failed")
+        } else if deferred {
+            ("INFO", "deferred")
+        } else {
+            ("INFO", "passed")
+        };
+        anvil_task_contract::log(level, format_args!("Auth check {outcome} for {self}"));
+    }
+
+    pub fn discovery_start(&self) {
+        anvil_task_contract::log("INFO", format_args!("Starting discovery for {self}"));
+    }
+
+    pub fn candidates(&self, count: usize) {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!("Discovery candidates for {self} count={count}"),
+        );
+    }
+
+    pub fn discovery_end(&self, selected: Option<usize>) {
+        match selected {
+            Some(count) => anvil_task_contract::log(
+                "INFO",
+                format_args!("Discovery complete for {self} selected={count}"),
+            ),
+            None => anvil_task_contract::log("ERROR", format_args!("Discovery failed for {self}")),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub(crate) struct ScopedTarget {
@@ -116,6 +168,7 @@ trait Driver {
 
     const MODES: &'static [&'static str];
     const ALLOW_EMPTY: bool = false;
+    const DEFERRED_AUTH: bool = false;
     const AUTH_MESSAGE: &'static str = "Authenticated successfully.";
 
     fn configure(
@@ -143,12 +196,25 @@ trait Driver {
     ) -> ProtocolResult<Value> {
         Err("unsupported native cloud provider operation".into())
     }
+    // Some providers need to retain a filtered selection for subsequent tasks.
+    async fn select(
+        &mut self,
+        _plan: &Cloud,
+        _log: Option<&ProviderLog<'_>>,
+    ) -> ProtocolResult<()> {
+        Ok(())
+    }
     async fn targets(&self, plan: &Cloud) -> ProtocolResult<Vec<ScopedTarget>>;
     async fn auth(plan: &Cloud) -> Value
     where
         Self: Sized,
     {
-        let error = Self::open(plan).await.err().map(|error| error.to_string());
+        let checked = async {
+            let mut session = Self::open(plan).await?;
+            session.select(plan, None).await
+        }
+        .await;
+        let error = checked.err().map(|error| error.to_string());
         json!({"target":plan.name,"source":"native","status":if error.is_some() {"error"} else {"success"},
             "message":error.unwrap_or_else(||Self::AUTH_MESSAGE.into())})
     }
@@ -174,11 +240,18 @@ macro_rules! clouds {
                         let mut call=native_cloud::tests::invocation($name,name,kind);
                         call.dry_run=true;
                         call.metadata.insert("users".into(),json!(["fixture-user"]));
+                        eprintln!("ANVIL_TASK {}/{}", $name, name);
                         let result=$module::dispatch(&call,&session).await.unwrap();
                         println!("ANVIL_CASE {}",json!({"call":call,"response":result}));
                     }
                 }
             )*
+        }
+        #[cfg(test)]
+        #[tokio::test]
+        #[ignore = "captured by the discovery parity tests"]
+        async fn provider_log_parity() {
+            $(log_tests::exercise($name).await;)*
         }
         pub enum Runtime {
             $($variant($module::Handle),)*
@@ -238,16 +311,19 @@ macro_rules! clouds {
                 }
             }
             pub async fn auth(&self)->Value {
-                match self.provider.name.as_str() {
+                let log = self.diagnostics();
+                log.auth_start();
+                let result = match self.provider.name.as_str() {
                     $($name => <$module::Handle as Driver>::auth(self).await,)*
                     _=>json!({"status":"error","message":"unknown provider"}),
-                }
+                };
+                log.auth_end(result["status"] == "success", result["source"] == "deferred");
+                result
             }
             pub async fn resolve(&self)->ProtocolResult<(Runtime,Vec<ScopedTarget>)> {
                 match self.provider.name.as_str() {
                     $($name => {
-                        let session=<$module::Handle as Driver>::open(self).await?;
-                        let targets=Driver::targets(&session,self).await?;
+                        let (session,targets) = self.resolve_with::<$module::Handle>().await?;
                         Ok((Runtime::$variant(session),targets))
                     },)*
                     _=>Err("unknown provider".into()),
@@ -260,6 +336,29 @@ macro_rules! clouds {
 include!(concat!(env!("OUT_DIR"), "/providers.rs"));
 
 impl Cloud {
+    fn diagnostics(&self) -> ProviderLog<'_> {
+        ProviderLog {
+            provider: &self.provider.name,
+            target: &self.name,
+        }
+    }
+
+    async fn resolve_with<D: Driver>(&self) -> ProtocolResult<(D, Vec<ScopedTarget>)> {
+        let log = self.diagnostics();
+        log.auth_start();
+        let session = D::open(self).await;
+        log.auth_end(session.is_ok(), D::DEFERRED_AUTH);
+        let mut session = session?;
+        log.discovery_start();
+        let targets = async {
+            session.select(self, Some(&log)).await?;
+            session.targets(self).await
+        }
+        .await;
+        log.discovery_end(targets.as_ref().ok().map(Vec::len));
+        Ok((session, targets?))
+    }
+
     pub fn parse(
         target: &Value,
         include: Option<&[String]>,
@@ -332,6 +431,7 @@ impl Cloud {
                     ids.insert(id.to_owned(), name.to_owned());
                 }
             }
+            self.diagnostics().candidates(ids.len());
             for id in self.include.iter().chain(self.exclude.iter()).flatten() {
                 if !ids.contains_key(id) {
                     return Err(format!("unknown {} target {id}", self.provider.name).into());

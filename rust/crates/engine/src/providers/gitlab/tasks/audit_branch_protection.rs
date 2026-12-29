@@ -20,7 +20,15 @@ pub(super) async fn run(call: &Invocation, session: &Handle) -> ProtocolResult<T
             ),
         )
     };
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Audited {} GitLab protected branch rule(s) for {}",
+            data["protected_branch_count"], call.execution_target_name
+        ),
+    );
     let mut result = TaskResult::success(call, data);
+
     result.actions.push(action);
     Ok(result)
 }

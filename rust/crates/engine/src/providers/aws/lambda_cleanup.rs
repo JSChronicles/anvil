@@ -76,6 +76,17 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
                     continue;
                 }
             }
+            if call.dry_run {
+                anvil_task_contract::log(
+                    "DEBUG",
+                    format_args!("(dry-run) Would point {name}:{alias_name} at $LATEST"),
+                );
+            } else {
+                anvil_task_contract::log(
+                    "DEBUG",
+                    format_args!("Pointed {name}:{alias_name} at $LATEST"),
+                );
+            }
             repointed.push(alias_name.to_owned());
         }
         let mut deleted = Vec::new();
@@ -118,6 +129,14 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
                             .unwrap_or("Unknown")
                     ));
                     continue;
+                }
+                if call.dry_run {
+                    anvil_task_contract::log(
+                        "DEBUG",
+                        format_args!("(dry-run) Would delete {name}:{version}"),
+                    );
+                } else {
+                    anvil_task_contract::log("DEBUG", format_args!("Deleted {name}:{version}"));
                 }
                 deleted.push(version);
             }

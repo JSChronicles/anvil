@@ -254,6 +254,9 @@ impl Client {
         if plan.include.is_none() {
             targets.sort_by(|left, right| left.id.cmp(&right.id));
         }
+        if plan.include.is_none() {
+            plan.diagnostics().candidates(targets.len());
+        }
         if let Some(exclude) = &plan.exclude {
             if exclude
                 .iter()
@@ -346,9 +349,10 @@ impl Client {
                 }
                 ("removed", "Removed")
             };
-            actions.push(format!(
-                "{verb} Cloudflare account member {member} from account {target}"
-            ));
+            let message =
+                format!("{verb} Cloudflare account member {member} from account {target}");
+            anvil_task_contract::log("INFO", &message);
+            actions.push(message);
             rows.push(json!({"id":member,"status":status}));
         }
         let planned = if call.dry_run { selected.len() } else { 0 };

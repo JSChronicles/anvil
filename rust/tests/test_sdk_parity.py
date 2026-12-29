@@ -1,8 +1,10 @@
 """Run discovered task bodies using offline clients in the Rust test build."""
 
 import json
+import logging
 import os
 import subprocess
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
@@ -112,6 +114,7 @@ def native_rows():
                 env={
                     **os.environ,
                     "ANVIL_TEST_PORT": str(server.server_port),
+                    "ANVIL_LOG_EVENTS": "1",
                     "NO_PROXY": "127.0.0.1",
                 },
                 capture_output=True,
@@ -131,7 +134,22 @@ def native_rows():
             assert key not in rows
             rows[key] = row
     assert rows
-    return rows
+    # The Rust harness runs one task at a time. Preserve task boundaries so
+    # diagnostics from one handler cannot compensate for a missing sibling log.
+    logs = {}
+    current = None
+    for line in run.stderr.splitlines():
+        if line.startswith("ANVIL_TASK "):
+            owner, name = line.removeprefix("ANVIL_TASK ").split("/")
+            current = Identity("task", owner, name)
+            assert current not in logs
+            logs[current] = Counter()
+        elif line.startswith("anvil-log "):
+            assert current is not None
+            event = json.loads(line.removeprefix("anvil-log "))
+            logs[current][event["level"], event["message"]] += 1
+    assert logs.keys() == rows.keys()
+    return rows, logs
 
 
 @pytest.fixture
@@ -227,7 +245,9 @@ def datadog_session(monkeypatch):
     return SimpleNamespace(client=object())
 
 
-def test_sdk_parity(native_rows, request, record_property):
+def test_sdk_parity(native_rows, request, record_property, caplog):
+    native_rows, native_logs = native_rows
+    caplog.set_level(logging.INFO, logger="anvil.providers")
     owners = {key.owner for key in native_rows}
     assert set(native_rows) == {
         key for key in native_components() if key.kind == "task" and key.owner in owners
@@ -236,6 +256,7 @@ def test_sdk_parity(native_rows, request, record_property):
         call = row["call"]
         session = request.getfixturevalue(key.owner + "_session")
         actions = ActionRecorder([])
+        caplog.clear()
         result = python_components()[key].load()(
             **{
                 k: call[k]
@@ -259,3 +280,11 @@ def test_sdk_parity(native_rows, request, record_property):
         assert native["result"] == result, key
         assert "redact-me" not in json.dumps(result)
         record_property("native_comparison", str(key))
+        python_logs = Counter(
+            (record.levelname, record.getMessage())
+            for record in caplog.records
+            if record.name.startswith("anvil.providers.")
+        )
+        assert native_logs[key] == python_logs, key
+        record_property("sdk_task_logs", str(key))
+    assert any(native_logs.values())

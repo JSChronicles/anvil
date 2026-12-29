@@ -21,6 +21,7 @@ from anvil.providers.base import (
     ProviderPreparationCache,
     ProviderRegion,
     configured_or_default_regions,
+    log_discovery_candidates,
     narrow_include,
     validate_region_selectors,
     validate_string_options,
@@ -315,6 +316,7 @@ class CloudflareProvider:
                         ),
                     )
                     accounts = self._cached_accounts(cached)
+                    log_discovery_candidates(target, len(accounts))
                     accounts = self._exclude_accounts(accounts, exclude=exclude)
             preflight = CloudflarePreflightData(
                 settings=settings, accounts=tuple(accounts)
@@ -348,6 +350,7 @@ class CloudflareProvider:
                         ),
                     )
                     zones = self._cached_zones(cached)
+                    log_discovery_candidates(target, len(zones))
                     zones = self._exclude_zones(zones, exclude=exclude)
             preflight = CloudflarePreflightData(settings=settings, zones=tuple(zones))
             execution_keys = tuple(

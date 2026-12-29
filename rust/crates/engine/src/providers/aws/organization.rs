@@ -55,6 +55,13 @@ async fn controls(client: &ControlTower, arn: &str) -> RunResult<Vec<String>> {
                 );
                 return Ok(Vec::new());
             }
+            Err(error) => {
+                anvil_task_contract::log(
+                    "ERROR",
+                    format_args!("Unexpected error while listing controls for OU '{arn}'"),
+                );
+                return Err(error.into());
+            }
             other => other?,
         };
         for control in page.enabled_controls() {
@@ -176,8 +183,22 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         .master_account_id()
         .ok_or("Missing management account ID")?;
     if management != call.execution_target_id {
+        anvil_task_contract::log(
+            "INFO",
+            format_args!(
+                "Skipping account '{}' because it is not the management account",
+                call.execution_target_id
+            ),
+        );
         return Ok(TaskResult::success(call, json!({"skipped": true})));
     }
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Gathering organization structure in management account '{}'",
+            call.execution_target_id
+        ),
+    );
     let organization_id = org.id().ok_or("Missing organization ID")?;
     let roots = client.list_roots().send().await?;
     let root = roots
@@ -185,6 +206,7 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         .first()
         .and_then(|root| root.id())
         .ok_or("Missing organization root ID")?;
+    anvil_task_contract::log("DEBUG", format_args!("Resolved root ID '{root}'"));
     let discovered = units(&client, root).await?;
     let parents = std::iter::once(root).chain(discovered.iter().map(|unit| unit.id.as_str()));
     let children: Vec<_> = stream::iter(parents)

@@ -314,6 +314,13 @@ and redirected output, which retain normal line-oriented logging. Use
 `--progress bar` to force the live display or `--progress off` to disable it.
 The table shows each target's effective dry-run setting as `true` or `false`.
 
+Python and Rust log the start and outcome of each target's authentication
+check. A deferred check means the provider validates credentials at runtime.
+During a run, discovery logs the number of execution targets selected after
+filtering. Providers that enumerate candidates also log the count before
+filtering. These events identify the target and provider without including
+credentials.
+
 ```yaml
 # orgs.yaml example
 schema_version: 2
@@ -675,6 +682,11 @@ paths as above, relative to that folder. External components are executable
 programs with a separate protocol. See the [working folder examples](rust/tests/test_folder_components.py)
 for provider, task and report inputs and outputs.
 
+Use `anvil_task_contract::log("INFO", message)` for Rust diagnostics.
+The [example task executable](rust/examples/noop-plugin/src/main.rs) logs
+each invocation on stderr and reserves stdout for the worker protocol.
+Recording an action alone does not print a log message.
+
 The CLI compiles selected Rust sources on demand with Cargo. A CLI built
 in its own checkout also searches `src/anvil` by default. An empty
 `ANVIL_DEV_ROOT` disables source discovery. For deployment, the existing
@@ -695,9 +707,17 @@ the selected tests. Use `-v` to show the names of uncovered tasks.
   and the Python loaders.
 - Preflight checks use shipped provider examples. Scheduler checks compare
   task scope, dependencies, dry runs and partial failures with offline callbacks.
+  For every shared task, both schedulers must deliver the expected log levels,
+  messages and counts per execution target and region. Skipped callbacks must
+  emit nothing.
+- Each shared provider gets lifecycle logging checks. Offline drivers exercise
+  authentication failure, discovery failure and filtered selection. AWS uses
+  its own scheduler against a local API fixture.
 - Direct comparisons exercise both task implementations using local services,
   SDK doubles or the test-only Rust harness. They check structured results,
-  actions and errors. Python fallback cannot count as native coverage.
+  actions and errors. The SDK harness compares log levels, messages and counts
+  separately for each task. Paired CLI runs compare diagnostics independently
+  of concurrent task order. Python fallback cannot count as native coverage.
 
 A new task gets discovery and scheduling checks automatically when both
 implementations exist. A new provider needs an example target for preflight.

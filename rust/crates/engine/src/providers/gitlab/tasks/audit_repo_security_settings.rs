@@ -17,7 +17,15 @@ pub(super) async fn run(call: &Invocation, session: &Handle) -> ProtocolResult<T
             format!("Audited GitLab project security settings for {target}"),
         )
     };
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Audited GitLab project security settings for {}",
+            call.execution_target_name
+        ),
+    );
     let mut result = TaskResult::success(call, data);
+
     result.actions.push(action);
     Ok(result)
 }

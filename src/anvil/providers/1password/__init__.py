@@ -22,6 +22,7 @@ from anvil.providers.base import (
     ProviderMetadata,
     ProviderPreparation,
     ProviderPreparationCache,
+    log_discovery_candidates,
     narrow_include,
     secret_fingerprint,
 )
@@ -92,7 +93,7 @@ class OnePasswordProvider(GlobalTokenProvider):
             )
         settings = self._settings(target)
         selection = self._select_vaults(
-            settings, include=include, exclude=exclude, cache=cache
+            settings, target=target, include=include, exclude=exclude, cache=cache
         )
         return ProviderPreparation(
             data=_VaultPreparation(settings=settings, vaults=selection),
@@ -127,7 +128,9 @@ class OnePasswordProvider(GlobalTokenProvider):
             settings = self._settings(target)
             preparation = _VaultPreparation(
                 settings=settings,
-                vaults=self._select_vaults(settings, include=include, exclude=exclude),
+                vaults=self._select_vaults(
+                    settings, target=target, include=include, exclude=exclude
+                ),
             )
         if not isinstance(preparation, _VaultPreparation):
             raise TypeError(
@@ -166,6 +169,7 @@ class OnePasswordProvider(GlobalTokenProvider):
         *,
         include: list[str] | None,
         exclude: list[str] | None,
+        target: TargetDescriptor,
         cache: ProviderPreparationCache | None = None,
     ) -> VaultSelection:
         if include is not None:
@@ -182,6 +186,8 @@ class OnePasswordProvider(GlobalTokenProvider):
                 create=lambda: self._discover_vaults(settings),
             )
             vaults = cast(tuple[tuple[str, str], ...], cached)
+        if target.mode == "vaults":
+            log_discovery_candidates(target, len(vaults))
         excluded_ids = set(exclude or ())
         unknown = excluded_ids - {vault_id for vault_id, _ in vaults}
         if unknown:

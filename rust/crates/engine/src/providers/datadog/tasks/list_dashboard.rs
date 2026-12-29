@@ -29,6 +29,13 @@ pub(super) async fn run(task: &Invocation, session: &Handle) -> ProtocolResult<T
         )
     };
     let mut result = TaskResult::success(task, value);
+    anvil_task_contract::log(
+        "INFO",
+        format_args!(
+            "Listed {count} Datadog {resource}(s) for {}",
+            task.execution_target_name
+        ),
+    );
     result.actions.push(format!(
         "Listed {count} Datadog {resource}(s) for {} region {}",
         task.execution_target_id, task.region

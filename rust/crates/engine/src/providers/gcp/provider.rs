@@ -128,6 +128,7 @@ impl super::Driver for Handle {
     }
 
     const MODES: &[&str] = &["projects"];
+    const DEFERRED_AUTH: bool = true;
     async fn auth(plan: &super::Cloud) -> Value {
         json!({"target":plan.name,"source":"deferred","status":"success","message":"GCP authentication is validated at runtime."})
     }

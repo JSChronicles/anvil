@@ -80,6 +80,10 @@ fn issue(service: &str, error: &str, errors: &mut Vec<Value>, skipped: Option<&m
     {
         skipped.push(json!({"service":service,"reason":error}));
     } else {
+        anvil_task_contract::log(
+            "WARNING",
+            format_args!("{service} collection failed: {error}"),
+        );
         errors.push(json!({"service":service,"error":error}));
     }
 }
@@ -124,7 +128,10 @@ async fn acl_list(client: &Waf, scope: Scope) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 
-pub(super) async fn cloudfront(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn cloudfront(
+    call: &Invocation,
+    session: &RegionalSession,
+) -> RunResult<TaskResult> {
     let client = session.client_in("us-east-1", aws_sdk_cloudfront::Client::new);
     let waf = session.client_in("us-east-1", Waf::new);
     let mut errors = Vec::new();
@@ -552,7 +559,10 @@ async fn amplify(session: &RegionalSession) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 
-pub(super) async fn regional(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
+pub(super) async fn regional(
+    call: &Invocation,
+    session: &RegionalSession,
+) -> RunResult<TaskResult> {
     let mut rows = Vec::new();
     let mut errors = Vec::new();
     let mut skipped = Vec::new();
