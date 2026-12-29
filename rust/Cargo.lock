@@ -145,6 +145,7 @@ dependencies = [
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
+ "aws-smithy-xml",
  "azure_core",
  "azure_identity",
  "chrono",

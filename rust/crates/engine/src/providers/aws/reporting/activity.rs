@@ -113,7 +113,8 @@ async fn query(client: &Client, options: &Options<'_>, sql: String) -> RunResult
         )
         .work_group(options.workgroup)
         .send()
-        .await?;
+        .await
+        .map_err(|error| service_error("StartQueryExecution", error))?;
     let id = started
         .query_execution_id()
         .ok_or("missing Athena query ID")?;
@@ -123,7 +124,8 @@ async fn query(client: &Client, options: &Options<'_>, sql: String) -> RunResult
             .get_query_execution()
             .query_execution_id(id)
             .send()
-            .await?;
+            .await
+            .map_err(|error| service_error("GetQueryExecution", error))?;
         let status = page
             .query_execution()
             .and_then(|query| query.status())
@@ -151,7 +153,12 @@ async fn query(client: &Client, options: &Options<'_>, sql: String) -> RunResult
     let mut headers: Option<Vec<String>> = None;
     let mut rows = Vec::new();
     while let Some(page) = pages.next().await {
-        for row in page?.result_set().into_iter().flat_map(|set| set.rows()) {
+        for row in page
+            .map_err(|error| service_error("GetQueryResults", error))?
+            .result_set()
+            .into_iter()
+            .flat_map(|set| set.rows())
+        {
             let values = row.data().iter().map(|datum| datum.var_char_value());
             if let Some(keys) = &headers {
                 rows.push(

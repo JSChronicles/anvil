@@ -9,6 +9,7 @@ onepassword-sdk = { version = "=0.4.0", default-features = false, features = ["s
 anvil-cancellation.workspace = true
 anvil-task-contract.workspace = true
 aws-config = "1"
+aws-smithy-xml = "0.64"
 aws-smithy-types = "1"
 aws-smithy-runtime = { version = "1.17.1", features = ["default-https-client"] }
 aws-smithy-runtime-api = "1"

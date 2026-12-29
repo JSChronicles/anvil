@@ -51,7 +51,10 @@ pub(super) async fn subnets(call: &Invocation, session: &RegionalSession) -> Run
     let mut rows = Vec::new();
     while let Some(page) = pages.next().await {
         count += 1;
-        for subnet in page?.subnets() {
+        for subnet in page
+            .map_err(|error| super::service_error("DescribeSubnets", error))?
+            .subnets()
+        {
             let (Some(id), Some(vpc)) = (subnet.subnet_id(), subnet.vpc_id()) else {
                 continue;
             };
@@ -155,6 +158,7 @@ pub(super) async fn compare(call: &Invocation, session: &RegionalSession) -> Run
             .auto_scaling_group_names(&group)
             .send()
             .await
+            .map_err(|error| super::service_error("DescribeAutoScalingGroups", error))
             .inspect_err(|_| {
                 anvil_task_contract::log("ERROR", format_args!("Error describing ASG '{group}'"))
             })?;
@@ -189,7 +193,11 @@ pub(super) async fn compare(call: &Invocation, session: &RegionalSession) -> Run
             .into_paginator()
             .send();
         while let Some(page) = pages.next().await {
-            for chunk in page?.container_instance_arns().chunks(100) {
+            for chunk in page
+                .map_err(|error| super::service_error("ListContainerInstances", error))?
+                .container_instance_arns()
+                .chunks(100)
+            {
                 anvil_task_contract::log(
                     "DEBUG",
                     format_args!("Gathering ec2InstanceIds for cluster '{cluster}'"),
@@ -199,7 +207,8 @@ pub(super) async fn compare(call: &Invocation, session: &RegionalSession) -> Run
                     .cluster(cluster)
                     .set_container_instances(Some(chunk.to_vec()))
                     .send()
-                    .await?;
+                    .await
+                    .map_err(|error| super::service_error("DescribeContainerInstances", error))?;
                 for instance in response.container_instances() {
                     let id=instance.ec2_instance_id().ok_or("ECS describe_container_instances returned a container instance without a string ec2InstanceId")?;
                     registered.insert(id.to_owned());

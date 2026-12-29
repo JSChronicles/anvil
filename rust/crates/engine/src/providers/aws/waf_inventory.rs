@@ -128,6 +128,59 @@ async fn acl_list(client: &Waf, scope: Scope) -> RunResult<Vec<Value>> {
     Ok(rows)
 }
 
+// ListDistributionsByWebACLId can omit HttpVersion, which the SDK requires
+// for a full DistributionSummary. Only IDs and pagination are needed here.
+fn association_page(body: &[u8]) -> RunResult<(Vec<String>, Option<String>)> {
+    use aws_smithy_xml::decode::{Document, try_data};
+    let mut document = Document::new(std::str::from_utf8(body)?);
+    let mut list = document.root_element()?;
+    if !list.start_el().matches("DistributionList") {
+        return Err("missing CloudFront DistributionList".into());
+    }
+    let mut ids = Vec::new();
+    let mut marker = None;
+    let mut truncated = None;
+    let mut quantity = None;
+    while let Some(mut field) = list.next_tag() {
+        match field.start_el().local() {
+            "IsTruncated" => truncated = Some(try_data(&mut field)?.parse::<bool>()?),
+            "NextMarker" => marker = Some(try_data(&mut field)?.into_owned()),
+            "Quantity" => quantity = Some(try_data(&mut field)?.parse::<usize>()?),
+            "Items" => {
+                while let Some(mut item) = field.next_tag() {
+                    if !item.start_el().matches("DistributionSummary") {
+                        continue;
+                    }
+                    let mut id = None;
+                    while let Some(mut tag) = item.next_tag() {
+                        if tag.start_el().matches("Id") {
+                            id = Some(try_data(&mut tag)?.into_owned());
+                        }
+                    }
+                    ids.push(
+                        id.filter(|id| !id.is_empty())
+                            .ok_or("missing CloudFront distribution ID")?,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    if quantity != Some(ids.len()) {
+        return Err("incomplete CloudFront distribution list".into());
+    }
+    let next = if truncated.ok_or("missing CloudFront truncation flag")? {
+        Some(
+            marker
+                .filter(|m| !m.is_empty())
+                .ok_or("missing CloudFront marker")?,
+        )
+    } else {
+        None
+    };
+    Ok((ids, next))
+}
+
 pub(super) async fn cloudfront(
     call: &Invocation,
     session: &RegionalSession,
@@ -189,21 +242,46 @@ pub(super) async fn cloudfront(
                     .web_acl_id(arn)
                     .set_marker(marker)
                     .send()
-                    .await
-                    .map_err(|error| inventory_error("ListDistributionsByWebACLId", error))?;
-                let Some(list) = response.distribution_list() else {
-                    break;
+                    .await;
+                let next = match response {
+                    Ok(response) => {
+                        let Some(list) = response.distribution_list() else {
+                            break;
+                        };
+                        for item in list.items() {
+                            attached.insert(item.id().to_owned(), arn);
+                        }
+                        if !list.is_truncated() {
+                            break;
+                        }
+                        list.next_marker()
+                            .ok_or("missing CloudFront marker")?
+                            .to_owned()
+                    }
+                    Err(error) => {
+                        let message =
+                            super::error_message("ListDistributionsByWebACLId", None, &error);
+                        let Some(body) = error
+                            .raw_response()
+                            .filter(|r| {
+                                r.status().is_success()
+                                    && message.contains("http_version was missing")
+                            })
+                            .and_then(|r| r.body().bytes())
+                        else {
+                            return Err(
+                                inventory_error("ListDistributionsByWebACLId", error).into()
+                            );
+                        };
+                        let (ids, next) = association_page(body)
+                            .map_err(|reason| format!("{message} ({reason})"))?;
+                        for id in ids {
+                            attached.insert(id, arn);
+                        }
+                        let Some(next) = next else { break };
+                        next
+                    }
                 };
-                for item in list.items() {
-                    attached.insert(item.id().to_owned(), arn);
-                }
-                if !list.is_truncated() {
-                    break;
-                }
-                let next = list
-                    .next_marker()
-                    .ok_or("missing CloudFront marker")?
-                    .to_owned();
                 if !seen.insert(next.clone()) {
                     return Err("CloudFront pagination loop".into());
                 }

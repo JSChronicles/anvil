@@ -148,6 +148,16 @@ def remaining_api(monkeypatch: pytest.MonkeyPatch) -> ApiCalls:
                         }
                     ]
                 }
+            if action == "ListWebACLs" and json.loads(raw)["Scope"] == "CLOUDFRONT":
+                replies[action] = {
+                    "WebACLs": [
+                        {
+                            "Name": "global",
+                            "Id": "abc",
+                            "ARN": acl.replace(":regional/", ":global/"),
+                        }
+                    ]
+                }
             if action == "ListWebACLs" and json.loads(raw)["Scope"] == "REGIONAL":
                 replies[action] = {
                     "WebACLs": [{"Name": "fixture", "Id": "abc", "ARN": acl}]
@@ -280,8 +290,22 @@ def remaining_api(monkeypatch: pytest.MonkeyPatch) -> ApiCalls:
                 )
             return
         if service == "cloudfront":
+            # CloudFront omits HttpVersion on the reverse lookup. Only the
+            # second page associates the distribution from the main inventory.
+            reverse = "distributionsByWebACLId" in path
+            first = reverse and "Marker=next" not in server.path
+            version = "" if reverse else "<HttpVersion>http2</HttpVersion>"
+            marker = "<NextMarker>next</NextMarker>" if first else ""
             server.respond(
-                "<ListDistributionsResult><DistributionList><Marker></Marker><MaxItems>100</MaxItems><IsTruncated>false</IsTruncated><Quantity>0</Quantity></DistributionList></ListDistributionsResult>",
+                f"<DistributionList><Marker></Marker>{marker}<MaxItems>100</MaxItems>"
+                f"<IsTruncated>{str(first).lower()}</IsTruncated><Quantity>1</Quantity>"
+                f"<Items><DistributionSummary><Id>{'OTHER' if first else 'EXAMPLE'}</Id>"
+                "<ARN>arn:aws:cloudfront::123456789012:distribution/EXAMPLE</ARN>"
+                "<Status>Deployed</Status><LastModifiedTime>2025-01-01T00:00:00Z</LastModifiedTime>"
+                "<DomainName>example.cloudfront.net</DomainName><Comment>fixture</Comment>"
+                "<PriceClass>PriceClass_All</PriceClass><Enabled>true</Enabled>"
+                f"<WebACLId></WebACLId>{version}<Staging>false</Staging>"
+                "</DistributionSummary></Items></DistributionList>",
                 "text/xml",
             )
             return
@@ -433,7 +457,12 @@ def test_remaining_aws_tasks(
             "vpc-empty": "planned" if dry_run else "deleted",
         }
         assert rows["list_storage_lens_usage"]["result"]["orgs"][0]["total_tb"] == 1.0
-        assert rows["list_waf_cloudfront_resource"]["result"]["errors"] == []
+        cloudfront = rows["list_waf_cloudfront_resource"]["result"]
+        assert cloudfront["errors"] == []
+        assert (
+            cloudfront["resources"][0]["web_acl_arn"]
+            == cloudfront["web_acls"][0]["arn"]
+        )
         assert rows["list_waf_regional_resource"]["result"]["errors"] == []
         assert rows["list_waf_regional_resource"]["result"]["resources"][0][
             "web_acl_arn"

@@ -8,7 +8,10 @@ async fn tags(client: &aws_sdk_organizations::Client, id: &str) -> RunResult<Val
         .into_paginator()
         .send();
     while let Some(page) = pages.next().await {
-        for tag in page?.tags() {
+        for tag in page
+            .map_err(|error| service_error("ListTagsForResource", error))?
+            .tags()
+        {
             tags[tag.key()] = json!(tag.value());
         }
     }
@@ -27,7 +30,10 @@ pub(in crate::providers::aws) async fn run(
     let mut pages = org.list_accounts().into_paginator().send();
     let mut accounts = Vec::new();
     while let Some(page) = pages.next().await {
-        for account in page?.accounts() {
+        for account in page
+            .map_err(|error| service_error("ListAccounts", error))?
+            .accounts()
+        {
             let id = account
                 .id()
                 .ok_or("AWS Organizations returned an account without an Id")?;

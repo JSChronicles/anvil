@@ -1,6 +1,7 @@
 """Compare native AWS management tasks with Python against local SDK endpoints."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -169,6 +170,7 @@ def test_organization_tree(
 ) -> None:
     """Nested OUs, member accounts, SCPs, pagination and unregistered OUs."""
     original = aws.AwsResponses.do_POST
+    policy_calls: list[float] = []
     root = "r-fixture"
     parent = "ou-fixture-parent"
     child = "ou-fixture-child"
@@ -215,7 +217,16 @@ def test_organization_tree(
                 {"OrganizationalUnit": {"Arn": prefix + params["OrganizationalUnitId"]}}
             )
         elif action == "ListPoliciesForTarget":
-            if "NextToken" not in params:
+            policy_calls.append(time.monotonic())
+            if len(policy_calls) in {1, 8}:
+                server.respond(
+                    json.dumps(
+                        {"__type": "TooManyRequestsException", "message": "slow down"}
+                    ),
+                    "application/x-amz-json-1.1",
+                    status=400,
+                )
+            elif "NextToken" not in params:
                 server.respond_json({"Policies": [], "NextToken": "next"})
             else:
                 server.respond_json(
@@ -255,6 +266,10 @@ def test_organization_tree(
         tasks=[{"name": "get_organization_structure"}],
     )
     result = compare_tasks(record_property, workflow_config, aws_environment)["result"]
+    # Each engine makes six paginated requests plus one throttled attempt.
+    assert len(policy_calls) == 14
+    for start in (0, 7):
+        assert policy_calls[start + 6] - policy_calls[start] >= 0.9
     nested, top = result["organizational_units"]
     assert nested["ParentId"] == top["Id"] == parent
     assert nested["EnabledControls"] == []
@@ -266,3 +281,39 @@ def test_organization_tree(
         == top["Policies"]
         == [{"Id": "p-example", "Type": "SERVICE_CONTROL_POLICY", "AwsManaged": False}]
     )
+
+
+def test_organization_error_details(
+    record_property,
+    workflow_config: Path,
+    aws_environment: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A permanent failure keeps the operation, service code and message."""
+    original = aws.AwsResponses.do_POST
+    denials = []
+
+    def handle(server: aws.AwsResponses) -> None:
+        if not server.headers.get("X-Amz-Target", "").endswith(".ListRoots"):
+            return original(server)
+        server.rfile.read(int(server.headers["Content-Length"]))
+        denials.append("ListRoots")
+        server.respond(
+            json.dumps(
+                {"__type": "AccessDeniedException", "message": "denied by fixture"}
+            ),
+            "application/x-amz-json-1.1",
+            status=400,
+        )
+
+    monkeypatch.setattr(aws.AwsResponses, "do_POST", handle)
+    aws.configure_aws(
+        workflow_config,
+        regions=[aws.REGIONS[0]],
+        tasks=[{"name": "get_organization_structure"}],
+    )
+    task = compare_tasks(record_property, workflow_config, aws_environment, failed=True)
+    assert denials == ["ListRoots", "ListRoots"]
+    assert "ListRoots" in task["error"]
+    assert "AccessDeniedException" in task["error"]
+    assert "denied by fixture" in task["error"]

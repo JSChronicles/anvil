@@ -156,7 +156,10 @@ pub(super) async fn run(
     let mut groups = Map::new();
     let (mut scanned, mut excluded) = (0, 0);
     while let Some(page) = pages.next().await {
-        for function in page?.functions() {
+        for function in page
+            .map_err(|error| super::service_error("ListFunctions", error))?
+            .functions()
+        {
             scanned += 1;
             let Some(runtime) = function.runtime().map(|runtime_kind| runtime_kind.as_str()) else {
                 continue;

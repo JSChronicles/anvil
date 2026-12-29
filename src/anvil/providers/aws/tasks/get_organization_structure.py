@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -12,6 +14,23 @@ from anvil.actions import ActionRecorder
 __LOGGER__ = logging.getLogger(__name__)
 TASK_SCOPE = "configured_target"
 MAX_MANAGEMENT_WORKERS = 5
+
+
+class _RequestPacer:
+    """Space request starts across workers, paginator pages and SDK retries."""
+
+    def __init__(self, interval: float) -> None:
+        self._interval = interval
+        self._next = 0.0
+        self._lock = Lock()
+
+    def wait(self, **kwargs: object) -> None:
+        """Wait for the next slot before Botocore sends a request."""
+        with self._lock:
+            delay = self._next - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            self._next = time.monotonic() + self._interval
 
 
 def _list_organizational_units(
@@ -205,9 +224,27 @@ def run(
         TypeError: If AWS Organizations returns malformed account or OU IDs.
         botocore.exceptions.ClientError: If an unexpected AWS API error occurs.
     """
+    from botocore.config import Config
+
     account_id = execution_target_id
 
-    org_client: BaseClient = session.client("organizations")
+    org_client: BaseClient = session.client(
+        "organizations",
+        config=Config(retries={"mode": "standard", "total_max_attempts": 6}),
+    )
+    # Organizations shares a quota across the parent traversal operations.
+    parents = _RequestPacer(0.2)
+    for operation, pacer in {
+        "ListPoliciesForTarget": _RequestPacer(0.2),
+        "ListAccountsForParent": parents,
+        "ListOrganizationalUnitsForParent": parents,
+        "DescribeOrganizationalUnit": _RequestPacer(0.5),
+    }.items():
+        org_client.meta.events.register(
+            f"before-send.organizations.{operation}",
+            pacer.wait,
+            unique_id=f"anvil-organization-structure-{operation}",
+        )
     control_tower_client: BaseClient = session.client("controltower")
 
     organization = org_client.describe_organization()["Organization"]

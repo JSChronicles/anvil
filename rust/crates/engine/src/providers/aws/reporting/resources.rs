@@ -48,7 +48,10 @@ async fn ownership(session: &RegionalSession, keys: &[&str]) -> RunResult<Value>
     let mut counts = BTreeMap::<String, usize>::new();
     let mut pages = query.into_paginator().send();
     while let Some(page) = pages.next().await {
-        for entry in page?.resource_tag_mapping_list() {
+        for entry in page
+            .map_err(|error| service_error("GetResources", error))?
+            .resource_tag_mapping_list()
+        {
             let Some(arn) = entry.resource_arn() else {
                 continue;
             };
@@ -85,11 +88,14 @@ async fn ownership(session: &RegionalSession, keys: &[&str]) -> RunResult<Value>
 
 // A failed paginator must discard any partial count and mark the score neutral.
 macro_rules! count_pages {
-    ($query:expr, $field:ident) => {{
+    ($operation:literal, $query:expr, $field:ident) => {{
         let mut pages = $query.into_paginator().send();
         let mut count = 0;
         while let Some(page) = pages.next().await {
-            count += page?.$field().len();
+            count += page
+                .map_err(|error| service_error($operation, error))?
+                .$field()
+                .len();
         }
         count
     }};
@@ -130,7 +136,10 @@ pub(in crate::providers::aws) async fn run(
             .send();
         let mut count = 0;
         while let Some(page) = pages.next().await {
-            for reservation in page?.reservations() {
+            for reservation in page
+                .map_err(|error| service_error("DescribeInstances", error))?
+                .reservations()
+            {
                 count += reservation.instances().len();
             }
         }
@@ -139,12 +148,13 @@ pub(in crate::providers::aws) async fn run(
     record!(
         "ebs_volumes",
         "EBS volumes",
-        count_pages!(ec2.describe_volumes(), volumes)
+        count_pages!("DescribeVolumes", ec2.describe_volumes(), volumes)
     );
     record!(
         "rds_instances",
         "RDS instances",
         count_pages!(
+            "DescribeDBInstances",
             session
                 .client(aws_sdk_rds::Client::new)
                 .describe_db_instances(),
@@ -155,6 +165,7 @@ pub(in crate::providers::aws) async fn run(
         "lambda_functions",
         "Lambda functions",
         count_pages!(
+            "ListFunctions",
             session.client(aws_sdk_lambda::Client::new).list_functions(),
             functions
         )
@@ -162,14 +173,21 @@ pub(in crate::providers::aws) async fn run(
     record!(
         "ecs_clusters",
         "ECS clusters",
-        count_pages!(ecs.list_clusters(), cluster_arns)
+        count_pages!("ListClusters", ecs.list_clusters(), cluster_arns)
     );
     record!("ecs_services", "ECS services", {
         let mut clusters = ecs.list_clusters().into_paginator().send();
         let mut total = 0;
         while let Some(page) = clusters.next().await {
-            for arn in page?.cluster_arns() {
-                total += count_pages!(ecs.list_services().cluster(arn), service_arns);
+            for arn in page
+                .map_err(|error| service_error("ListClusters", error))?
+                .cluster_arns()
+            {
+                total += count_pages!(
+                    "ListServices",
+                    ecs.list_services().cluster(arn),
+                    service_arns
+                );
             }
         }
         total
@@ -178,6 +196,7 @@ pub(in crate::providers::aws) async fn run(
         "eks_clusters",
         "EKS clusters",
         count_pages!(
+            "ListClusters",
             session.client(aws_sdk_eks::Client::new).list_clusters(),
             clusters
         )
@@ -186,6 +205,7 @@ pub(in crate::providers::aws) async fn run(
         "load_balancers",
         "load balancers",
         count_pages!(
+            "DescribeLoadBalancers",
             session
                 .client(aws_sdk_elasticloadbalancingv2::Client::new)
                 .describe_load_balancers(),

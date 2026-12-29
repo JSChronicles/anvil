@@ -1,5 +1,5 @@
 //! Management-account inventory of organizational units, accounts and attached controls.
-use super::{Invocation, RegionalSession, RunResult, TaskResult};
+use super::{Invocation, RegionalSession, RunResult, TaskResult, service_error};
 use aws_sdk_controltower::Client as ControlTower;
 use aws_sdk_organizations::{
     Client,
@@ -11,16 +11,54 @@ use serde_json::{Value, json};
 
 const MAX_WORKERS: usize = 5;
 
-async fn policies(client: &Client, id: &str) -> RunResult<Vec<Value>> {
-    let mut pages = client
+// Per-invocation limits shared by all OU and account workers. Space page starts,
+// including empty pages with continuation tokens, without holding a lock over I/O.
+struct Pace(
+    tokio::sync::Mutex<tokio::time::Instant>,
+    std::time::Duration,
+);
+
+impl Pace {
+    fn new(millis: u64) -> Self {
+        Self(
+            tokio::sync::Mutex::new(tokio::time::Instant::now()),
+            std::time::Duration::from_millis(millis),
+        )
+    }
+
+    async fn wait(&self) {
+        let mut next = self.0.lock().await;
+        if *next > tokio::time::Instant::now() {
+            tokio::time::sleep_until(*next).await;
+        }
+        *next = tokio::time::Instant::now() + self.1;
+    }
+}
+
+struct Organization {
+    client: Client,
+    policies: Pace,
+    parents: Pace,
+    descriptions: Pace,
+}
+
+async fn policies(org: &Organization, id: &str) -> RunResult<Vec<Value>> {
+    let mut pages = org
+        .client
         .list_policies_for_target()
         .target_id(id)
         .filter(PolicyType::ServiceControlPolicy)
         .into_paginator()
         .send();
     let mut rows = Vec::new();
-    while let Some(page) = pages.next().await {
-        for policy in page?.policies() {
+    loop {
+        org.policies.wait().await;
+        let Some(page) = pages.next().await else {
+            break;
+        };
+        let page = page.map_err(|error| service_error("ListPoliciesForTarget", error))?;
+        let more = page.next_token().is_some_and(|token| !token.is_empty());
+        for policy in page.policies() {
             let mut row = json!({
                 "Id": policy.id(), "Arn": policy.arn(), "Name": policy.name(),
                 "Description": policy.description(), "Type": policy.r#type().map(|kind| kind.as_str()),
@@ -30,6 +68,9 @@ async fn policies(client: &Client, id: &str) -> RunResult<Vec<Value>> {
                 .unwrap()
                 .retain(|_, value| !value.is_null());
             rows.push(row);
+        }
+        if !more {
+            break;
         }
     }
     Ok(rows)
@@ -60,9 +101,9 @@ async fn controls(client: &ControlTower, arn: &str) -> RunResult<Vec<String>> {
                     "ERROR",
                     format_args!("Unexpected error while listing controls for OU '{arn}'"),
                 );
-                return Err(error.into());
+                return Err(service_error("ListEnabledControls", error).into());
             }
-            other => other?,
+            Ok(page) => page,
         };
         for control in page.enabled_controls() {
             let id = control
@@ -80,17 +121,25 @@ struct Unit {
     parent: String,
 }
 
-async fn units(client: &Client, root: &str) -> RunResult<Vec<Unit>> {
+async fn units(org: &Organization, root: &str) -> RunResult<Vec<Unit>> {
     let mut pending = vec![root.to_owned()];
     let mut units = Vec::new();
     while let Some(parent) = pending.pop() {
-        let mut pages = client
+        let mut pages = org
+            .client
             .list_organizational_units_for_parent()
             .parent_id(&parent)
             .into_paginator()
             .send();
-        while let Some(page) = pages.next().await {
-            for unit in page?.organizational_units() {
+        loop {
+            org.parents.wait().await;
+            let Some(page) = pages.next().await else {
+                break;
+            };
+            let page =
+                page.map_err(|error| service_error("ListOrganizationalUnitsForParent", error))?;
+            let more = page.next_token().is_some_and(|token| !token.is_empty());
+            for unit in page.organizational_units() {
                 let id = unit
                     .id()
                     .ok_or("Missing organizational unit ID")?
@@ -105,19 +154,25 @@ async fn units(client: &Client, root: &str) -> RunResult<Vec<Unit>> {
                         .to_owned(),
                 });
             }
+            if !more {
+                break;
+            }
         }
     }
     units.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(units)
 }
 
-async fn enrich_unit(client: &Client, tower: &ControlTower, unit: Unit) -> RunResult<Value> {
-    let attached = policies(client, &unit.id).await?;
-    let details = client
+async fn enrich_unit(org: &Organization, tower: &ControlTower, unit: Unit) -> RunResult<Value> {
+    let attached = policies(org, &unit.id).await?;
+    org.descriptions.wait().await;
+    let details = org
+        .client
         .describe_organizational_unit()
         .organizational_unit_id(&unit.id)
         .send()
-        .await?;
+        .await
+        .map_err(|error| service_error("DescribeOrganizationalUnit", error))?;
     let arn = details
         .organizational_unit()
         .and_then(|ou| ou.arn())
@@ -129,24 +184,34 @@ async fn enrich_unit(client: &Client, tower: &ControlTower, unit: Unit) -> RunRe
     }))
 }
 
-async fn accounts(client: &Client, parent: &str) -> RunResult<Vec<(String, Account)>> {
-    let mut pages = client
+async fn accounts(org: &Organization, parent: &str) -> RunResult<Vec<(String, Account)>> {
+    let mut pages = org
+        .client
         .list_accounts_for_parent()
         .parent_id(parent)
         .into_paginator()
         .send();
     let mut rows = Vec::new();
-    while let Some(page) = pages.next().await {
-        for account in page?.accounts.unwrap_or_default() {
+    loop {
+        org.parents.wait().await;
+        let Some(page) = pages.next().await else {
+            break;
+        };
+        let page = page.map_err(|error| service_error("ListAccountsForParent", error))?;
+        let more = page.next_token().is_some_and(|token| !token.is_empty());
+        for account in page.accounts.unwrap_or_default() {
             rows.push((parent.to_owned(), account));
+        }
+        if !more {
+            break;
         }
     }
     Ok(rows)
 }
 
-async fn enrich_account(client: &Client, parent: String, account: Account) -> RunResult<Value> {
+async fn enrich_account(org: &Organization, parent: String, account: Account) -> RunResult<Value> {
     let id = account.id().ok_or("Missing AWS account ID")?;
-    let attached = policies(client, id).await?;
+    let attached = policies(org, id).await?;
     let joined = account
         .joined_timestamp()
         .and_then(|time| DateTime::from_timestamp(time.secs(), time.subsec_nanos()))
@@ -174,8 +239,16 @@ async fn enrich_account(client: &Client, parent: String, account: Account) -> Ru
 }
 
 pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResult<TaskResult> {
-    let client = session.client(Client::new);
-    let description = client.describe_organization().send().await?;
+    let client = Client::from_conf(
+        aws_sdk_organizations::config::Builder::from(&session.config)
+            .retry_config(aws_config::retry::RetryConfig::standard().with_max_attempts(6))
+            .build(),
+    );
+    let description = client
+        .describe_organization()
+        .send()
+        .await
+        .map_err(|error| service_error("DescribeOrganization", error))?;
     let org = description
         .organization()
         .ok_or("Missing AWS organization")?;
@@ -200,28 +273,38 @@ pub(super) async fn run(call: &Invocation, session: &RegionalSession) -> RunResu
         ),
     );
     let organization_id = org.id().ok_or("Missing organization ID")?;
-    let roots = client.list_roots().send().await?;
+    let roots = client
+        .list_roots()
+        .send()
+        .await
+        .map_err(|error| service_error("ListRoots", error))?;
     let root = roots
         .roots()
         .first()
         .and_then(|root| root.id())
         .ok_or("Missing organization root ID")?;
     anvil_task_contract::log("DEBUG", format_args!("Resolved root ID '{root}'"));
-    let discovered = units(&client, root).await?;
+    let inventory = Organization {
+        client,
+        policies: Pace::new(200),
+        parents: Pace::new(200),
+        descriptions: Pace::new(500),
+    };
+    let discovered = units(&inventory, root).await?;
     let parents = std::iter::once(root).chain(discovered.iter().map(|unit| unit.id.as_str()));
     let children: Vec<_> = stream::iter(parents)
-        .map(|parent| accounts(&client, parent))
+        .map(|parent| accounts(&inventory, parent))
         .buffer_unordered(MAX_WORKERS)
         .try_collect()
         .await?;
     let tower = session.client(ControlTower::new);
     let ous: Vec<_> = stream::iter(discovered)
-        .map(|unit| enrich_unit(&client, &tower, unit))
+        .map(|unit| enrich_unit(&inventory, &tower, unit))
         .buffered(MAX_WORKERS)
         .try_collect()
         .await?;
     let mut members: Vec<_> = stream::iter(children.into_iter().flatten())
-        .map(|(parent, account)| enrich_account(&client, parent, account))
+        .map(|(parent, account)| enrich_account(&inventory, parent, account))
         .buffer_unordered(MAX_WORKERS)
         .try_collect()
         .await?;
